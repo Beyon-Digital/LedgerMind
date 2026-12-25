@@ -27,7 +27,17 @@
 - [ ] B8. Container test `admin_operations.rs`
 - [ ] B9. Docs and checks
 
-## Part C. AI records and moderation (not started)
+## Part C. AI records and moderation (owner: AI records session)
+
+- [x] C0. Requirements and design for Part C
+- [ ] C1. Migrations: tenant 000431, catalog 000033 to 000036
+- [ ] C2. Keys, sealing, policy, file elision (Properties 16, 17, 18)
+- [ ] C3. Observer in the vendored client; every call site attributed; the relay
+- [ ] C4. Retention and the purge lane (Property 19)
+- [ ] C5. Workspace log, export, retention and report routes (Property 20)
+- [ ] C6. Content checks, queue, notes, stopping a person's AI (Property 21)
+- [ ] C7. Container test `ai_records.rs`; the relay test now proves the text is sealed
+- [ ] C8. Docs, including every text that said the relay stores nothing
 
 ## Progress log
 
@@ -39,3 +49,5 @@
 - 2026-12-25: B0 written.
 - 2026-12-25: B1 to B7 and the container test are written and NOT ticked. Local builds stopped on the owner's instruction; CI decides. Last local evidence, on the code before the console's contract changes: `cargo test --lib` (admin, copilot, api, auth, firms, workspaces, finance::copilot) 730 passed, Properties 10, 11, 12, 14 and 15 among them; migrations 000020 to 000024 applied twice to Postgres 16. Never compiled: the changes after that run (paged usage, provider changes owner-only, two capability names, `environment_set`, a `null` body read as no reason) and `tests-container/tests/admin_operations.rs`, which holds Property 13. Clippy has not run on Part B.
 - 2026-12-25: found by reading, not by a run: Part A left `tests-container/tests/platform_settings.rs` expecting four settings (there are five since `credits`), and `admin_ai_models.rs` called `preflight` with its old arguments. Both fixed, neither run.
+- 2026-12-25: C0 written. No local builds: CI compiles and tests.
+- 2026-12-25: C1 to C8 are written and NOT ticked: no Rust of Part C has been compiled, tested or linted anywhere yet. What was run: the five migrations applied twice to Postgres 16 with their guards tried (a finished record cannot be rewritten, a request or model cannot be changed, records and events cannot be deleted outside the purge); `cargo fmt --check`; Prettier; the web card test and the two client word tests. Found by reading: `schema_diff.rs` lists every tenant table by name, so the three new ones were added there.

@@ -166,6 +166,59 @@ Database behaviour (the trigger, append-only prices, the routes, the access chec
 
 Routes, the access check, idempotent adjustments, reasons in the audit rows and sessions are proved in `apps/core/tests-container/tests/admin_operations.rs`.
 
-## Part C. AI records and moderation (not started)
+## Part C. AI records and moderation (owner: AI records session)
 
-Not designed yet.
+### What exists (read on 2026-12-25)
+
+- Eight places call a model: chat and automation turns, the summary fold, suggestions, bank matches, the older chat, two kinds of document reading, and live evals. All of them end in three completion calls in one file of the vendored `dsir` client.
+- The relay is separate: it forwards raw JSON and stored nothing.
+- `SecretBox` (AES-256-GCM, associated data, retired keys) under `ADMIN_SECRETS_KEY` seals operator secrets and can be rotated. `FINANCE_SECRETS_KEY` seals bank details and cannot. A local installation has neither.
+- Chat text is already stored in `ai_messages`, in the clear, and streams to the screen as it arrives.
+
+### Approaches considered
+
+**Where to record.** (1) At each call site: exact prompts are not visible there (`dsir` builds them), and the next site somebody adds is not recorded. (2) A wrapper type around the client: the same problem one level up, and `dsir` keeps a process-wide client. (3) **Chosen: an observer inside the vendored client, at its three completion calls.** It sees exactly what is sent and what returns, retries included. Who asked travels in a task-local value set around each call site; a call with none is refused while recording is required, so a forgotten site fails loudly instead of leaving a gap.
+
+**Where records live.** (1) One catalog table: every workspace's prompts beside each other. (2) **Chosen: the workspace's own schema**, so isolation, dedicated databases and deletion work as they do for its books. Relayed calls belong to no workspace here and live in the catalog under the account.
+
+**Which key.** (1) `FINANCE_SECRETS_KEY`: has no rotation, and losing it would then lose more. (2) `ADMIN_SECRETS_KEY` directly on each record: rotating it would mean re-encrypting every record. (3) **Chosen: a random key per workspace (and per relay account), sealed by `ADMIN_SECRETS_KEY`.** Rotation re-seals the keys only, and destroying one key makes one workspace's records unreadable for good. A local installation makes its own master key in its data folder.
+
+**When a record cannot be written.** Refuse (the instruction), with one distinction. If no master key was ever set up, nothing can be recorded and refusing would turn AI off on every development machine and every self-hosted server that configures its model by environment; there, calls go on, health says `ai_records` is down, and choosing `required` makes them refuse. A key that is set but broken always refuses.
+
+**Checking content.** (1) A word list: poor, and in one language. (2) Asking the chat model: slow, costly, and the text goes through a second prompt. (3) **Chosen: the OpenAI-compatible `/moderations` call**, on the AI provider row an operator names (code `moderation` by default), which returns a score per category. Off by default, because it sends text to that provider.
+
+### Data
+
+Tenant migration 000431: `ai_call_records` (request and answer sealed, who, what for, model, tokens, status `ASKED`, `ANSWERED`, `FAILED` or `BLOCKED`), `ai_record_events` (append-only: viewed, exported, reported, retention changed, purged, opened by an operator), `ai_record_policy` (one row: the workspace's period, the last purge). A trigger allows one change to a record, from `ASKED`, that leaves the request alone, and a delete only inside the purge's transaction.
+
+Catalog migrations: 000033 `ai_record_keys`; 000034 `relay_call_records` and `relay_record_purge`; 000035 `moderation_items` and `moderation_notes`; 000036 `ai_blocks`.
+
+A record left at `ASKED` is a call that never finished: the process stopped, or the person cancelled.
+
+### Rules
+
+- **What is recorded** (`policy`, pure): the stored mode and the state of the master key give record-or-refuse, record-if-possible, skip, or refuse.
+- **An answer that cannot be recorded** is tried three times, then the call fails with `ai_record_unavailable`. In a chat the text may already have streamed; the run still fails, and its text is in the conversation's own events.
+- **Files** become `{type, bytes, sha256}`; tool definitions become their names and one digest.
+- **Order for a call**: blocked person, then the request is recorded, then checked, then sent; the answer is checked, then recorded with the outcome, then returned.
+- **Block for answers** turns streaming off for the call: the text is sent to the screen in one piece after it passed.
+- **Flag** checks run after the call has gone on, so they add no delay.
+- **Who may read** (`access`, pure): `COMPANY_OWNER` and `EXTERNAL_AUDITOR` see all of the workspace's records, everybody else their own. On local books the one local person is the owner.
+- **Purge** runs in the worker lane `ai.records_purge`, at most every six hours per workspace, in batches. The relay's records are purged by whichever worker takes that turn, with a row in the operators' audit log.
+
+### Limits, stated
+
+- The `ai_messages` chat history stays unencrypted, as before; this part adds records, it does not move the chat.
+- Redacting a document does not reach records made before: they leave with the retention period.
+- An operator with the database and the master key can read records outside these routes. The routes are audited; that access is not.
+
+### Correctness properties
+
+- **Property 16**: a record opens only with its own workspace's key, its own id and its own side (request or answer), and gives back exactly what was stored. Validates 14.1, 14.4.
+- **Property 17**: recording is skipped only when an operator chose so or no key was ever set up; with a broken key, or `required` and no key, calls are refused. Validates 14.5, 14.6.
+- **Property 18**: after files are taken out, no file content remains and every other text is unchanged. Validates 14.1, 14.3.
+- **Property 19**: the period used is never below the platform's minimum, and is the workspace's own when that is allowed. Validates 15.1, 15.2.
+- **Property 20**: a person sees another person's record exactly when their role is owner or external auditor. Validates 16.1.
+- **Property 21**: a check flags exactly the categories that have a threshold and a score at or above it. Validates 17.2.
+
+The database trigger, the relay, the routes, the audit rows, the purge and the queue are proved in `apps/core/tests-container/tests/ai_records.rs`; the relay's own test asserts that its text is stored sealed.
