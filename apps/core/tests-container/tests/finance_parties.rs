@@ -31,21 +31,24 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
-// `hsn` is compiled here too: it takes the item kind of `types` below, which is
-// not the library's own type.
-#[allow(dead_code)]
-#[path = "../../src/tax/hsn.rs"]
-mod hsn;
 mod tax {
-    pub(crate) use crate::hsn;
     pub use core_lib::tax::{gst, registrations};
-}
-mod finance {
-    pub mod commercial {
-        pub mod master_data {
-            pub(crate) use crate::types;
+    /// The library's own rules. `types` is compiled into this test, so its item
+    /// kind is another type than the library's and goes across by name.
+    pub mod hsn {
+        use core_lib::finance::commercial::master_data::types::CatalogItemKind;
+        pub use core_lib::tax::hsn::dictionary;
+
+        pub fn validate_code(
+            kind: crate::types::CatalogItemKind,
+            code: &str,
+        ) -> Result<(), &'static str> {
+            let kind = CatalogItemKind::parse(kind.as_str()).expect("the same kinds");
+            core_lib::tax::hsn::validate_code(kind, code)
         }
     }
+}
+mod finance {
     pub mod context {
         pub use core_lib::finance::context::*;
     }
