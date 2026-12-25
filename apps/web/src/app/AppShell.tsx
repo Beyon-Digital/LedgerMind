@@ -60,6 +60,7 @@ import {
   type CopilotRequest,
 } from "./copilot-context";
 import { parentScreen, showsBack } from "./back";
+import { WorkspacePicker } from "../features/workspace/WorkspacePicker";
 import { BackStepContext, type BackStep } from "./back-step";
 import { SuggestedActions } from "./SuggestedActions";
 import { contextSearch } from "./copilot-record";
@@ -572,31 +573,19 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
           {!tenants.isLoading && !tenants.error && !tenants.data?.tenant_mappings.length ? (
             <EmptyState message="No workspaces yet." className="py-3" />
           ) : null}
-          {(tenants.data?.tenant_mappings ?? []).map((mapping) => {
-            const label = mapping.label ?? mapping.name ?? mapping.tenant_id;
-            return (
-              <button
-                key={mapping.tenant_id}
-                type="button"
-                className="lm-workspace-button"
-                onClick={() => {
-                  setWorkspaceOpen(false);
-                  if (mapping.tenant_id !== activeTenantId()) {
-                    selectWorkspace(mapping.tenant_id);
-                    navigate(HOME.href);
-                  }
-                }}
-              >
-                <Avatar initials={label.slice(0, 2).toUpperCase()} size="sm" />
-                <strong>{label}</strong>
-                {mapping.tenant_id === tenant ? (
-                  <Badge tone="neutral" className="lm-workspace-current">
-                    Current
-                  </Badge>
-                ) : null}
-              </button>
-            );
-          })}
+          {tenants.data?.tenant_mappings.length ? (
+            <WorkspacePicker
+              mappings={tenants.data.tenant_mappings}
+              current={tenant}
+              onChoose={(tenantId) => {
+                setWorkspaceOpen(false);
+                if (tenantId !== activeTenantId()) {
+                  selectWorkspace(tenantId);
+                  navigate(HOME.href);
+                }
+              }}
+            />
+          ) : null}
           {isLocalRuntime() ? null : (
             <Button
               variant="secondary"

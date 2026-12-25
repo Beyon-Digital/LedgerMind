@@ -56,6 +56,10 @@ export interface TenantMapping {
   label?: string;
   name?: string;
   scopes?: string[];
+  /** The person's role in the workspace, e.g. `COMPANY_OWNER`. */
+  role?: string;
+  /** The workspace's state. Suspended workspaces are not listed. */
+  status?: string;
 }
 
 export interface Contact {

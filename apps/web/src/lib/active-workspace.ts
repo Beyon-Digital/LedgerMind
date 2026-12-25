@@ -8,6 +8,8 @@
  * (which defaults to the first mapping) and is then re-persisted.
  */
 
+import { forgetWorkspaceOrder } from "./workspace-order";
+
 export interface WorkspaceRef {
   tenant_id: string;
   label: string;
@@ -150,6 +152,7 @@ export function clearWorkspace(): void {
   } catch {
     /* ignore */
   }
+  forgetWorkspaceOrder();
   bump(true, /* sessionEnded */ true);
 }
 
