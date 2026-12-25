@@ -287,6 +287,23 @@ api/v2/payroll.rs   routes; not in suite/reads.rs, whose reads are offered to th
 - **Property 29: accepted rows are the run.** For any clean register, the run's lines, its journal and what each employee is owed all follow from the rows, and reversing leaves every payroll account at zero. Validates: Requirements 12.4, 12.6, 5.5, 5.7. [`tests/payroll_db.rs`: `property_29_a_register_becomes_the_months_journal`]
 - **Property 30: nobody is paid twice.** For any sequence of salary runs, returns, recorded and reversed payments, what is in open runs plus what is paid never exceeds what an employee is owed. Validates: Requirements 13.1, 13.2, 7.1, 7.2. [`tests/payroll_db.rs`: `property_30_nobody_is_paid_more_than_they_are_owed`]
 
+## The calculation as built (25 December 2026)
+
+This section overrides the rest of this document where they differ.
+
+- **Income-tax schedules are in payroll's own pack** (`payroll.in-statutory.in`, rows `salary.<regime>.<tax-year>`), not in `tax.in-tds.in`. No withholding pack is bundled: the pages that state the section rates refused us, so there is nothing to add rows to, and a pack with salary rows and no sections would show every workspace a withholding pack that withholds nothing. The rows have the shape of requirement 1.8 and can move when that pack exists. Preparing a run therefore does not ask for a withholding registration (requirement 1.2).
+- **Figures are off until a person reviews them.** `payroll.rules.review` installs the bundled version through the extension registry with that person as the reviewer. Nothing is seeded (this replaces requirement 1.3 and Property 4). `payroll/rules` shows each figure with its source, marked approximate.
+- **A run follows the figures in use when it is prepared or computed again**, and is posted with the version it is pinned to.
+- **A state we have no figures for is a warning** (`pt_figures_missing`), not "no tax": no official list of states without professional tax was found. The category `EXEMPT` is for a person the state exempts.
+- **The PF administrative charge is left out** and every line of a PF member says so (`pf_admin_charge_left_out`), until an official figure is found.
+- **An employee's structure entry carries how it is calculated**, not the component; a component carries what it counts towards. Component account overrides (2.2) are not built.
+- **Adjustments are a command of their own**, `payroll.run.adjust`: the person gives what each amount changes by, and net pay follows.
+- **Months from an imported register count towards the year** with total earnings as taxable salary. Months before payroll was kept here go in the declaration (`previous_taxable`, `previous_tax`).
+- **The old regime's higher nil slabs for people aged 60 and over are not applied**, as payroll keeps no date of birth.
+- **September 2026** uses the ceiling of 25,000 for the whole month, by the last-day rule (1.5). No official page says how to split it.
+
+Properties 2, 4, 13, 14, 15, 17, 19, 21 and 22 are not separate tests: 2 and 4 went with the withholding rows and the seed, 21 and 22 with the assistant, and the others are held by the database's own triggers and index, by Properties 18, 29 and 30, and by the refusal tests of `tests/payroll_db.rs`.
+
 ## Web (`apps/web/src/features/payroll/`)
 
 The route is `/app/tools/payroll`, added to the `RoutePage` switch (`apps/web/src/app/routes.tsx:80`, next to `:243-246`). The nav entry goes in the `people` group (`apps/web/src/app/nav.ts:231-236`) with `requires: "payroll:read"`. `ToolEntry` gains that optional field, and `ToolsPage.tsx` and `AppShell.tsx` filter on `granted_capabilities` from a tenant-scoped `getCapabilityScope` query (`apps/web/src/lib/preferences.ts:154`; the same check as `features/close/ReopenPeriodDialog.tsx:86-90`). Without the capability, the page shows "You don't have access to payroll." with no action. The client lives in `packages/api-client/src/payroll-v2.ts`, following `tax-v2.ts:248-256`.

@@ -106,3 +106,10 @@ Brings forward the capabilities and settings of S2, the employees of S3, the run
 - [ ] W.1 Property 25 (`payroll-render.property.test.tsx`, fast-check), added in S5 and extended by each later UI slice.
 
 ## Progress Log
+
+### 25 December 2026 (branch `claude/payroll`)
+
+- Written, not compiled: section R, and the server side of S1 to S9 as `design.md` "The calculation as built" describes. No box is ticked: Rust is built and tested on CI.
+- Checked here: the four migrations apply to a schema built from scratch on Postgres 16; every SQL statement of `finance/payroll` and `finance/payment_runs` prepares; the triggers and checks refuse what they should, and the balance queries give the right figures over a run's whole life. The income-tax examples of `rules_tests.rs` were worked out separately in Python from the bundled file.
+- `packages/api-client`: tests, type check and lint pass.
+- Figures and sources: `apps/core/src/finance/payroll/packs/in-statutory.json`. Left out for want of an official page: the PF and EDLI administrative charges; professional tax of every state but Maharashtra and Karnataka; the old regime's slabs for people over 60. Found but uncertain: the ESI exemption at 176 a day (no notification under the Code), the pension rate (8.33 in the Scheme, eight and one third in S.O. 3580(E)).
