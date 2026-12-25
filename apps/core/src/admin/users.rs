@@ -14,11 +14,13 @@ use serde_json::{json, Value as JsonValue};
 use uuid::Uuid;
 
 use super::{
-    audit,
+    admins, audit,
     auth::AdminPrincipal,
     error::AdminError,
     page::{self, Keyed},
-    registry, sql,
+    registry,
+    roles::Role,
+    sql,
     sql::SqlBuilder,
     tenants::ReasonBody,
     validate, AdminJson, AdminQuery,
@@ -181,6 +183,19 @@ async fn set_active(
         } else {
             "user is already inactive"
         }));
+    }
+    if !activate {
+        // It also ends what the person may do as an operator, which is an
+        // owner's decision, and never the last owner's access.
+        let operators = admins::lock_active(&tx).await?;
+        if operators.iter().any(|o| o.user_id == user_id) && admin.role != Role::Owner {
+            return Err(AdminError::Forbidden(
+                "only an owner can deactivate a platform operator",
+            ));
+        }
+        let actor = Uuid::parse_str(admin.subject.trim())
+            .map_err(|_| AdminError::Internal("operator subject is not a uuid".to_string()))?;
+        admins::decide(&operators, actor, admins::Change::Deactivate { user_id })?;
     }
     tx.execute(sql::stmt(
         "UPDATE global_catalog.users SET is_active = $2 WHERE id = $1::uuid",

@@ -7,7 +7,8 @@
 //! * missing / invalid token → 401 `UNAUTHENTICATED`
 //! * valid token without the scope → 403 `FORBIDDEN`
 //! * valid token with the scope whose subject is not an ACTIVE row of
-//!   `global_catalog.platform_admins` → the same 403 (the response never says
+//!   `global_catalog.platform_admins`, or whose account is deactivated → the
+//!   same 403 (the response never says
 //!   which check failed). The auth service does not gate app-defined scopes
 //!   per user, so the scope alone is not proof of operator status.
 //! * a token whose `jti` or `session_id` is on the core-side denylist
@@ -55,15 +56,17 @@ pub fn gate_subject(scope_granted: bool, subject: &str) -> Result<Uuid, AdminErr
     Uuid::parse_str(subject.trim()).map_err(|_| AdminError::Forbidden(DENIED))
 }
 
-/// Require an active `platform_admins` row (`revoked_at IS NULL`) and give its
-/// role. One indexed primary-key lookup per request; nothing is cached.
+/// Require an active `platform_admins` row (`revoked_at IS NULL`) of an account
+/// that is not deactivated, and give its role. One indexed primary-key lookup per request; nothing is cached.
 async fn require_allowlisted(state: &AppState, user_id: Uuid) -> Result<Role, AdminError> {
     let registry = registry(state)?;
     let row = registry
         .catalog
         .query_one(sql::stmt(
-            "SELECT role FROM global_catalog.platform_admins \
-             WHERE user_id = $1::uuid AND revoked_at IS NULL",
+            "SELECT a.role FROM global_catalog.platform_admins a \
+             LEFT JOIN global_catalog.users u ON u.id = a.user_id \
+             WHERE a.user_id = $1::uuid AND a.revoked_at IS NULL \
+               AND COALESCE(u.is_active, TRUE)",
             vec![SqlValue::from(user_id.to_string())],
         ))
         .await?;
