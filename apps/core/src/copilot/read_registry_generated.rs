@@ -12736,7 +12736,13 @@ pub static ENUM_VALUES: &[(&str, &str, &[&str])] = &[
     (
         "receivables.get_settlement_by_ref",
         "kind",
-        &["RECEIPT", "CREDIT_NOTE", "WRITE_OFF", "VOID_ABSORB"],
+        &[
+            "RECEIPT",
+            "CREDIT_NOTE",
+            "WRITE_OFF",
+            "VOID_ABSORB",
+            "WITHHOLDING",
+        ],
     ),
     (
         "workflow.list_approvals",

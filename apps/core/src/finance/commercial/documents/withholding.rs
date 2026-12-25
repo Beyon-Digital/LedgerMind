@@ -21,9 +21,15 @@ use uuid::Uuid;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::digest::effect_identity;
 use crate::finance::commands::uow::Invocation;
+use crate::finance::commands::CommandError;
+use crate::finance::commercial::master_data::types::AccountRole;
 use crate::finance::context::entity::get_entity_profile;
 use crate::finance::context::AccountingDate;
 use crate::finance::payables;
+use crate::finance::settlements::withholding::{
+    append_event, live_advances, plan_offset, standing_consumptions, Take,
+};
+use crate::finance::settlements::SettlementError;
 use crate::render::format_money;
 use crate::tax::withholding::party::{self, Registration};
 use crate::tax::withholding::{
@@ -64,7 +70,7 @@ pub async fn check_draft(
         let registration = party::registration(tx, entity_id)
             .await?
             .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
-        section_for(&registration, section, &tax.tax_date().0)?;
+        section_for(&registration, section, Event::Bill, &tax.tax_date().0)?;
     }
     Ok(())
 }
@@ -72,74 +78,101 @@ pub async fn check_draft(
 fn section_for<'r>(
     registration: &'r Registration,
     name: &str,
+    event: Event,
     date: &str,
 ) -> Result<&'r Section, DocumentError> {
     find(&registration.pack, name, date)
-        .filter(|s| s.direction == Direction::Deduct && s.events.contains(&Event::Bill))
+        .filter(|s| s.direction == Direction::Deduct && s.events.contains(&event))
         .ok_or_else(|| {
             DocumentError::forbidden(format!("withholding_section_not_in_force:{name}:{date}"))
         })
 }
 
-/// What one bill withholds.
-pub struct Assessment {
-    registration: Registration,
-    account_number: String,
-    financial_year: String,
-    determination: Determination,
+/// What is being withheld on: a bill, or an advance.
+pub(crate) struct Subject<'a> {
+    pub party_id: &'a Uuid,
+    pub section: &'a str,
+    pub event: Event,
+    pub currency: &'a str,
+    pub date: &'a AccountingDate,
+    pub catch_up_base: Decimal,
+    /// Hold the party's advances for the rest of a write.
+    pub lock: bool,
 }
 
-/// Work out the withholding of a bill with these totals on `date`, or `None`
-/// when it names no section.
-async fn assess(
+/// The withholding of one bill or advance, with what it was worked out from.
+pub(crate) struct Assessment {
+    pub registration: Registration,
+    pub account_number: String,
+    pub financial_year: String,
+    pub determination: Determination,
+    /// Tax earlier advances already withheld for this bill's supply.
+    pub offsets: Vec<Take>,
+}
+
+impl Assessment {
+    fn offset(&self) -> Decimal {
+        self.offsets.iter().map(|t| t.amount).sum()
+    }
+
+    /// What this document still has to withhold itself.
+    fn own(&self) -> Decimal {
+        self.determination.amount - self.offset()
+    }
+}
+
+/// Income tax is owed in rupees on a rupee base; another currency would need a
+/// rate nobody has stated.
+pub(crate) async fn require_functional_currency(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
-    header: &DocumentHeader,
-    net_total: Decimal,
-    gross_total: Decimal,
-    date: &AccountingDate,
-) -> Result<Option<Assessment>, DocumentError> {
-    let Some(StoredWithholding::Section {
-        section,
-        catch_up_base,
-        ..
-    }) = HeaderTax::from_detail(&header.detail).withholding
-    else {
-        return Ok(None);
-    };
-    if !withholds(header.kind) {
-        return Ok(None);
-    }
-    let on = date.to_db_string();
-    let party_id = header
-        .party_id
-        .ok_or_else(|| DocumentError::forbidden("withholding_needs_a_party"))?;
-    let registration = party::registration(tx, entity_id)
-        .await?
-        .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
-    let rule = section_for(&registration, &section, &on)?;
-    // The tax is owed in rupees on a rupee base; a bill in another currency
-    // would need a rate nobody has stated.
+    currency: &str,
+) -> Result<(), DocumentError> {
     let profile = get_entity_profile(tx, *entity_id)
         .await?
         .ok_or_else(|| DocumentError::dependency("entity_profile_missing"))?;
-    if header.currency != profile.functional_currency.to_string() {
+    if currency != profile.functional_currency.to_string() {
         return Err(DocumentError::forbidden("withholding_foreign_currency"));
     }
+    Ok(())
+}
+
+/// Work out the withholding on `base` for one subject.
+pub(crate) async fn assess_base(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    subject: &Subject<'_>,
+    base: Decimal,
+) -> Result<Assessment, DocumentError> {
+    let on = subject.date.to_db_string();
+    let section = subject.section;
+    let registration = party::registration(tx, entity_id)
+        .await?
+        .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
+    let rule = section_for(&registration, section, subject.event, &on)?;
+    require_functional_currency(tx, entity_id, subject.currency).await?;
     let account_number = registration
         .account(&rule.account_role)
         .ok_or_else(|| DocumentError::dependency("withholding_account_missing"))?;
-    let (year, from, to) = financial_year(date.naive());
-    let to_date = year_to_date(tx, entity_id, &party_id, &section, &from, &to).await?;
-    let facts = party::party_facts(tx, entity_id, &party_id).await?;
-    let base = match rule.base {
-        Base::TaxableValue => net_total,
-        Base::DocumentTotal => gross_total,
+    let (year, from, to) = financial_year(subject.date.naive());
+    let mut so_far = year_to_date(tx, entity_id, subject.party_id, section, &from, &to).await?;
+    let advances = live_advances(tx, entity_id, subject.party_id, section, subject.lock)
+        .await
+        .map_err(from_settlement)?;
+    let advanced: Decimal = advances
+        .iter()
+        .filter(|a| a.accounting_date >= from && a.accounting_date <= to)
+        .map(|a| a.base)
+        .sum();
+    // A bill is first of all for the supply its advances paid for, so that part
+    // of the year is not counted twice.
+    so_far.base += if subject.event == Event::Bill {
+        (advanced - base).max(Decimal::ZERO)
+    } else {
+        advanced
     };
-    let catch_up_base: Decimal = catch_up_base
-        .parse()
-        .map_err(|_| DocumentError::dependency("catch_up_base_decode"))?;
-    // Certificates are asked in the order they run out, the first with room
+    let facts = party::party_facts(tx, entity_id, subject.party_id).await?;
+    // Certificates are asked in the order they run out; the first with room
     // for the whole base wins.
     let mut held: Vec<_> = facts
         .certificates
@@ -149,12 +182,18 @@ async fn assess(
     held.sort_by(|a, b| (&a.valid_to, &a.number).cmp(&(&b.valid_to, &b.number)));
     let mut certificate = None;
     for c in held {
-        let used = certificate_used(tx, entity_id, &party_id, &section, &c.number).await?;
+        let on_advances: Decimal = advances
+            .iter()
+            .filter(|a| a.certificate_number.as_deref() == Some(c.number.as_str()))
+            .map(|a| a.base)
+            .sum();
+        let used = certificate_used(tx, entity_id, subject.party_id, section, &c.number).await?
+            + on_advances;
         let limit: Decimal = c
             .amount_limit
             .parse()
             .map_err(|_| DocumentError::dependency("certificate_limit_decode"))?;
-        if used + base + catch_up_base <= limit {
+        if used + base + subject.catch_up_base <= limit {
             certificate = Some((c, used));
             break;
         }
@@ -167,20 +206,92 @@ async fn assess(
             kind_override: facts.kind_override,
             certificate,
             base,
-            catch_up_base,
-            year: &to_date,
+            catch_up_base: subject.catch_up_base,
+            year: &so_far,
         },
     )
     .map_err(|r| DocumentError::forbidden(r.reason()))?;
-    if determination.amount > gross_total {
-        return Err(DocumentError::forbidden("withholding_exceeds_document"));
-    }
-    Ok(Some(Assessment {
+    let offsets = if subject.event == Event::Bill {
+        plan_offset(&advances, determination.amount)
+    } else {
+        Vec::new()
+    };
+    Ok(Assessment {
         account_number,
         financial_year: year,
         determination,
+        offsets,
         registration,
-    }))
+    })
+}
+
+/// The base a section takes from a document's totals.
+fn base_of(
+    registration: &Registration,
+    section: &str,
+    date: &str,
+    net_total: Decimal,
+    gross_total: Decimal,
+) -> Option<Decimal> {
+    find(&registration.pack, section, date).map(|s| match s.base {
+        Base::TaxableValue => net_total,
+        Base::DocumentTotal => gross_total,
+    })
+}
+
+/// Work out the withholding of a bill with these totals on `date`, or `None`
+/// when it names no section.
+async fn assess(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header: &DocumentHeader,
+    net_total: Decimal,
+    gross_total: Decimal,
+    date: &AccountingDate,
+    lock: bool,
+) -> Result<Option<Assessment>, DocumentError> {
+    let Some(StoredWithholding::Section {
+        section,
+        catch_up_base,
+        ..
+    }) = HeaderTax::from_detail(&header.detail).withholding
+    else {
+        return Ok(None);
+    };
+    if !withholds(header.kind) {
+        return Ok(None);
+    }
+    let party_id = header
+        .party_id
+        .ok_or_else(|| DocumentError::forbidden("withholding_needs_a_party"))?;
+    let registration = party::registration(tx, entity_id)
+        .await?
+        .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
+    let on = date.to_db_string();
+    section_for(&registration, &section, Event::Bill, &on)?;
+    let base = base_of(&registration, &section, &on, net_total, gross_total)
+        .ok_or_else(|| DocumentError::dependency("withholding_section_missing"))?;
+    let assessed = assess_base(
+        tx,
+        entity_id,
+        &Subject {
+            party_id: &party_id,
+            section: &section,
+            event: Event::Bill,
+            currency: &header.currency,
+            date,
+            catch_up_base: catch_up_base
+                .parse()
+                .map_err(|_| DocumentError::dependency("catch_up_base_decode"))?,
+            lock,
+        },
+        base,
+    )
+    .await?;
+    if assessed.determination.amount > gross_total {
+        return Err(DocumentError::forbidden("withholding_exceeds_document"));
+    }
+    Ok(Some(assessed))
 }
 
 fn money(row: &sea_orm::QueryResult, col: &str) -> Result<Decimal, DocumentError> {
@@ -286,22 +397,25 @@ pub async fn on_bill_issued(
         header.net_total,
         header.gross_total,
         &date,
+        true,
     )
     .await?
     else {
         return Ok(());
     };
     let d = &assessed.determination;
+    let own = assessed.own();
+    let offset = assessed.offset();
     let number = header.document_number.clone().unwrap_or_default();
-    let (journal_id, settlement_id) = if d.amount.is_zero() {
+    let book_id = header
+        .book_id
+        .ok_or_else(|| DocumentError::dependency("withholding_book_missing"))?;
+    let control =
+        posting::control_account_number(tx, &book_id, DocumentSide::Payable, &header.currency)
+            .await?;
+    let (journal_id, settlement_id) = if own.is_zero() {
         (None, None)
     } else {
-        let book_id = header
-            .book_id
-            .ok_or_else(|| DocumentError::dependency("withholding_book_missing"))?;
-        let control =
-            posting::control_account_number(tx, &book_id, DocumentSide::Payable, &header.currency)
-                .await?;
         let (journal_id, _) = posting::commit_journal(
             tx,
             inv,
@@ -309,8 +423,8 @@ pub async fn on_bill_issued(
             &date,
             &format!("TDS {} on {number}", d.section),
             vec![
-                posting::journal_line(&control, &d.amount, &Decimal::ZERO),
-                posting::journal_line(&assessed.account_number, &Decimal::ZERO, &d.amount),
+                posting::journal_line(&control, &own, &Decimal::ZERO),
+                posting::journal_line(&assessed.account_number, &Decimal::ZERO, &own),
             ],
             "withholding",
         )
@@ -320,15 +434,68 @@ pub async fn on_bill_issued(
             ctx,
             inv,
             &header.header_id,
-            &d.amount,
-            journal_id,
-            &date,
+            payables::withholding::Declared {
+                source_ref: format!("withholding:{}", header.header_id),
+                party_id,
+                book_id,
+                currency: &header.currency,
+                amount: own,
+                journal_id,
+                accounting_date: date,
+            },
         )
         .await
         .map_err(DocumentError::from)?;
         (Some(journal_id), Some(settlement_id))
     };
-    insert_row(
+    // The tax its advances withheld is not withheld twice: it moves from the
+    // advance to the bill (requirement 9.2).
+    let offset_journal_id = if offset.is_zero() {
+        None
+    } else {
+        let advance = posting::role_account_number(
+            tx,
+            &book_id,
+            AccountRole::VendorAdvance,
+            &header.currency,
+        )
+        .await?;
+        let (journal_id, _) = posting::commit_journal(
+            tx,
+            inv,
+            book_id,
+            &date,
+            &format!("TDS {} already withheld on advances, {number}", d.section),
+            vec![
+                posting::journal_line(&control, &offset, &Decimal::ZERO),
+                posting::journal_line(&advance, &Decimal::ZERO, &offset),
+            ],
+            "withholding-advance",
+        )
+        .await?;
+        for (i, take) in assessed.offsets.iter().enumerate() {
+            let source =
+                payables::rows::get_settlement_for_update(tx, &entity_id, &take.settlement_id)
+                    .await
+                    .map_err(DocumentError::from)?
+                    .ok_or_else(|| DocumentError::dependency("advance_settlement_missing"))?;
+            payables::withholding::settle(
+                tx,
+                ctx,
+                inv,
+                &source,
+                &header.header_id,
+                &take.amount,
+                journal_id,
+                &date,
+                &format!("withholding-advance:{i}"),
+            )
+            .await
+            .map_err(DocumentError::from)?;
+        }
+        Some(journal_id)
+    };
+    let withholding_id = insert_row(
         tx,
         inv,
         header,
@@ -339,10 +506,31 @@ pub async fn on_bill_issued(
         journal_id,
         settlement_id,
     )
-    .await
+    .await?;
+    for take in &assessed.offsets {
+        append_event(
+            tx,
+            &entity_id,
+            &inv.command_id,
+            &take.id,
+            "CONSUMED",
+            &take.amount,
+            &take.base,
+            Some(&withholding_id),
+            None,
+            offset_journal_id,
+        )
+        .await
+        .map_err(from_settlement)?;
+    }
+    Ok(())
 }
 
-async fn lock_party(
+fn from_settlement(e: SettlementError) -> DocumentError {
+    DocumentError::from(CommandError::from(e))
+}
+
+pub(crate) async fn lock_party(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     party_id: &Uuid,
@@ -369,25 +557,24 @@ async fn insert_row(
     date: &AccountingDate,
     journal_id: Option<Uuid>,
     settlement_id: Option<Uuid>,
-) -> Result<(), DocumentError> {
+) -> Result<Uuid, DocumentError> {
     let d = &assessed.determination;
+    let withholding_id = effect_identity(
+        &inv.command_id,
+        &format!("document-withholding:{}", header.header_id),
+    );
     tx.execute(ru::stmt(
         "INSERT INTO commercial_document_withholdings \
          (withholding_id, entity_id, header_id, party_id, registration_id, pack_id, \
           pack_version, section, direction, accounting_date, financial_year, \
           deductee_kind, pan_status, certificate_number, rate, rate_source, base, \
           catch_up_base, amount, below_threshold, account_number, journal_id, \
-          settlement_id, command_id) \
+          settlement_id, command_id, advance_offset) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, \
                  $10::date, $11, $12, $13, $14, $15, $16, $17::numeric, $18::numeric, \
-                 $19::numeric, $20, $21, $22::uuid, $23::uuid, $24::uuid)",
+                 $19::numeric, $20, $21, $22::uuid, $23::uuid, $24::uuid, $25::numeric)",
         vec![
-            effect_identity(
-                &inv.command_id,
-                &format!("document-withholding:{}", header.header_id),
-            )
-            .to_string()
-            .into(),
+            withholding_id.to_string().into(),
             header.entity_id.to_string().into(),
             header.header_id.to_string().into(),
             party_id.to_string().into(),
@@ -402,25 +589,21 @@ async fn insert_row(
             if d.has_pan { "VALID" } else { "MISSING" }.into(),
             d.certificate_number.clone().into(),
             d.rate.clone().into(),
-            match d.rate_source {
-                crate::tax::withholding::RateSource::Certificate => "CERTIFICATE",
-                crate::tax::withholding::RateSource::NoPan => "NO_PAN",
-                crate::tax::withholding::RateSource::DeducteeKind => "DEDUCTEE_KIND",
-            }
-            .into(),
+            d.rate_source.as_str().into(),
             format_money(&d.base).into(),
             format_money(&d.catch_up_base).into(),
-            format_money(&d.amount).into(),
+            format_money(&assessed.own()).into(),
             d.below_threshold.into(),
             assessed.account_number.clone().into(),
             journal_id.map(|v| v.to_string()).into(),
             settlement_id.map(|v| v.to_string()).into(),
             inv.command_id.to_string().into(),
+            format_money(&assessed.offset()).into(),
         ],
     ))
     .await
     .map_err(DocumentError::storage)?;
-    Ok(())
+    Ok(withholding_id)
 }
 
 /// Undo the withholding of a document being voided (requirement 8.5): the
@@ -435,8 +618,8 @@ pub async fn on_voided(
 ) -> Result<(), DocumentError> {
     let Some(row) = tx
         .query_one(ru::stmt(
-            "SELECT section, journal_id::text AS journal_id, \
-                    settlement_id::text AS settlement_id \
+            "SELECT withholding_id::text AS withholding_id, section, \
+                    journal_id::text AS journal_id, settlement_id::text AS settlement_id \
              FROM commercial_document_withholdings \
              WHERE entity_id = $1::uuid AND header_id = $2::uuid",
             vec![
@@ -449,12 +632,22 @@ pub async fn on_voided(
     else {
         return Ok(());
     };
-    let Some(journal_id) = ru::opt_uuid(&row, "journal_id")? else {
-        return Ok(());
-    };
     let book_id = header
         .book_id
         .ok_or_else(|| DocumentError::dependency("withholding_book_missing"))?;
+    release_advances(
+        tx,
+        ctx,
+        inv,
+        header,
+        &ru::req_uuid(&row, "withholding_id")?,
+        book_id,
+        accounting_date,
+    )
+    .await?;
+    let Some(journal_id) = ru::opt_uuid(&row, "journal_id")? else {
+        return Ok(());
+    };
     let mirror = posting::load_journal_mirror(tx, &journal_id).await?;
     if mirror.is_empty() {
         return Err(DocumentError::dependency(format!(
@@ -481,11 +674,79 @@ pub async fn on_voided(
             ctx,
             inv,
             &settlement_id,
+            Some(&header.header_id),
             void_journal_id,
             accounting_date,
+            true,
         )
         .await
         .map_err(DocumentError::from)?;
+    }
+    Ok(())
+}
+
+/// Give back to its advances the tax a voided bill used of them: each source is
+/// open again for the next bill.
+async fn release_advances(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    inv: &Invocation,
+    header: &DocumentHeader,
+    withholding_id: &Uuid,
+    book_id: Uuid,
+    accounting_date: &AccountingDate,
+) -> Result<(), DocumentError> {
+    let used = standing_consumptions(tx, withholding_id)
+        .await
+        .map_err(from_settlement)?;
+    let Some(first) = used.first() else {
+        return Ok(());
+    };
+    // One journal moved them all.
+    let journal_id = first
+        .journal_id
+        .ok_or_else(|| DocumentError::dependency("advance_journal_missing"))?;
+    let mirror = posting::load_journal_mirror(tx, &journal_id).await?;
+    let (void_journal_id, _) = posting::commit_journal(
+        tx,
+        inv,
+        book_id,
+        accounting_date,
+        &format!(
+            "Void of TDS on advances, {}",
+            header.document_number.clone().unwrap_or_default()
+        ),
+        mirror,
+        "void-withholding-advance",
+    )
+    .await?;
+    for c in &used {
+        payables::withholding::release(
+            tx,
+            ctx,
+            inv,
+            &c.settlement_id,
+            Some(&header.header_id),
+            void_journal_id,
+            accounting_date,
+            false,
+        )
+        .await
+        .map_err(DocumentError::from)?;
+        append_event(
+            tx,
+            &header.entity_id,
+            &inv.command_id,
+            &c.payment_withholding_id,
+            "RELEASED",
+            &c.amount,
+            &c.base,
+            Some(withholding_id),
+            Some(&c.event_id),
+            Some(void_journal_id),
+        )
+        .await
+        .map_err(from_settlement)?;
     }
     Ok(())
 }
@@ -600,7 +861,7 @@ pub async fn preview(
     };
     let date = AccountingDate::parse(&tax.tax_date().0)
         .map_err(|_| DocumentError::dependency("tax_date_decode"))?;
-    let assessed = match assess(tx, entity_id, header, net_total, gross_total, &date).await {
+    let assessed = match assess(tx, entity_id, header, net_total, gross_total, &date, false).await {
         Ok(Some(assessed)) => assessed,
         Ok(None) => return Ok(Value::Null),
         Err(e) if e.code() == crate::finance::context::error::FORBIDDEN => {
@@ -630,7 +891,8 @@ pub async fn preview(
         "has_pan": d.has_pan,
         "base": format_money(&d.base),
         "catch_up_base": format_money(&d.catch_up_base),
-        "amount": format_money(&d.amount),
+        "advance_offset": format_money(&assessed.offset()),
+        "amount": format_money(&assessed.own()),
         "net_payable": format_money(&(gross_total - d.amount)),
         "below_threshold": d.below_threshold,
         "catch_up_suggestion": d.catch_up_suggestion.as_ref().map(format_money),
@@ -641,7 +903,8 @@ pub async fn preview(
 }
 
 /// The year to date of a party and section (requirement 7.6): the base, what
-/// was withheld, and the bills nobody assessed.
+/// was withheld on bills and on advances, and the bills nobody assessed. The
+/// base of an advance counts until a bill uses it.
 pub async fn year_read(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
@@ -652,6 +915,32 @@ pub async fn year_read(
     let (from, to) = crate::tax::withholding::financial_year_window(financial_year)
         .ok_or_else(|| DocumentError::forbidden("financial_year_invalid"))?;
     let so_far = year_to_date(tx, entity_id, party_id, section, &from, &to).await?;
+    let advanced: Decimal = live_advances(tx, entity_id, party_id, section, false)
+        .await
+        .map_err(from_settlement)?
+        .iter()
+        .filter(|a| a.accounting_date >= from && a.accounting_date <= to)
+        .map(|a| a.base)
+        .sum();
+    let on_advances = tx
+        .query_one(ru::stmt(
+            "SELECT COALESCE(SUM(w.amount), 0)::text AS withheld FROM payment_withholdings w \
+             WHERE w.entity_id = $1::uuid AND w.party_id = $2::uuid AND w.section = $3 \
+               AND w.direction = 'DEDUCT' AND w.accounting_date BETWEEN $4::date AND $5::date \
+               AND NOT EXISTS (SELECT 1 FROM payment_withholding_events r \
+                               WHERE r.payment_withholding_id = w.payment_withholding_id \
+                                 AND r.kind = 'REVERSED')",
+            vec![
+                entity_id.to_string().into(),
+                party_id.to_string().into(),
+                section.into(),
+                from.clone().into(),
+                to.clone().into(),
+            ],
+        ))
+        .await
+        .map_err(DocumentError::storage)?
+        .ok_or_else(|| DocumentError::dependency("withholding_year"))?;
     let row = tx
         .query_one(ru::stmt(
             "SELECT COALESCE(SUM(w.amount), 0)::text AS withheld, COUNT(*)::text AS documents \
@@ -677,9 +966,12 @@ pub async fn year_read(
         "from": from,
         "to": to,
         "documents": ru::req_i64(&row, "documents")?,
-        "base": format_money(&so_far.base),
+        "base": format_money(&(so_far.base + advanced)),
+        "advance_base": format_money(&advanced),
         "not_withheld_base": format_money(&so_far.not_withheld),
-        "withheld": format_money(&money(&row, "withheld")?),
+        "withheld": format_money(
+            &(money(&row, "withheld")? + money(&on_advances, "withheld")?),
+        ),
         "not_assessed": not_assessed(tx, entity_id, party_id, &from, &to).await?,
     }))
 }

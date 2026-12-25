@@ -358,6 +358,16 @@ pub enum RateSource {
     DeducteeKind,
 }
 
+impl RateSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RateSource::Certificate => "CERTIFICATE",
+            RateSource::NoPan => "NO_PAN",
+            RateSource::DeducteeKind => "DEDUCTEE_KIND",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Determination {
     pub section: String,

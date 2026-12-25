@@ -42,6 +42,7 @@ pub mod rows;
 pub mod rowutil;
 pub mod service;
 pub mod types;
+pub mod withholding;
 
 pub use error::SettlementError;
 pub use types::*;

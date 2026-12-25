@@ -261,3 +261,15 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Reads** `tax/withholding-ytd`, `tax/document-withholding`; the bill preview gains `tax.withholding`.
 - **Tests**: Properties 15 and 16 and the threshold, catch-up and certificate case in `india_tax_depth_cases.rs`.
 - **Open**: 9.6 (`withholding_section` on `ap.draft_bill` and its eval case), 9.7 (web). `advance_offset` stays 0 until slice 10.
+
+### 2026-12-25: slice 10, tax on payments and receipts, server part (10.1 to 10.4, 10.6), written, awaiting CI
+
+- **Shape** (deviation from design section 10): the payment is recorded by `payments::record` exactly as any other, for the cash that moved, and the tax is a journal leg and a `WITHHOLDING` settlement source of its own in the same transaction (`settlements/withholding.rs`). The design put the tax inside the payment's own settlement, which would have made `payment_records.unapplied_amount` larger than the payment and broken the match with the bank line. Requirements 9.1 and 9.3 hold across the two journals.
+- **Vendor advance**: the person states the cash; the advance is the cash and the tax together, and the tax is the rate on that whole. Below a threshold nothing is frozen, because the bill counts in full when it comes.
+- **Offset**: when a bill issues, tax already withheld on its advances moves to it, `DR` accounts payable and `CR` vendor advances, oldest first, and settles that part of the bill. `amount` on the bill's row is what the bill withheld itself; `advance_offset` is the rest. The year counts an advance's base only beyond the bill being assessed, so the same money is not counted twice.
+- **Reversal**: refused as `advance_withholding_consumed` while a bill uses the advance's tax, else the leg is mirrored, the source ends and a `REVERSED` event is appended. **Correction** carries the tax forward unless `corrected_withholding` is sent (`null` drops it).
+- **Voiding an invoice** frees a customer's withheld amount like any credit: it stays as an open `WITHHOLDING` source until the receipt is reversed.
+- **Routes**: `payments.payment.record` and `payments.receipt.record` take `withholding: {section, withheld_amount?, certificate_ref?}`; `corrections.payment.correct` takes `corrected_withholding`. The service functions without tax keep their signatures.
+- **Migration** `m20261225_000442_payment_withholdings`.
+- **Tests**: Properties 17 and 18 and a worked advance in `india_tax_depth_cases.rs`; the offset plan's unit test.
+- **Open**: 10.5 (web).

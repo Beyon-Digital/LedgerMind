@@ -346,6 +346,8 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "payment_records",
             "payment_source_events",
             "payment_terms",
+            "payment_withholding_events",
+            "payment_withholdings",
             "policy_decisions",
             "policy_rules",
             "policy_sets",

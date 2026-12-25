@@ -109,7 +109,7 @@ async fn funding_account(
 
 /// Role-mapped account number for a journal leg — unmapped roles are a
 /// configuration fault, not a silent skip.
-async fn role_account(
+pub(crate) async fn role_account(
     tx: &DatabaseTransaction,
     book_id: &Uuid,
     role: AccountRole,

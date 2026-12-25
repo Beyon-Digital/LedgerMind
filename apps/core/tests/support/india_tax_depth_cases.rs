@@ -25,6 +25,9 @@ use core_lib::finance::extensions::types::{
 };
 use core_lib::finance::payables::service as payables;
 use core_lib::finance::payables::PayableError;
+use core_lib::finance::settlements::service as money;
+use core_lib::finance::settlements::types::{PaymentChannel, PaymentTarget, RecordSpec};
+use core_lib::finance::settlements::withholding::WithholdingInput;
 use core_lib::tax::commands as tax_cmd;
 use core_lib::tax::gst::ItcEligibility;
 use core_lib::tax::gst_details::{self, SaveDetails};
@@ -2044,6 +2047,512 @@ pub async fn thresholds_catch_up_and_certificates(reg: &DbRegistry, t: &Tenant) 
     let so_far = year().await;
     assert_eq!(so_far["not_assessed"].as_array().map(Vec::len), Some(1));
     assert_eq!(so_far["not_assessed"][0]["net_total"], "700.0000");
+}
+
+// ---------------------------------------------------------------------------
+// Withholding on payments and receipts (slice 10)
+// ---------------------------------------------------------------------------
+
+/// A bank account and the two advance accounts, which the shared tenant does
+/// not have. Returns the bank account's id.
+async fn money_accounts(reg: &DbRegistry, t: &Tenant) -> Uuid {
+    let entity = t.ctx.entity_id();
+    let mut sql = String::from(
+        "INSERT INTO chart_of_accounts \
+         (account_number, account_name, account_type, current_balance, is_active) VALUES \
+         ('1000','Operating bank','ASSET',0,true), \
+         ('1500','Vendor advances','ASSET',0,true), \
+         ('2200','Customer deposits','LIABILITY',0,true);",
+    );
+    for (role, number) in [("VENDOR_ADVANCE", "1500"), ("CUSTOMER_ADVANCE", "2200")] {
+        sql.push_str(&format!(
+            "INSERT INTO account_role_mappings \
+             (account_role_mapping_id, entity_id, book_id, account_role, account_id) \
+             SELECT '{}', '{entity}', '{}', '{role}', id FROM chart_of_accounts \
+             WHERE account_number = '{number}';",
+            Uuid::new_v4(),
+            t.book_id
+        ));
+    }
+    base::exec(reg, &t.schema, &sql).await;
+    scalar(
+        reg,
+        &t.schema,
+        "SELECT id::text AS v FROM chart_of_accounts WHERE account_number = '1000'",
+    )
+    .await
+    .parse()
+    .expect("bank account")
+}
+
+fn money_event(
+    t: &Tenant,
+    party: Uuid,
+    bank: Uuid,
+    amount: Decimal,
+    targets: Vec<PaymentTarget>,
+) -> RecordSpec {
+    RecordSpec {
+        source_ref: key("money"),
+        amount,
+        currency: "INR".into(),
+        party_id: party,
+        book_id: t.book_id,
+        funding_account_id: bank,
+        accounting_date: base::date(base::POST_DATE),
+        channel: PaymentChannel::Manual,
+        evidence_id: None,
+        provider_source: None,
+        beneficiary_id: None,
+        targets,
+    }
+}
+
+fn settled(
+    result: Result<Execution, core_lib::finance::settlements::SettlementError>,
+) -> Result<Json, String> {
+    base::ended(result, |e| e.reason().to_string())
+}
+
+/// Pay a vendor on account under a section.
+async fn advance(
+    reg: &DbRegistry,
+    t: &Tenant,
+    party: Uuid,
+    bank: Uuid,
+    cash: Decimal,
+    section: &str,
+) -> Result<Json, String> {
+    settled(
+        money::record_payment_with_tax(
+            reg,
+            &t.ctx,
+            &key("advance"),
+            money_event(t, party, bank, cash, vec![]),
+            Some(WithholdingInput {
+                section: section.into(),
+                withheld_amount: None,
+                certificate_ref: None,
+            }),
+        )
+        .await,
+    )
+}
+
+async fn reverse_money(reg: &DbRegistry, t: &Tenant, payment: &str) -> Result<Json, String> {
+    settled(
+        core_lib::finance::settlements::corrections::service::reverse_payment(
+            reg,
+            &t.ctx,
+            &key("reverse-payment"),
+            core_lib::finance::settlements::corrections::types::PaymentReverseSpec {
+                payment_id: payment.parse().expect("payment"),
+                book_id: t.book_id,
+                accounting_date: base::date(base::POST_DATE),
+                reason: Some("bounced".into()),
+                evidence_id: None,
+            },
+        )
+        .await,
+    )
+}
+
+/// Property 17: Customer TDS on receipts balances. For an invoice paid with any
+/// split of cash and withheld tax, cash plus withheld equals what the invoice
+/// was settled by, TDS receivable is debited exactly the withheld amount, more
+/// than the invoice still owes is refused before anything is written, and the
+/// generic reverse refuses the withheld part. Reversing the receipt undoes
+/// both.
+/// Validates: Requirements 9.3, 9.4, 9.6.
+pub async fn p17_customer_tds_on_receipts_balances(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let bank = money_accounts(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let party = c.same_state;
+    let item = c.service_18;
+    check(
+        100,
+        (
+            1_000i64..100_000_000,
+            1i64..=9_999,
+            1i64..=9_999,
+            1i64..1_000_000,
+        ),
+        |(price, cash_share, tax_share, excess)| async move {
+            let mut line = base::tline(Some(item), None);
+            line.unit_price = format!("{}.{:04}0000", price / 10_000, price % 10_000);
+            let (invoice, version) = base::draft(
+                reg,
+                t,
+                base::tdraft(t, DocumentKind::Invoice, party, vec![line]),
+            )
+            .await;
+            base::issue(reg, t, invoice, version, None).await;
+            let row = |col: &str| {
+                format!("SELECT {col}::text AS v FROM ar_open_items WHERE origin_header_id = '{invoice}'")
+            };
+            let id: Uuid = scalar(reg, &t.schema, &row("open_item_id"))
+                .await
+                .parse()
+                .map_err(|_| "open item")?;
+            let owed: Decimal = scalar(reg, &t.schema, &row("open_amount"))
+                .await
+                .parse()
+                .map_err(|_| "open amount")?;
+            let part = |of: Decimal, share: i64| {
+                (of * Decimal::new(share, 4))
+                    .round_dp(4)
+                    .max(Decimal::new(1, 4))
+            };
+            let cash = part(owed, cash_share);
+            let tax = part(owed - cash, tax_share);
+            let spec = || {
+                money_event(
+                    t,
+                    party,
+                    bank,
+                    cash,
+                    vec![PaymentTarget {
+                        open_item_id: id,
+                        amount: cash,
+                    }],
+                )
+            };
+            let kept = |amount: Decimal| {
+                Some(WithholdingInput {
+                    section: "S2".into(),
+                    withheld_amount: Some(amount),
+                    certificate_ref: Some("16A/Q1".into()),
+                })
+            };
+            let receivable = balance(reg, t, "1450").await;
+            let control = balance(reg, t, "1200").await;
+
+            let over = settled(
+                money::record_receipt_with_tax(
+                    reg,
+                    &t.ctx,
+                    &key("receipt"),
+                    spec(),
+                    kept(owed - cash + Decimal::new(excess, 4)),
+                )
+                .await,
+            );
+            if over != Err("receivables:withheld_exceeds_outstanding".to_string()) {
+                return Err(format!("too much was taken: {over:?}"));
+            }
+            if balance(reg, t, "1450").await != receivable
+                || scalar(reg, &t.schema, &row("open_amount")).await.parse() != Ok(owed)
+            {
+                return Err("a refused receipt left something behind".to_string());
+            }
+
+            let out = settled(
+                money::record_receipt_with_tax(reg, &t.ctx, &key("receipt"), spec(), kept(tax))
+                    .await,
+            )?;
+            if scalar(reg, &t.schema, &row("allocated_total"))
+                .await
+                .parse()
+                != Ok(cash + tax)
+            {
+                return Err("cash and tax are not what settled the invoice".to_string());
+            }
+            let moved = (
+                receivable - balance(reg, t, "1450").await,
+                balance(reg, t, "1200").await - control,
+            );
+            if moved != (tax, cash + tax) {
+                return Err(format!(
+                    "posted {moved:?}, expected {tax} and {}",
+                    cash + tax
+                ));
+            }
+
+            let allocation: Uuid = scalar(
+                reg,
+                &t.schema,
+                &format!(
+                    "SELECT a.allocation_id::text AS v FROM ar_allocation_events a \
+                     JOIN ar_settlement_sources s ON s.settlement_id = a.settlement_id \
+                     WHERE a.open_item_id = '{id}' AND s.kind = 'WITHHOLDING'"
+                ),
+            )
+            .await
+            .parse()
+            .map_err(|_| "allocation")?;
+            let generic = base::ended(
+                core_lib::finance::receivables::service::reverse_allocation(
+                    reg,
+                    &t.ctx,
+                    &key("reverse"),
+                    core_lib::finance::receivables::types::ReverseSpec {
+                        allocation_id: allocation,
+                        book_id: t.book_id,
+                        accounting_date: base::date(base::POST_DATE),
+                    },
+                )
+                .await,
+                |e| e.reason().to_string(),
+            );
+            if generic != Err("withholding_irreversible".to_string()) {
+                return Err(format!("the generic reverse: {generic:?}"));
+            }
+
+            reverse_money(reg, t, out["payment_id"].as_str().ok_or("payment id")?).await?;
+            if scalar(reg, &t.schema, &row("open_amount")).await.parse() != Ok(owed)
+                || balance(reg, t, "1450").await != receivable
+                || balance(reg, t, "1200").await != control
+            {
+                return Err("the reversed receipt left something behind".to_string());
+            }
+            Ok(())
+        },
+    );
+}
+
+/// One step of the history Property 18 generates for one party and section.
+#[derive(Debug, Clone)]
+enum Step {
+    Advance(i64),
+    Bill(i64),
+    /// Void the `n`th bill still standing.
+    Void(usize),
+    /// Reverse the `n`th advance still standing.
+    Reverse(usize),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        (100i64..100_000).prop_map(Step::Advance),
+        (100i64..100_000).prop_map(Step::Bill),
+        (0usize..4).prop_map(Step::Void),
+        (0usize..4).prop_map(Step::Reverse),
+    ]
+}
+
+/// Property 18: No base is withheld twice. For any sequence of advances, bills,
+/// voids and payment reversals for one party and section: what bills use of an
+/// advance stays between nothing and what it withheld, a reversed advance is
+/// used by nothing, what is owed to the authority never exceeds the rate times
+/// the base that stands (give or take the rounding of each document), and it
+/// equals the TDS payable account.
+/// Validates: Requirements 9.1, 9.2, 9.5.
+pub async fn p18_no_base_is_withheld_twice(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let bank = money_accounts(reg, t).await;
+    let item = t.item_a;
+    let serial = std::sync::atomic::AtomicUsize::new(0);
+    let serial = &serial;
+    check(
+        100,
+        proptest::collection::vec(step(), 1..=6),
+        |steps| async move {
+            let n = serial.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A new supplier each time, a firm by its PAN: 10% under S2.
+            let party = base::make_party(
+                reg,
+                t,
+                &format!("Supplier {n}"),
+                Some("REGISTERED"),
+                Some(base::HOME_GSTIN),
+                &[],
+            )
+            .await;
+            let payable = balance(reg, t, "2150").await;
+            let mut bills: Vec<(Uuid, Decimal)> = Vec::new();
+            let mut advances: Vec<(String, Decimal)> = Vec::new();
+            for step in &steps {
+                match step {
+                    Step::Advance(cash) => {
+                        let cash = Decimal::from(*cash);
+                        let out = advance(reg, t, party, bank, cash, "S2").await?;
+                        let tax: Decimal = out["withholding"]["amount"]
+                            .as_str()
+                            .ok_or("amount")?
+                            .parse()
+                            .map_err(|_| "amount")?;
+                        let whole = cash + tax;
+                        let exact = whole / Decimal::TEN;
+                        if (tax - exact).abs() > Decimal::ONE {
+                            return Err(format!("{tax} withheld on {whole}"));
+                        }
+                        let id = out["payment_id"].as_str().ok_or("payment id")?;
+                        advances.push((id.to_string(), whole));
+                    }
+                    Step::Bill(price) => {
+                        let (bill, version) =
+                            base::draft(reg, t, tds_bill(t, party, item, *price, "S2", None)).await;
+                        base::issue(reg, t, bill, version, None).await;
+                        let row = withheld_row(reg, t, bill).await;
+                        let part = |key: &str| -> Result<Decimal, String> {
+                            row[key]
+                                .as_str()
+                                .and_then(|v| v.parse().ok())
+                                .ok_or_else(|| format!("{key} in {row}"))
+                        };
+                        let whole = part("amount")? + part("advance_offset")?;
+                        let gross: Decimal = base::header_journal(reg, t, bill, "gross_total")
+                            .await
+                            .parse()
+                            .map_err(|_| "gross")?;
+                        if owed(reg, t, bill).await.0 != gross - whole {
+                            return Err(format!("bill {bill}: owed is not {gross} less {whole}"));
+                        }
+                        bills.push((bill, Decimal::from(*price)));
+                    }
+                    Step::Void(n) => {
+                        if bills.is_empty() {
+                            continue;
+                        }
+                        let (bill, _) = bills.remove(n % bills.len());
+                        base::void(reg, t, bill).await;
+                    }
+                    Step::Reverse(n) => {
+                        if advances.is_empty() {
+                            continue;
+                        }
+                        let at = n % advances.len();
+                        let used = scalar(
+                            reg,
+                            &t.schema,
+                            &format!(
+                                "SELECT COALESCE(SUM(CASE e.kind WHEN 'CONSUMED' THEN e.amount \
+                                         ELSE -e.amount END), 0)::text AS v \
+                                 FROM payment_withholding_events e \
+                                 JOIN payment_withholdings w \
+                                   ON w.payment_withholding_id = e.payment_withholding_id \
+                                 WHERE w.payment_id = '{}'",
+                                advances[at].0
+                            ),
+                        )
+                        .await;
+                        let used: Decimal = used.parse().map_err(|_| "used")?;
+                        let out = reverse_money(reg, t, &advances[at].0).await;
+                        if used.is_zero() {
+                            out?;
+                            advances.remove(at);
+                        } else if out != Err("advance_withholding_consumed".to_string()) {
+                            return Err(format!("an advance in use was reversed: {out:?}"));
+                        }
+                    }
+                }
+
+                let broken = scalar(
+                    reg,
+                    &t.schema,
+                    &format!(
+                        "SELECT COUNT(*)::text AS v FROM ( \
+                           SELECT w.amount, \
+                             COALESCE(SUM(CASE e.kind WHEN 'CONSUMED' THEN e.amount \
+                                               WHEN 'RELEASED' THEN -e.amount END), 0) AS used, \
+                             BOOL_OR(e.kind = 'REVERSED') AS reversed \
+                           FROM payment_withholdings w \
+                           LEFT JOIN payment_withholding_events e \
+                             ON e.payment_withholding_id = w.payment_withholding_id \
+                           WHERE w.party_id = '{party}' \
+                           GROUP BY w.payment_withholding_id, w.amount) a \
+                         WHERE used < 0 OR used > amount OR (reversed AND used <> 0)"
+                    ),
+                )
+                .await;
+                if broken != "0" {
+                    return Err(format!("{broken} advances are used wrongly after {step:?}"));
+                }
+                // The base that stands: the bills, and the advances beyond them.
+                let billed: Decimal = bills.iter().map(|b| b.1).sum();
+                let advanced: Decimal = advances.iter().map(|a| a.1).sum();
+                let live = balance(reg, t, "2150").await - payable;
+                let documents = Decimal::from(bills.len() + advances.len());
+                let most = (billed + advanced) / Decimal::TEN + documents;
+                let least = billed.max(advanced) / Decimal::TEN - documents;
+                if live > most || live < least {
+                    return Err(format!(
+                        "{live} withheld on {billed} billed and {advanced} advanced after {step:?}"
+                    ));
+                }
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Requirement 9.2 with figures: an advance of 900 with 100 withheld covers the
+/// tax of a bill of 1,000, so the bill withholds nothing itself and the
+/// supplier is owed the bill less the tax already taken; voiding the bill gives
+/// the advance its tax back for the next one.
+pub async fn an_advances_tax_moves_to_the_bill(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let bank = money_accounts(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let party = c.same_state;
+    let out = advance(reg, t, party, bank, Decimal::from(900), "S2")
+        .await
+        .expect("advance");
+    assert_eq!(out["withholding"]["amount"], "100.0000");
+    assert_eq!(out["withholding"]["base"], "1000.0000");
+    assert_eq!(balance(reg, t, "1000").await, Decimal::from(900));
+    assert_eq!(balance(reg, t, "1500").await, Decimal::from(-1000));
+    assert_eq!(balance(reg, t, "2150").await, Decimal::from(100));
+
+    let (bill, version) =
+        base::draft(reg, t, tds_bill(t, party, c.service_18, 1000, "S2", None)).await;
+    let (_, view) = base::preview_of(reg, t, bill).await;
+    assert_eq!(view.header["withholding"]["advance_offset"], "100.0000");
+    assert_eq!(view.header["withholding"]["amount"], "0.0000");
+    base::issue(reg, t, bill, version, None).await;
+    assert_eq!(owed(reg, t, bill).await.0, Decimal::from(1080));
+    assert_eq!(balance(reg, t, "2150").await, Decimal::from(100));
+    assert_eq!(balance(reg, t, "1500").await, Decimal::from(-900));
+    let payment = out["payment_id"].as_str().expect("payment id");
+    assert_eq!(
+        reverse_money(reg, t, payment).await,
+        Err("advance_withholding_consumed".to_string())
+    );
+
+    base::void(reg, t, bill).await;
+    assert_eq!(balance(reg, t, "1500").await, Decimal::from(-1000));
+    let (next, version) =
+        base::draft(reg, t, tds_bill(t, party, c.service_18, 500, "S2", None)).await;
+    base::issue(reg, t, next, version, None).await;
+    let row = withheld_row(reg, t, next).await;
+    assert_eq!(row["advance_offset"], "50.0000");
+    assert_eq!(row["amount"], "0.0000");
+
+    // The refusals of a payment that names a section.
+    let target = PaymentTarget {
+        open_item_id: Uuid::new_v4(),
+        amount: Decimal::ONE,
+    };
+    let refused = settled(
+        money::record_payment_with_tax(
+            reg,
+            &t.ctx,
+            &key("payment"),
+            money_event(t, party, bank, Decimal::ONE, vec![target]),
+            Some(WithholdingInput {
+                section: "S2".into(),
+                withheld_amount: None,
+                certificate_ref: None,
+            }),
+        )
+        .await,
+    );
+    assert_eq!(refused, Err("withholding_on_bill_payment".to_string()));
+    let refused = advance(reg, t, party, bank, Decimal::from(10), "C1").await;
+    assert_eq!(
+        refused,
+        Err(format!(
+            "documents:withholding_section_not_in_force:C1:{}",
+            base::POST_DATE
+        ))
+    );
 }
 
 // ---------------------------------------------------------------------------

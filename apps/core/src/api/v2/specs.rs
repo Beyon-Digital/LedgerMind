@@ -3905,6 +3905,42 @@ pub fn decode_chargebackspec(
     decode_chargebackspec_v(c.payload)
 }
 
+/// The income tax on a payment or a receipt: `{section, withheld_amount,
+/// certificate_ref}`. Absent and `null` both mean none.
+pub fn decode_withholding_input(
+    v: &Value,
+    field: &str,
+) -> Result<Option<crate::finance::settlements::withholding::WithholdingInput>, ApiErr> {
+    let Some(stated) = opt_value_field(v, field)? else {
+        return Ok(None);
+    };
+    closed_object(
+        &stated,
+        field,
+        &["section", "withheld_amount", "certificate_ref"],
+    )?;
+    let named = |e: ApiErr| e.field(field);
+    Ok(Some(
+        crate::finance::settlements::withholding::WithholdingInput {
+            section: string_field(&stated, "section").map_err(named)?,
+            withheld_amount: opt_money_field(&stated, "withheld_amount").map_err(named)?,
+            certificate_ref: opt_string_field(&stated, "certificate_ref").map_err(named)?,
+        },
+    ))
+}
+
+/// What a correction says about the tax: nothing when the key is absent (the
+/// original's is carried forward), and "none" when it is `null`.
+#[allow(clippy::option_option)]
+pub fn decode_corrected_withholding(
+    v: &Value,
+) -> Result<Option<Option<crate::finance::settlements::withholding::WithholdingInput>>, ApiErr> {
+    if v.get("corrected_withholding").is_none() {
+        return Ok(None);
+    }
+    decode_withholding_input(v, "corrected_withholding").map(Some)
+}
+
 pub fn decode_recordspec_v(
     v: &Value,
 ) -> Result<crate::finance::settlements::types::RecordSpec, ApiErr> {

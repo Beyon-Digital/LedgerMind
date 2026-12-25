@@ -44,7 +44,7 @@ async fn account_number_of(
 }
 
 /// A resolved role → account number (fail-closed on unmapped roles).
-async fn role_account_number(
+pub(crate) async fn role_account_number(
     tx: &DatabaseTransaction,
     book_id: &Uuid,
     role: AccountRole,
@@ -93,7 +93,7 @@ pub async fn control_account_number(
     role_account_number(tx, book_id, role, currency).await
 }
 
-pub(super) fn journal_line(account_number: &str, debit: &Decimal, credit: &Decimal) -> Value {
+pub(crate) fn journal_line(account_number: &str, debit: &Decimal, credit: &Decimal) -> Value {
     serde_json::json!({
         "account_number": account_number,
         "debit": format_money(debit),
