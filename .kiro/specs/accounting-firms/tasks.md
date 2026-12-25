@@ -1,15 +1,15 @@
 # Tasks: accounting firms
 
 - [x] 0. ADR-0018, requirements and design (owner decisions of 2026-12-25)
-- [ ] 1. Workspace named on every request (1.3's firm field waits for task 2)
+- [x] 1. Workspace named on every request
   - [x] 1.1 Mobile restores the active workspace at boot and holds the app until it is known (5.3)
   - [x] 1.2 Finance and Copilot REST routes refuse an unnamed workspace from a person in several (5.2)
-  - [ ] 1.3 `/auth/tenants` gives role and status and hides suspended workspaces (done); firm is added with task 2 (5.1)
-- [ ] 2. Catalog migration: firms, members, links, clients, summary, `firm_id` on memberships
-- [ ] 3. Firms and people: create, member links, roles, removal (1.x)
-- [ ] 4. Clients: client links, attach, create for a firm, ceiling change, end (2.x)
-- [ ] 5. Assignments with the ceiling rule (3.x); Property 1, Property 2
-- [ ] 6. Client list and summary lane (4.1 to 4.4, 4.6); Property 3
+  - [x] 1.3 `/auth/tenants` gives role, status and firm and hides suspended workspaces (5.1)
+- [x] 2. Catalog migration: firms, members, links, clients, summary, `firm_id` on memberships
+- [x] 3. Firms and people: create, member links, roles, removal (1.x)
+- [x] 4. Clients: client links, attach, create for a firm, ceiling change, end (2.x)
+- [x] 5. Assignments with the ceiling rule (3.x); Property 1, Property 2
+- [ ] 6. Client list (done, with Property 3) and summary lane (open) (4.1 to 4.4, 4.6)
 - [ ] 7. Cross-client inbox (4.5); Property 4
 - [ ] 8. Web: Clients, inbox, team, attach page, Settings card, switcher search (6.x)
 - [ ] 9. Mobile: Clients, inbox, switcher search (6.x)
@@ -24,3 +24,4 @@
 - 2026-12-25: the web app had the same gap as mobile after a page load; fixed the same way (`lib/active-workspace.ts` `hydrateWorkspace`, `features/workspace/WorkspaceGate.tsx`), and a workspace switch no longer cancels the membership fetch that found it. Web suite 164 files, 1,833 tests.
 - 2026-12-25: task 1.2 done: `auth::resolve_external_tenant_context_named` behind `api::tenant_context` answers 403 `workspace_required` (the design said 400; `AuthError` has no such variant and 403 needs no new one). One open workspace, or a named one, is served as before; GraphQL keeps its fallback. Proved in `tests-container/tests/external_signin.rs`.
 - 2026-12-25: switcher search, pins and recents (6.3) done on web: `features/workspace/WorkspacePicker.tsx`, `lib/workspace-order.ts`. Not yet looked at in a browser.
+- 2026-12-25: tasks 2 to 5 and the client list of task 6 done: migration `m20261225_000016_accounting_firms`, `apps/core/src/firms/` (service and `/api/v2/firm/*` routes), `firm` on the workspace list. Property 1 is a unit proptest in `firms/mod.rs`; Properties 2 and 3 and a worked example are in `tests/accounting_firms_db.rs` (100 cases each, passed against Postgres 16). A direct invite that revives a membership a firm once held clears its `firm_id` (`workspaces/members.rs`). The HTTP layer is thin and not yet exercised by a test; the summary lane (task 6) and the cross-client inbox (task 7) are next; web and mobile screens are being built in parallel sessions.

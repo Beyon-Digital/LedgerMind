@@ -30,7 +30,7 @@ struct PreferenceUpdate {
     expected_version: i32,
 }
 
-fn error(error: WorkspaceError) -> Response {
+pub(crate) fn error(error: WorkspaceError) -> Response {
     let message = error.to_string();
     let (status, code) = match &error {
         WorkspaceError::Invalid(_) => (StatusCode::BAD_REQUEST, "BAD_USER_INPUT"),
@@ -46,7 +46,7 @@ fn error(error: WorkspaceError) -> Response {
         .into_response()
 }
 
-fn auth_error(error: AuthError) -> Response {
+pub(crate) fn auth_error(error: AuthError) -> Response {
     let message = error.to_string();
     let (status, code) = match &error {
         AuthError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
@@ -73,7 +73,7 @@ fn bearer(headers: &HeaderMap) -> Result<String, AuthError> {
         .ok_or(AuthError::Unauthorized("missing bearer token"))
 }
 
-async fn external_identity(
+pub(crate) async fn external_identity(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Uuid, String), Response> {

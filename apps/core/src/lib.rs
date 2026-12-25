@@ -14,6 +14,7 @@ pub mod db;
 pub mod document_process;
 pub mod errors;
 pub mod finance;
+pub mod firms;
 pub mod graphql;
 pub mod identifiers;
 pub mod ledger;
@@ -334,6 +335,9 @@ async fn canonical_tenants_handler(
                 "label": membership.label,
                 "role": membership.role,
                 "status": membership.status,
+                "firm": membership
+                    .firm
+                    .map(|(id, name)| serde_json::json!({ "id": id, "name": name })),
                 "scopes": scopes,
             })
         })
@@ -425,6 +429,7 @@ fn app_router_inner(
         .route("/health", get(health))
         .route("/auth/tenants", get(canonical_tenants_handler))
         .merge(workspaces::router())
+        .merge(firms::http::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))
         .merge(api::v2::v2_router())

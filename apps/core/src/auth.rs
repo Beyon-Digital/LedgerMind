@@ -513,6 +513,9 @@ pub struct WorkspaceMembership {
     /// The workspace's own state (`ACTIVE`, `PROVISIONING`, ...).
     pub status: String,
     pub granted_scopes: Vec<String>,
+    /// The accounting firm this membership comes from (id, name), when the
+    /// person is on the workspace as one of a firm's people.
+    pub firm: Option<(String, String)>,
 }
 
 /// The workspaces a person can open, oldest membership first.
@@ -529,10 +532,12 @@ pub async fn workspace_memberships(
             DatabaseBackend::Postgres,
             "SELECT ta.tenant_id::text AS tenant_id, t.name, ta.granted_scopes, \
                     ta.assigned_role::text AS role, \
+                    f.id::text AS firm_id, f.name AS firm_name, \
                     COALESCE((SELECT d.status::text FROM global_catalog.legal_entity_directory d \
                               WHERE d.tenant_id = ta.tenant_id LIMIT 1), 'ACTIVE') AS status \
              FROM global_catalog.tenant_assignments ta \
              JOIN global_catalog.tenants t ON t.id = ta.tenant_id \
+             LEFT JOIN global_catalog.firms f ON f.id = ta.firm_id \
              WHERE ta.user_id = $1::uuid \
                AND NOT EXISTS (SELECT 1 FROM global_catalog.legal_entity_directory d \
                                WHERE d.tenant_id = ta.tenant_id AND d.status = 'SUSPENDED') \
@@ -548,6 +553,9 @@ pub async fn workspace_memberships(
                 role: row.try_get("", "role")?,
                 status: row.try_get("", "status")?,
                 granted_scopes: row.try_get("", "granted_scopes")?,
+                firm: row
+                    .try_get::<Option<String>>("", "firm_id")?
+                    .zip(row.try_get::<Option<String>>("", "firm_name")?),
             })
         })
         .collect()

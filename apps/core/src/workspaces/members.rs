@@ -385,6 +385,7 @@ pub(crate) async fn accept_link(
         .execute(sql(
             "UPDATE global_catalog.entity_memberships \
                 SET status = 'ACTIVE', role = $3::global_catalog.user_role, granted_scopes = $4, \
+                    firm_id = NULL, \
                     authorization_version = authorization_version + 1, version = version + 1, \
                     tenant_assignment_id = (SELECT id FROM global_catalog.tenant_assignments \
                                              WHERE user_id = $2 AND tenant_id = $5), \
