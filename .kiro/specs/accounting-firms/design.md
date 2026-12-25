@@ -1,0 +1,71 @@
+# Design: accounting firms
+
+Decided with the owner on 2026-12-25. Requirements: `requirements.md`. Decision record: ADR-0018.
+
+## Approaches considered
+
+- **A firm table beside organisations, access as ordinary membership (chosen).** Authorization keeps one evaluation point; ending an attachment is one delete; consolidation's "same organisation" rule is untouched.
+- Reuse `organizations` as the firm. Rejected: consolidation (`finance/consolidation/catalog.rs:36-60`) reads one organisation as one corporate group, and both apps already create one organisation per company.
+- Resolve firm access at request time (firm role implies workspace access). Rejected: a second authorization path, and a partner would see every client's books without the client choosing a role.
+
+## Data (catalog, `apps/core/migrations/global_catalog`, next revision after `m20261221_000015`)
+
+| Table | Columns that matter |
+|---|---|
+| `firms` | `id`, `name`, `status` (ACTIVE, CLOSED), `created_by` |
+| `firm_members` | `firm_id`, `user_id`, `firm_role` (PARTNER, MANAGER, STAFF), `status`; unique (`firm_id`, `user_id`) |
+| `firm_links` | `firm_id`, `kind` (MEMBER, CLIENT), `token_hash`, `firm_role` (MEMBER only), `expires_at`, `used_at`, `revoked_at`, `created_by` |
+| `firm_clients` | `firm_id`, `tenant_id`, `highest_role`, `status` (ACTIVE, ENDED), `attached_by`, `ended_by`; one ACTIVE row per (`firm_id`, `tenant_id`) |
+| `firm_client_summary` | `tenant_id` (key), `needs_you`, `bank_lines_to_review`, `receivables_overdue_count`, `receivables_overdue_total`, `payables_overdue_count`, `payables_overdue_total`, `currency`, `close_state`, `refreshed_at` |
+
+Totals are `NUMERIC(28,4)` and render through `render::format_money`.
+
+`entity_memberships` and `tenant_assignments` each gain a nullable `firm_id`. A row with `firm_id` set is an assignment (requirement 3.3). The exact-table check in `tests-container/tests/schema_diff.rs` covers the tenant template only, so no list changes there.
+
+## Rules
+
+- **Ceiling (3.2).** `role_within(role, highest)` is true when `roles::capabilities_for(role, default_scopes(role))` is a subset of the same for `highest`. No ranking table: it follows `finance/authorization/roles.rs` if roles change.
+- **Assign (3.1 to 3.4).** One catalog transaction: check the caller is PARTNER or MANAGER, the attachment is ACTIVE, the ceiling holds, and no membership without this `firm_id` exists; then write the assignment and membership the way `workspaces/members.rs` accepts an invite, with `default_scopes(role)` and `firm_id`.
+- **End (1.4, 2.5).** One transaction ends memberships `WHERE firm_id = $firm` for the workspace (or for the person, on removal from the firm) and marks the attachment ENDED. Authorization reads membership on every request, so access stops at once.
+- **Lowering the ceiling (3.5).** Same transaction rewrites role and scopes of rows above it and bumps `authorization_version`.
+- **Links.** `lmf_` prefix; hashing, expiry, single use and the open-link cap follow `workspaces/members.rs` (`create_link`, `revoke_link`, accept).
+- **Not a firm member (4.6).** Every firm route answers 404 for a firm the caller is not in.
+
+## Summary lane (4.2 to 4.4)
+
+A `PerEntityLane` in `finance/jobs/compose.rs` (pattern at `:336-367`, attached in `compose_host`) runs for workspaces with an ACTIVE attachment. It opens the workspace as the worker's service principal and reads the same queries Home and the Inbox use (`workflow/needs_you` count, `banking/review_queue` count, aged receivables and payables, close state), then upserts `firm_client_summary`. It deletes the row when no attachment is ACTIVE. It depends on the worker being enrolled on every cloud workspace (Stage 1 defect 5).
+
+## Cross-client inbox (4.5)
+
+`GET /api/v2/firm/inbox` lists the caller's workspaces that carry a firm attachment, then reads `workflow/needs_you` in each through the ordinary membership-checked context (`wire::read_tx`), eight at a time, first page per workspace. A workspace whose read is refused is left out, never reported as empty. The answer is grouped by client with a count and the first items; the client opens an item by switching workspace and following the item's existing link.
+
+## Routes (`apps/core/src/api/v2/firm.rs`, hand-written like `api/v2/suite/`)
+
+| Route | Who |
+|---|---|
+| `POST /api/v2/firm/firms`, `GET /api/v2/firm/firms` | any signed-in person; own firms only |
+| `GET /api/v2/firm/firms/{id}/clients` | member (4.1) |
+| `GET`/`POST`/`PATCH`/`DELETE …/firms/{id}/members`, `POST …/member-links` | PARTNER |
+| `POST …/firms/{id}/client-links`, `POST …/firms/{id}/clients` (create workspace) | PARTNER, MANAGER |
+| `GET /api/v2/firm/client-links/{token}`, `POST …/accept` | workspace owner (`entity:manage`), names the workspace |
+| `PATCH`/`DELETE …/firms/{id}/clients/{tenant}` | workspace owner; PARTNER may end |
+| `PUT`/`DELETE …/firms/{id}/clients/{tenant}/assignments/{user}` | PARTNER, MANAGER |
+| `GET /api/v2/firm/inbox` | any firm member |
+
+These are catalog operations, like workspace membership: they are not finance commands, do not enter the action catalog or the Copilot reach table, and are never offered to the model.
+
+`GET /auth/tenants` (`lib.rs:313-368`) adds `role`, `status` and `firm` to each mapping and filters suspended entities with the same clause `auth.rs:528` uses.
+
+## Workspace must be named (5.2)
+
+`auth.rs` keeps the oldest-membership fallback for GraphQL and `/ws/chat` (golden fixtures). The v2 finance and `/api/v1/copilot/*` handlers call a variant that answers 400 `workspace_required` when no workspace is named and the caller has more than one assignment. Callers checked first: web (`accounting-api.ts` always sends it), mobile (fixed in 5.3), the local runtime (one user, one tenant), MCP.
+
+## Screens
+
+- Web: `/app/firm` Clients (StandardList: search, status filters with counts, sort, pin; row shows name, role, summary figures, "as of"), `/app/firm/inbox`, `/app/firm/team` (members, links, assignments), attach page for a client link, "Firm" card in Settings → Team for the workspace owner (highest role, End). Nav entry in `app/nav.ts` shown when `tenants` reports a firm membership. Switcher search in `AppShell.tsx` and `ChooseWorkspacePage.tsx`.
+- Mobile: Clients and its inbox under Menu; searchable switcher in `WorkspaceScreen.tsx`.
+- Vocabulary: Clients, Team, Attach, End. Status words: Needs you, Up to date, Overdue, Closed to (date).
+
+## Left to the builder
+
+Query shapes for the summary reads; pin storage (per person, local, like `lib/adaptive/store.ts`); exact error codes.
