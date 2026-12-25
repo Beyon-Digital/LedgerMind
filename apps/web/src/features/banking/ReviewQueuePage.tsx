@@ -1,12 +1,13 @@
 //! Banking → To review: every statement line still waiting, whatever session it
 //! is in. A line whose payment is already in the books, or with a suggestion, is
-//! matched after a one-line confirmation; any other is categorized. Setting aside and excluding belong to a reconciliation, so
+//! matched after a one-line confirmation; one a bank rule covers is accepted with
+//! one click; any other is categorized. Setting aside and excluding belong to a reconciliation, so
 //! they are offered only for a line in an open one.
 
 import { useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MoreHorizontal } from "@finops/ui/icons";
-import { ApiError, commandIdempotencyKey, formatAmount, type JsonRecord } from "@finops/api-client";
+import { formatAmount } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
@@ -42,6 +43,7 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import {
   BulkBar,
   exportRows,
+  inWords,
   ListTable,
   ListTools,
   moneyOrder,
@@ -51,13 +53,16 @@ import {
   useSortedRows,
   type BulkAction,
   type BulkContext,
+  type BulkOutcome,
   type ListColumn,
 } from "../common/list";
 import { accountSummaries, listKeys, reviewQueue, type ReviewLine } from "../lists/api";
-import { command, failureMessage, resultOf, searchAccounts, succeeded } from "../suite/api";
+import { resultOf, searchAccounts } from "../suite/api";
 import { fetchMatch, fetchSession, matchCommitPayload, matchConfirmPayload } from "./bankingLib";
 import { CategorizeDialog, useLineBook } from "./CategorizeDialog";
-import { EntryRefused } from "./entryWords";
+import { refusalWords } from "./entryWords";
+import { applyPayload, listRules, ruleKeys, type RuleSuggestion } from "./rules/api";
+import { send } from "./send";
 
 const ALL = "all";
 
@@ -71,31 +76,6 @@ type Pending =
 const directionWords = (line: ReviewLine) => (line.direction === "IN" ? "Money in" : "Money out");
 const lineName = (line: ReviewLine) =>
   line.payee ?? line.description ?? line.reference ?? "Bank line";
-
-/** Runs one command, keyed by its content so a retry replays it. A list of
- * lines names its attempt as well, so a line that was refused is judged again. */
-async function send(
-  operation: string,
-  payload: JsonRecord,
-  bookId?: string | null,
-  attempt?: string,
-) {
-  const key = commandIdempotencyKey(operation, attempt ? { payload, attempt } : payload);
-  let result;
-  try {
-    result = await command(operation, payload, key, {}, bookId);
-  } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-      throw new EntryRefused(`${error.code ?? ""} ${error.message}`, error.message);
-    }
-    throw error;
-  }
-  if (!succeeded(result)) {
-    const reason = failureMessage(result);
-    throw new EntryRefused(`${result.receipt?.error_code ?? ""} ${reason}`, reason);
-  }
-  return result;
-}
 
 /** Confirm then commit the suggested match, from whichever step it has reached. */
 async function matchLine(matchId: string, attempt?: string): Promise<void> {
@@ -124,6 +104,75 @@ const matchEntry = (line: ReviewLine, journalId: string, bookId: string, attempt
     bookId,
     attempt,
   );
+
+/** The bank rule to go by: only for a line nothing in the books explains. */
+const ruleOf = (line: ReviewLine): (RuleSuggestion & { rule_id: string }) | null => {
+  const rule = line.recorded_entry || line.suggestion ? null : line.rule_suggestion;
+  return rule?.rule_id ? { ...rule, rule_id: rule.rule_id } : null;
+};
+
+/** Categorises lines by their own rules, in one command: at most 100 lines of
+ * one set of books. The command succeeds even when it refuses some of them, so
+ * each line's answer is read. */
+async function applyRules(
+  lines: readonly ReviewLine[],
+  bookId: string,
+  attempt: string,
+): Promise<BulkOutcome[]> {
+  const result = await send(
+    "banking.rule.apply",
+    applyPayload(
+      bookId,
+      lines.map((line) => ({ bank_line_id: line.bank_line_id, rule: ruleOf(line)! })),
+    ),
+    bookId,
+    attempt,
+  );
+  const answers = resultOf(result).lines;
+  return (Array.isArray(answers) ? answers : []).map((answer) => ({
+    id: String(answer.bank_line_id),
+    error:
+      answer.outcome === "REFUSED"
+        ? refusalWords(String(answer.reason ?? ""), inWords(String(answer.reason ?? "Refused")))
+        : null,
+  }));
+}
+
+/** One click: the line goes where its rule says. */
+function AcceptRule({ line, onDone }: { line: ReviewLine; onDone: () => void }) {
+  const { bookId } = useLineBook(line);
+  const [attempt, setAttempt] = useState(() => globalThis.crypto.randomUUID());
+  const accept = useMutation({
+    mutationFn: async () => {
+      const [outcome] = await applyRules([line], bookId!, attempt);
+      // An answer was recorded under this key, so the next click asks anew.
+      setAttempt(globalThis.crypto.randomUUID());
+      if (!outcome) throw new Error("No answer for this one. Check it.");
+      if (outcome.error) throw new Error(outcome.error);
+    },
+    meta: { success: "Posted" },
+    onSuccess: onDone,
+  });
+  return (
+    <>
+      {accept.isError ? (
+        <span role="alert" className="text-sm text-danger">
+          {queryError(accept.error)}
+        </span>
+      ) : null}
+      <Button
+        size="compact"
+        aria-label={`Accept ${ruleOf(line)!.name} for ${lineName(line)}`}
+        pending={accept.isPending}
+        disabled={!bookId}
+        onClick={() => accept.mutate()}
+      >
+        <Check aria-hidden="true" />
+        Accept
+      </Button>
+    </>
+  );
+}
 
 function ConfirmDialog({
   pending,
@@ -227,11 +276,14 @@ function ConfirmDialog({
 function LineActions({
   line,
   onAct,
+  onDone,
 }: {
   line: ReviewLine;
   onAct: (pending: Pending) => void;
+  onDone: () => void;
 }): React.JSX.Element {
   const name = lineName(line);
+  const ruled = ruleOf(line) !== null;
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       {line.recorded_entry ? (
@@ -254,6 +306,8 @@ function LineActions({
           <Check aria-hidden="true" />
           Match
         </Button>
+      ) : ruled ? (
+        <AcceptRule line={line} onDone={onDone} />
       ) : (
         <Button
           size="compact"
@@ -263,7 +317,7 @@ function LineActions({
           Categorize
         </Button>
       )}
-      {line.open_session_id ? (
+      {line.open_session_id || ruled ? (
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" aria-label={`More for ${name}`}>
@@ -271,17 +325,21 @@ function LineActions({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {line.suggestion && !line.recorded_entry ? (
+            {ruled || (line.suggestion && !line.recorded_entry) ? (
               <DropdownMenuItem onSelect={() => onAct({ kind: "categorize", line })}>
                 Categorize
               </DropdownMenuItem>
             ) : null}
-            <DropdownMenuItem onSelect={() => onAct({ kind: "aside", line })}>
-              Set aside
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onAct({ kind: "exclude", line })}>
-              Exclude
-            </DropdownMenuItem>
+            {line.open_session_id ? (
+              <>
+                <DropdownMenuItem onSelect={() => onAct({ kind: "aside", line })}>
+                  Set aside
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onAct({ kind: "exclude", line })}>
+                  Exclude
+                </DropdownMenuItem>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
@@ -289,11 +347,22 @@ function LineActions({
   );
 }
 
-const suggestionOf = (line: ReviewLine): string | null =>
-  line.recorded_entry?.label ?? line.suggestion?.label ?? null;
 const canMatch = (line: ReviewLine) => line.recorded_entry != null || line.suggestion != null;
 
-function lineColumns(onAct: (pending: Pending) => void): ListColumn<ReviewLine>[] {
+function lineColumns(
+  onAct: (pending: Pending) => void,
+  onDone: () => void,
+  /** The account a rule posts to, by rule. */
+  ruleAccounts: ReadonlyMap<string, string>,
+): ListColumn<ReviewLine>[] {
+  const suggestionOf = (line: ReviewLine): string | null => {
+    const rule = ruleOf(line);
+    return (
+      line.recorded_entry?.label ??
+      line.suggestion?.label ??
+      (rule ? [rule.name, ruleAccounts.get(rule.rule_id)].filter(Boolean).join(" · ") : null)
+    );
+  };
   return [
     {
       id: "line",
@@ -338,7 +407,7 @@ function lineColumns(onAct: (pending: Pending) => void): ListColumn<ReviewLine>[
       cell: (line, place) =>
         line.recorded_entry
           ? `${line.recorded_entry.label} · ${shortDate(line.recorded_entry.accounting_date)}`
-          : (line.suggestion?.label ?? (place === "under" ? null : "—")),
+          : (suggestionOf(line) ?? (place === "under" ? null : "—")),
     },
     {
       id: "amount",
@@ -362,7 +431,7 @@ function lineColumns(onAct: (pending: Pending) => void): ListColumn<ReviewLine>[
       id: "actions",
       label: "Actions",
       controls: true,
-      cell: (line) => <LineActions line={line} onAct={onAct} />,
+      cell: (line) => <LineActions line={line} onAct={onAct} onDone={onDone} />,
     },
   ];
 }
@@ -401,6 +470,33 @@ function useLineActions(): BulkAction<ReviewLine>[] {
         if (line.recorded_entry) {
           await matchEntry(line, line.recorded_entry.journal_id, await bookOf(line), attempt);
         } else await matchLine(line.suggestion!.match_id, attempt);
+      },
+    },
+    {
+      id: "rule",
+      label: "Accept",
+      done: "posted",
+      consequence: "Each goes where its own rule says.",
+      applies: (line) => ruleOf(line) !== null,
+      runBatch: async (lines, { attempt }) => {
+        // A command posts in one set of books. Almost always there is one.
+        const byBook = new Map<string, ReviewLine[]>();
+        for (const line of lines) {
+          const id = await bookOf(line);
+          byBook.set(id, [...(byBook.get(id) ?? []), line]);
+        }
+        const outcomes: BulkOutcome[] = [];
+        for (const [bookId, group] of byBook) {
+          try {
+            outcomes.push(...(await applyRules(group, bookId, attempt)));
+          } catch (error) {
+            // What already posted in other books keeps its answer.
+            if (outcomes.length === 0) throw error;
+            const why = inWords(error);
+            outcomes.push(...group.map((line) => ({ id: line.bank_line_id, error: why })));
+          }
+        }
+        return outcomes;
       },
     },
     {
@@ -498,9 +594,26 @@ export function ReviewQueuePage(): React.JSX.Element {
   const loaded = useMemo(() => queue.data?.pages.flatMap((page) => page.items) ?? [], [queue.data]);
   const chooseAccount = (next: string) =>
     replace(next === ALL ? currentPath() : `${currentPath()}?account=${encodeURIComponent(next)}`);
+  const refresh = () =>
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
+      queryClient.invalidateQueries({ queryKey: [...workspaceKeys.tenant(tenant), "money-out"] }),
+      invalidateLedgerWrites(queryClient, tenant),
+      invalidateMoneyInWrites(queryClient, tenant),
+    ]);
+  // A suggestion names its rule's account by id; the rules know its name.
+  const rules = useQuery({
+    queryKey: ruleKeys.list(tenant, "ACTIVE"),
+    staleTime: stale.feed,
+    enabled: loaded.some((line) => ruleOf(line) !== null),
+    queryFn: ({ signal }) => listRules("ACTIVE", { signal }),
+  });
+  const ruleAccounts = new Map(
+    (rules.data ?? []).map((rule) => [rule.rule_id, rule.account_name ?? ""]),
+  );
   const view = useListView<ReviewLine>({
     list: "bank-review",
-    columns: lineColumns(setPending),
+    columns: lineColumns(setPending, refresh, ruleAccounts),
     filters: { account: account === ALL ? "" : account },
     onFilters: (filters) => chooseAccount(filters.account || ALL),
   });
@@ -512,13 +625,6 @@ export function ReviewQueuePage(): React.JSX.Element {
     (s) => s.to_review_count > 0 || s.bank_account_id === account,
   );
 
-  const refresh = () =>
-    void Promise.all([
-      queryClient.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
-      queryClient.invalidateQueries({ queryKey: [...workspaceKeys.tenant(tenant), "money-out"] }),
-      invalidateLedgerWrites(queryClient, tenant),
-      invalidateMoneyInWrites(queryClient, tenant),
-    ]);
   const done = () => {
     setPending(null);
     refresh();

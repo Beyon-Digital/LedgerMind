@@ -9,26 +9,23 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { Plus, X } from "@finops/ui/icons";
+import { PageHeader } from "@finops/ui";
 import {
   Button,
-  EmptyState,
-  ErrorState,
-  FormField,
-  IconButton,
-  Modal,
-  PageHeader,
-  Select,
-  Surface,
-  TextField,
-} from "@finops/ui";
-import {
-  Button as ActionButton,
+  DatePicker,
   Dialog,
   DialogClose,
   DialogContent,
   Disclosure,
+  EmptyState,
+  EntityPicker,
+  Field,
   InlineError,
+  Input,
+  SectionTitle,
   toast,
+  type PickerItem,
 } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
@@ -51,117 +48,125 @@ import {
   issueInvoice,
 } from "./api";
 import { documentPath, documentWords } from "./kinds";
-import {
-  todayIsoDate,
-  validateCustomerInput,
-  validateInvoiceInput,
-  type InvoiceLineInput,
-} from "./model";
-import { DecisionBar, LaneLoading, LaneNotice, SectionCard } from "./shared";
+import { hasInvoiceErrors, invoiceErrors, todayIsoDate, type InvoiceLineInput } from "./model";
+import { DecisionBar, LaneLoading, LoadFailed, partyName } from "./shared";
 import { priceFor, trimPrice } from "../items/itemModel";
 import { ItemPicker, type ItemChoice } from "../suite/ItemPicker";
 import { carriedLineFields, describeTaxRefusal } from "../suite/lineTax";
 import { useTotalsPreview } from "./InvoiceTotalsPreview";
 
-/** Inline "new customer" — `commercial.party.create` with the customer
- * role; the new party_id is selected in the picker on success. */
-function NewCustomerModal({
-  open,
+/** A new customer without leaving the form (`commercial.party.create`); the
+ * form then has them chosen. */
+function NewCustomerDialog({
   onClose,
   onCreated,
 }: {
-  open: boolean;
   onClose: () => void;
-  onCreated: (partyId: string, name: string) => void;
+  onCreated: (partyId: string) => void;
 }): React.JSX.Element {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const queryClient = useQueryClient();
   const tenant = activeTenantId() ?? "default";
   const create = useMutation({
-    mutationFn: () =>
-      createCustomerParty(tenant, { display_name: name.trim(), email: email.trim() || null }),
-  });
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setError("");
-    const invalid = validateCustomerInput({ name });
-    if (invalid) {
-      setError(invalid);
-      return;
-    }
-    try {
-      const result = await create.mutateAsync();
-      if (!receiptSucceeded(result)) {
-        setError(receiptError(result));
-        return;
-      }
+    mutationFn: async () => {
+      const result = await createCustomerParty(tenant, {
+        display_name: name.trim(),
+        email: email.trim() || null,
+      });
+      if (!receiptSucceeded(result)) throw new Error(receiptError(result));
+      const created = result.receipt?.result;
       const partyId =
-        (result.receipt?.result &&
-        typeof result.receipt.result === "object" &&
-        !Array.isArray(result.receipt.result) &&
-        typeof result.receipt.result["party_id"] === "string"
-          ? result.receipt.result["party_id"]
-          : null) ?? "";
+        created && typeof created === "object" && !Array.isArray(created)
+          ? created["party_id"]
+          : null;
       await queryClient.invalidateQueries({ queryKey: workspaceKeys.moneyCustomers(tenant) });
-      onCreated(partyId, name.trim());
-      setName("");
-      setEmail("");
+      return typeof partyId === "string" ? partyId : "";
+    },
+    onSuccess: (partyId) => {
+      onCreated(partyId);
       onClose();
-    } catch (reason) {
-      setError(queryError(reason));
-    }
-  };
+    },
+  });
   return (
-    <Modal
-      open={open}
-      title="New customer"
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" form="lm-new-customer-form" loading={create.isPending}>
-            Create customer
-          </Button>
-        </>
-      }
-    >
-      <form id="lm-new-customer-form" className="lm-form" onSubmit={submit}>
-        <FormField label="Name" required>
-          <TextField
+    <Dialog open onOpenChange={(open) => !open && !create.isPending && onClose()}>
+      <DialogContent
+        title="New customer"
+        footer={
+          <>
+            <DialogClose asChild>
+              <Button disabled={create.isPending}>Cancel</Button>
+            </DialogClose>
+            <Button
+              type="submit"
+              form="new-customer-form"
+              variant="primary"
+              pending={create.isPending}
+            >
+              Create customer
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="new-customer-form"
+          noValidate
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setSubmitted(true);
+            if (name.trim() && !create.isPending) create.mutate();
+          }}
+        >
+          <Field
+            label="Name"
             required
-            value={name}
-            onChange={(e) => setName(e.currentTarget.value)}
-            placeholder="Northstar Labs"
-            autoFocus
-          />
-        </FormField>
-        <FormField label="Billing email">
-          <TextField
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.currentTarget.value)}
-            placeholder="billing@customer.com"
-          />
-        </FormField>
-        {error ? <LaneNotice>{error}</LaneNotice> : null}
-      </form>
-    </Modal>
+            error={submitted && !name.trim() ? "Enter the customer’s name." : null}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                value={name}
+                autoComplete="off"
+                onChange={(event) => setName(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Billing email">
+            {(control) => (
+              <Input
+                {...control}
+                type="email"
+                value={email}
+                autoComplete="off"
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            )}
+          </Field>
+          {create.isError ? <InlineError message={queryError(create.error)} /> : null}
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 /** A line plus what the picker shows. `item` is for display only and never sent. */
 type Line = InvoiceLineInput & {
+  /** This form's own name for the row, so removing one keeps the others' state. */
+  rowId: number;
   item?: ItemChoice | null;
   /** The stored line this one was loaded from, so saving the edit keeps what
    * the form does not show: its tax choice and reason, discount, account. */
   stored?: DocumentLine;
 };
 
-const blankLine = (): Line => ({ description: "", quantity: "1", unit_price: "" });
+const blankLine = (rowId: number): Line => ({
+  rowId,
+  description: "",
+  quantity: "1",
+  unit_price: "",
+});
 
 /** Picking an item fills what is still empty: the description and the unit price
  * in the invoice's currency. Anything the person already typed stays. */
@@ -231,12 +236,17 @@ export function InvoiceNewPage({
   const [currency, setCurrency] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState("");
   const [memo, setMemo] = useState("");
-  const [lines, setLines] = useState<Line[]>([blankLine()]);
+  const rowIds = useRef(0);
+  const newLine = () => blankLine(rowIds.current++);
+  const [lines, setLines] = useState<Line[]>(() => [newLine()]);
   const [hydrated, setHydrated] = useState(false);
   const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  /** What was typed as the due date is not a date. */
+  const [dueDateRefused, setDueDateRefused] = useState(false);
   /** A save found a problem in the details that start folded: open them and keep them open. */
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [customerModal, setCustomerModal] = useState(false);
+  const [addingCustomer, setAddingCustomer] = useState(false);
   const queryClient = useQueryClient();
 
   const effectiveCurrency = currency ?? profileQuery.data?.functional_currency ?? "";
@@ -255,6 +265,7 @@ export function InvoiceNewPage({
     setLines(
       storedLines.length
         ? storedLines.map((l) => ({
+            rowId: rowIds.current++,
             description: l.description,
             quantity: l.quantity,
             unit_price: l.unit_price,
@@ -269,7 +280,7 @@ export function InvoiceNewPage({
                 } as unknown as ItemChoice)
               : null,
           }))
-        : [blankLine()],
+        : [newLine()],
     );
   }
 
@@ -329,19 +340,22 @@ export function InvoiceNewPage({
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
-  /** What stops a save, in words; null when the form can be sent. */
+  const errors = invoiceErrors({
+    party_id: partyId || null,
+    currency: effectiveCurrency,
+    lines,
+  });
+  const shown = submitted ? errors : null;
+  const updateLine = (rowId: number, patch: Partial<Line>) =>
+    setLines((prev) => prev.map((l) => (l.rowId === rowId ? { ...l, ...patch } : l)));
+
+  /** Whether something stops a save. It is said by the field it is about. */
   const problem = (): boolean => {
     setError("");
     setUnissued(null);
-    const invalid = validateInvoiceInput({
-      party_id: partyId || null,
-      currency: effectiveCurrency,
-      due_date: dueDate,
-      lines,
-    });
-    if (invalid) {
-      if (partyId && (!effectiveCurrency.trim() || /^Due date/.test(invalid))) setDetailsOpen(true);
-      setError(invalid);
+    setSubmitted(true);
+    if (dueDateRefused || hasInvoiceErrors(errors)) {
+      if (errors.currency || dueDateRefused) setDetailsOpen(true);
       return true;
     }
     if (!bookId) {
@@ -468,182 +482,230 @@ export function InvoiceNewPage({
     book.isLoading ||
     (editing && (draftQuery.isLoading || draftLinesQuery.isLoading));
 
+  const customerChoices: PickerItem[] = customers.map((c) => ({ id: c.party_id!, label: c.name }));
+
   return (
-    <div className="lm-page">
+    <div className="mx-auto flex w-full max-w-reading flex-col gap-6">
       <PageHeader title={editing ? `Edit draft ${words.noun}` : `New ${words.noun}`} />
 
       {loading ? (
         <LaneLoading />
       ) : contactsQuery.isError ? (
-        <ErrorState
-          title="Customers unavailable"
-          body={queryError(contactsQuery.error)}
+        <LoadFailed
+          what="your customers"
+          error={queryError(contactsQuery.error)}
           onRetry={() => void contactsQuery.refetch()}
         />
       ) : customers.length === 0 ? (
         <EmptyState
           icon="customers"
-          title="No customers yet"
+          message="No customers yet"
           action={
-            <Button variant="secondary" icon="plus" onClick={() => setCustomerModal(true)}>
+            <Button onClick={() => setAddingCustomer(true)}>
+              <Plus aria-hidden="true" />
               New customer
             </Button>
           }
         />
       ) : (
         <>
-          <div className="lm-form">
-            <FormField label="Customer" required>
-              <div style={{ display: "flex", gap: 10 }}>
-                <Select
-                  aria-label="Customer"
-                  value={partyId}
-                  onChange={(e) => setPartyId(e.currentTarget.value)}
-                  style={{ flex: 1 }}
-                >
-                  <option value="">Choose a customer…</option>
-                  {customers.map((c) => (
-                    <option key={c.party_id} value={c.party_id ?? c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </Select>
-                <Button variant="ghost" icon="plus" onClick={() => setCustomerModal(true)}>
-                  New
-                </Button>
-              </div>
-            </FormField>
-          </div>
+          <Field label="Customer" required error={shown?.customer}>
+            {(control) => (
+              <EntityPicker<PickerItem>
+                {...control}
+                value={
+                  partyId ? { id: partyId, label: partyName(contactsQuery.data, partyId) } : null
+                }
+                onChange={(customer) => setPartyId(customer?.id ?? "")}
+                search={async (query) =>
+                  customerChoices.filter((c) =>
+                    c.label.toLowerCase().includes(query.trim().toLowerCase()),
+                  )
+                }
+                placeholder="Choose a customer"
+                searchPlaceholder="Search customers"
+                emptyText="No customers found"
+                footer={
+                  <Button
+                    variant="ghost"
+                    size="compact"
+                    className="w-full justify-start"
+                    onClick={() => setAddingCustomer(true)}
+                  >
+                    <Plus aria-hidden="true" />
+                    New customer
+                  </Button>
+                }
+              />
+            )}
+          </Field>
 
-          <SectionCard icon="tasks" title="Lines">
-            <div className="lm-form">
-              {lines.map((line, index) => (
-                <Surface key={index} tone="secondary" radius="md" style={{ padding: 12 }}>
-                  <div className="lm-form">
-                    <FormField label={`Line ${index + 1}`} required>
-                      <TextField
-                        value={line.description}
-                        onChange={(e) => {
-                          const value = e.currentTarget.value;
-                          setLines((prev) =>
-                            prev.map((l, i) => (i === index ? { ...l, description: value } : l)),
-                          );
-                        }}
-                        placeholder="Design sprint, March"
-                      />
-                    </FormField>
-                    <div className="lm-form-grid" style={{ gridTemplateColumns: "1fr 1fr auto" }}>
-                      <FormField label="Qty" required>
-                        <TextField
-                          value={line.quantity}
-                          onChange={(e) => {
-                            const value = e.currentTarget.value;
-                            setLines((prev) =>
-                              prev.map((l, i) => (i === index ? { ...l, quantity: value } : l)),
-                            );
-                          }}
-                          inputMode="decimal"
-                          placeholder="1"
-                        />
-                      </FormField>
-                      <FormField label={`Unit price (${effectiveCurrency || "—"})`} required>
-                        <TextField
-                          value={line.unit_price}
-                          onChange={(e) => {
-                            const value = e.currentTarget.value;
-                            setLines((prev) =>
-                              prev.map((l, i) => (i === index ? { ...l, unit_price: value } : l)),
-                            );
-                          }}
-                          inputMode="decimal"
-                          placeholder="0.0000"
-                        />
-                      </FormField>
-                      <div style={{ alignSelf: "end" }}>
-                        <IconButton
-                          icon="close"
-                          aria-label={`Remove line ${index + 1}`}
+          <section aria-labelledby="invoice-lines" className="flex flex-col gap-4">
+            <SectionTitle
+              icon="tasks"
+              id="invoice-lines"
+              aside={<span className="text-sm text-text-2">{effectiveCurrency}</span>}
+            >
+              Lines
+            </SectionTitle>
+            <ul className="m-0 flex list-none flex-col p-0">
+              {lines.map((line, index) => {
+                const lineErrors = shown?.lines[index];
+                return (
+                  <li
+                    key={line.rowId}
+                    role="group"
+                    aria-label={`Line ${index + 1}`}
+                    className="flex flex-col gap-3 border-b border-border py-4 first:pt-0"
+                  >
+                    <div className="flex items-end gap-2">
+                      <Field
+                        label="Description"
+                        required
+                        className="min-w-0 flex-1"
+                        error={lineErrors?.description}
+                      >
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={line.description}
+                            autoComplete="off"
+                            onChange={(event) =>
+                              updateLine(line.rowId, { description: event.target.value })
+                            }
+                          />
+                        )}
+                      </Field>
+                      {lines.length > 1 ? (
+                        <Button
                           variant="ghost"
-                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== index))}
-                          disabled={lines.length <= 1}
-                        />
-                      </div>
+                          size="icon"
+                          aria-label={`Remove line ${index + 1}`}
+                          onClick={() =>
+                            setLines((prev) => prev.filter((l) => l.rowId !== line.rowId))
+                          }
+                        >
+                          <X aria-hidden="true" />
+                        </Button>
+                      ) : null}
                     </div>
-                  </div>
-                </Surface>
-              ))}
-              <Button
-                variant="ghost"
-                icon="plus"
-                onClick={() => setLines((prev) => [...prev, blankLine()])}
-                style={{ alignSelf: "flex-start" }}
-              >
-                Add line
-              </Button>
-            </div>
-          </SectionCard>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Quantity" required error={lineErrors?.quantity}>
+                        {(control) => (
+                          <Input
+                            {...control}
+                            inputMode="decimal"
+                            value={line.quantity}
+                            autoComplete="off"
+                            className="tabular-nums"
+                            onChange={(event) =>
+                              updateLine(line.rowId, { quantity: event.target.value })
+                            }
+                          />
+                        )}
+                      </Field>
+                      <Field label="Unit price" required error={lineErrors?.unit_price}>
+                        {(control) => (
+                          <Input
+                            {...control}
+                            inputMode="decimal"
+                            value={line.unit_price}
+                            autoComplete="off"
+                            className="tabular-nums"
+                            onChange={(event) =>
+                              updateLine(line.rowId, { unit_price: event.target.value })
+                            }
+                          />
+                        )}
+                      </Field>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <Button className="self-start" onClick={() => setLines((prev) => [...prev, newLine()])}>
+              <Plus aria-hidden="true" />
+              Add line
+            </Button>
+          </section>
 
           <Disclosure
             key={detailsOpen ? "open" : "folded"}
             summary="More details"
             defaultOpen={detailsOpen}
           >
-            <div className="lm-form-grid">
-              <FormField label="Currency" required>
-                <TextField
-                  value={effectiveCurrency}
-                  onChange={(e) => setCurrency(e.currentTarget.value.toUpperCase())}
-                  placeholder={profileQuery.data?.functional_currency ?? "INR"}
-                  maxLength={8}
-                />
-              </FormField>
-              <FormField label="Due date">
-                <TextField
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.currentTarget.value)}
-                  placeholder={todayIsoDate()}
-                />
-              </FormField>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field
+                label="Due date"
+                error={dueDateRefused ? "Enter a date, such as 2026-12-31." : null}
+              >
+                {(control) => (
+                  <DatePicker
+                    {...control}
+                    value={dueDate || null}
+                    onValueChange={(next) => setDueDate(next ?? "")}
+                    onEntryError={(reason) => setDueDateRefused(reason !== null)}
+                  />
+                )}
+              </Field>
+              <Field label="Currency" required error={shown?.currency}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    value={effectiveCurrency}
+                    maxLength={8}
+                    autoComplete="off"
+                    onChange={(event) => setCurrency(event.target.value.toUpperCase())}
+                  />
+                )}
+              </Field>
             </div>
-            <FormField label="Memo">
-              <TextField
-                value={memo}
-                onChange={(e) => setMemo(e.currentTarget.value)}
-                placeholder="March services, PO 4471…"
-              />
-            </FormField>
+            <Field label="Memo">
+              {(control) => (
+                <Input
+                  {...control}
+                  value={memo}
+                  autoComplete="off"
+                  onChange={(event) => setMemo(event.target.value)}
+                />
+              )}
+            </Field>
             {lines.map((line, index) => (
               <ItemPicker
-                key={index}
+                key={line.rowId}
                 label={lines.length > 1 ? `Item for line ${index + 1}` : "Item"}
                 value={line.item ?? null}
                 onChange={(choice) =>
                   setLines((prev) =>
-                    prev.map((l, i) => (i === index ? withItem(l, choice, effectiveCurrency) : l)),
+                    prev.map((l) =>
+                      l.rowId === line.rowId ? withItem(l, choice, effectiveCurrency) : l,
+                    ),
                   )
                 }
               />
             ))}
           </Disclosure>
 
-          {error ? <LaneNotice>{error}</LaneNotice> : null}
+          {error ? <InlineError message={error} /> : null}
           {unissued ? (
             <InlineError
               message={`Saved as a draft, not issued. ${unissued.message}`}
               action={
-                <ActionButton
+                <Button
                   size="compact"
                   onClick={() => navigate(documentPath(docKind, unissued.headerId, "review"))}
                 >
                   Open the draft
-                </ActionButton>
+                </Button>
               }
             />
           ) : null}
 
           <DecisionBar>
+            {/* A phone has Back in the header, and no room for a fourth button. */}
             <Button
               variant="ghost"
+              className="hidden sm:inline-flex"
               disabled={busy !== ""}
               onClick={() =>
                 navigate(
@@ -656,25 +718,24 @@ export function InvoiceNewPage({
             <Button
               variant="ghost"
               onClick={() => void submit("preview")}
-              loading={busy === "preview"}
+              pending={busy === "preview"}
               disabled={busy !== "" && busy !== "preview"}
             >
               Preview
             </Button>
             <Button
-              variant="secondary"
               onClick={() => void submit("draft")}
-              loading={busy === "draft"}
+              pending={busy === "draft"}
               disabled={busy !== "" && busy !== "draft"}
             >
               Save draft
             </Button>
             <Button
-              icon="check"
+              variant="primary"
               onClick={() => {
                 if (!problem()) setConfirming(true);
               }}
-              loading={busy === "issue"}
+              pending={busy === "issue"}
               disabled={busy !== "" && busy !== "issue"}
             >
               Save and issue
@@ -693,11 +754,11 @@ export function InvoiceNewPage({
               footer={
                 <>
                   <DialogClose asChild>
-                    <ActionButton>Cancel</ActionButton>
+                    <Button>Cancel</Button>
                   </DialogClose>
-                  <ActionButton variant="primary" onClick={() => void issueNow()}>
+                  <Button variant="primary" onClick={() => void issueNow()}>
                     Issue {words.noun}
-                  </ActionButton>
+                  </Button>
                 </>
               }
             />
@@ -705,11 +766,9 @@ export function InvoiceNewPage({
         </>
       )}
 
-      <NewCustomerModal
-        open={customerModal}
-        onClose={() => setCustomerModal(false)}
-        onCreated={(party) => setPartyId(party)}
-      />
+      {addingCustomer ? (
+        <NewCustomerDialog onClose={() => setAddingCustomer(false)} onCreated={setPartyId} />
+      ) : null}
     </div>
   );
 }

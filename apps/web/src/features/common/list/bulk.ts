@@ -73,7 +73,7 @@ export function inWords(error: unknown): string {
 }
 
 /** Whether the server's answer was a definite no, rather than no answer. */
-const refused = (error: unknown): boolean =>
+export const refused = (error: unknown): boolean =>
   !(error instanceof ApiError) || (error.status >= 400 && error.status < 500);
 
 /** One command per row, in the order shown. */

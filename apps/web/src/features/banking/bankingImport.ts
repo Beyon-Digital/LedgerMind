@@ -7,6 +7,7 @@
 //! upload to the vault, `evidence.register`, then stage by `evidence_id`.
 
 import {
+  ApiError,
   commandIdempotencyKey,
   financeV2Api,
   requestJson,
@@ -19,6 +20,7 @@ import { activeTenantId } from "../../lib/active-workspace";
 import { accountingApi } from "../../lib/accounting-api";
 import { registerEvidence } from "../money-out/api";
 import { failureMessage, resultOf, succeeded, type Page } from "../suite/api";
+import { fileRefusal, rowProblem } from "./statementWords";
 
 // ---------------------------------------------------------------------------
 // limits
@@ -66,13 +68,29 @@ export function readBuffer(file: Blob): Promise<ArrayBuffer> {
 // file format and CSV setup
 // ---------------------------------------------------------------------------
 
-export type ImportFormat = "CSV" | "OFX" | "QFX";
+export type ImportFormat = "CSV" | "OFX" | "QFX" | "MT940" | "CAMT053";
 
 export const FORMAT_OPTIONS: readonly { value: ImportFormat; label: string }[] = [
   { value: "CSV", label: "CSV file" },
   { value: "OFX", label: "OFX file" },
   { value: "QFX", label: "QFX file" },
+  { value: "MT940", label: "MT940 file" },
+  { value: "CAMT053", label: "CAMT.053 file" },
 ];
+
+/** The parser each format declares. The server reads no other for it. */
+function parserOf(format: ImportFormat, ofxVersion: 1 | 2): { name: string; version: number } {
+  switch (format) {
+    case "CSV":
+      return { name: "csv", version: 1 };
+    case "MT940":
+      return { name: "mt940", version: 1 };
+    case "CAMT053":
+      return { name: "camt053", version: 1 };
+    default:
+      return { name: "ofx", version: ofxVersion };
+  }
+}
 
 /** The format a file name suggests, or null when it does not say. */
 export function formatFromName(name: string): ImportFormat | null {
@@ -80,6 +98,17 @@ export function formatFromName(name: string): ImportFormat | null {
   if (lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".txt")) return "CSV";
   if (lower.endsWith(".qfx")) return "QFX";
   if (lower.endsWith(".ofx")) return "OFX";
+  if (/\.(mt940|940|sta)$/.test(lower)) return "MT940";
+  if (lower.endsWith(".xml")) return "CAMT053";
+  return null;
+}
+
+/** The format the text itself shows. Banks send MT940 as `.txt` and OFX 2 as
+ * `.xml`, so this is asked before the name. A CSV has no mark of its own. */
+export function formatFromHead(head: string): ImportFormat | null {
+  if (/^:20:/m.test(head) && /^:60[FM]:/m.test(head)) return "MT940";
+  if (/<([\w-]+:)?BkToCstmrStmt|iso:20022:tech:xsd:camt\./.test(head)) return "CAMT053";
+  if (/^\s*OFXHEADER|<\?OFX|<OFX>/i.test(head)) return "OFX";
   return null;
 }
 
@@ -284,9 +313,9 @@ export function buildCsvMapping(setup: CsvSetup, currencyDefault: string): JsonR
 /** How many times the columns of one CSV can be changed after a check. */
 export const MAX_COLUMN_CHANGES = 20;
 
-/** The server pins a mapping to the file's hash, so a changed mapping needs
- * different bytes. We append `n` trailing newlines (n = the number of column
- * changes so far). A CSV parser ignores trailing blank lines; data bytes are
+/** The server pins the format and the mapping to the file's hash, so a changed
+ * one needs different bytes. We append `n` trailing newlines (n = the number of
+ * changes so far). Every parser ignores trailing blank lines; data bytes are
  * never altered. */
 export function appendNewlines(bytes: Uint8Array, n: number): Uint8Array {
   if (n <= 0) return bytes;
@@ -297,7 +326,7 @@ export function appendNewlines(bytes: Uint8Array, n: number): Uint8Array {
 }
 
 export interface StageInput {
-  /** Trailing newlines to append (CSV only); see {@link appendNewlines}. */
+  /** Trailing newlines to append; see {@link appendNewlines}. */
   extraNewlines?: number;
   file: File;
   bankAccountId: string;
@@ -320,8 +349,16 @@ async function runCommand(
   options: CallOptions,
 ): Promise<Record<string, unknown>> {
   const key = commandIdempotencyKey(`${operation}:${activeTenantId() ?? "default"}`, payload);
-  const result = await financeV2Api.commandWithRecovery(operation, payload, key, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  let result;
+  try {
+    result = await financeV2Api.commandWithRecovery(operation, payload, key, options);
+  } catch (error) {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      throw new Error(fileRefusal(error.message));
+    }
+    throw error;
+  }
+  if (!succeeded(result)) throw new Error(fileRefusal(failureMessage(result)));
   return resultOf(result);
 }
 
@@ -333,7 +370,8 @@ export async function stageAndParse(
   input: StageInput,
   options: CallOptions = {},
 ): Promise<StagedImport> {
-  const extra = input.format === "CSV" ? Math.max(0, input.extraNewlines ?? 0) : 0;
+  const extra = Math.max(0, input.extraNewlines ?? 0);
+  const parser = parserOf(input.format, input.ofxVersion);
   const path = stagePath(input.file.size + extra);
   if (path === "too_large") {
     throw new Error("That file is over 4 MB. Split it by date range and import each part.");
@@ -344,8 +382,8 @@ export async function stageAndParse(
     bank_account_id: input.bankAccountId,
     source_kind: input.format,
     source_name: input.file.name,
-    parser_name: input.format === "CSV" ? "csv" : "ofx",
-    parser_version: input.format === "CSV" ? 1 : input.ofxVersion,
+    parser_name: parser.name,
+    parser_version: parser.version,
     mapping: input.format === "CSV" ? buildCsvMapping(input.csv, input.currency) : {},
   };
 
@@ -448,6 +486,18 @@ export async function listStagedRows(
   return { items: page.items ?? [], next_cursor: page.next_cursor ?? null };
 }
 
+/** What the server noted while it read the file (`banking/get_import`). */
+export async function importNotes(importId: string, options: CallOptions = {}): Promise<unknown[]> {
+  const found = unwrapV2Read<{ assumptions?: unknown } | null>(
+    await requestJson<unknown>(
+      `/api/v2/finance/reads/banking/get_import?import_id=${encodeURIComponent(importId)}`,
+      {},
+      options,
+    ),
+  );
+  return Array.isArray(found?.assumptions) ? found.assumptions : [];
+}
+
 export interface StagedReview {
   rows: StagedRow[];
   /** More rows exist than were loaded. */
@@ -497,7 +547,7 @@ export function reviewCounts(review: StagedReview, parse: StagedImport | null): 
 /** The sentence a row's state needs, so status never rests on colour. */
 export function rowStateText(row: Pick<StagedRow, "status" | "parse_error">): string {
   if (row.status === "MALFORMED") {
-    return row.parse_error ? `Skipped: ${row.parse_error}` : "Skipped: could not be read";
+    return `Skipped: ${row.parse_error ? rowProblem(row.parse_error) : "could not be read"}`;
   }
   if (row.status === "DUPLICATE") return "Skipped: already imported";
   return "Ready to commit";

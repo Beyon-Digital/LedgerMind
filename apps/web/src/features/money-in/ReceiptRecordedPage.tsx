@@ -5,7 +5,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { ErrorState, PageHeader, Text } from "@finops/ui";
+import { PageHeader } from "@finops/ui";
 import { Button, CompletionHero, InlineError } from "@finops/ui/primitives";
 
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
@@ -16,7 +16,7 @@ import { getSettlementDetail, listCommercialContacts } from "./api";
 import { getPaymentBySettlement } from "./invoice-changes";
 import { isZeroMoney } from "./model";
 import { ReverseReceiptDialog } from "./ReverseReceiptDialog";
-import { Money, partyName, SectionCard } from "./shared";
+import { Facts, LoadFailed, Money, PAGE, partyName, SectionCard } from "./shared";
 
 export function ReceiptRecordedPage({
   tenant,
@@ -45,7 +45,7 @@ export function ReceiptRecordedPage({
 
   if (detailQuery.isLoading) {
     return (
-      <div className="lm-page">
+      <div className={PAGE}>
         <CompletionSkeleton />
       </div>
     );
@@ -53,11 +53,11 @@ export function ReceiptRecordedPage({
   const detail = detailQuery.data;
   if (detailQuery.isError || !detail) {
     return (
-      <div className="lm-page">
+      <div className={PAGE}>
         <PageHeader title="Payment received" />
-        <ErrorState
-          title="Couldn't confirm the payment"
-          body={detailQuery.error ? queryError(detailQuery.error) : "The settlement doesn't exist."}
+        <LoadFailed
+          what="this payment"
+          error={detailQuery.error ? queryError(detailQuery.error) : "It doesn’t exist."}
           onRetry={() => void detailQuery.refetch()}
         />
       </div>
@@ -71,7 +71,7 @@ export function ReceiptRecordedPage({
   const reverseBook = payment?.book_id ?? settlement.book_id;
 
   return (
-    <div className="lm-page">
+    <div className={PAGE}>
       {reversed ? (
         <PageHeader
           title={`Payment ${settlement.source_ref} reversed`}
@@ -103,52 +103,40 @@ export function ReceiptRecordedPage({
       )}
 
       <SectionCard icon="wallet" title="Settlement">
-        <div className="lm-facts">
-          <div>
-            <div className="lm-fact-label">Reference</div>
-            <div className="lm-fact-value">{settlement.source_ref}</div>
-          </div>
-          <div>
-            <div className="lm-fact-label">Applied to invoices</div>
-            <div className="lm-fact-value">
-              <Money amount={settlement.allocated_total} currency={settlement.currency} />
-            </div>
-          </div>
-          {!isZeroMoney(settlement.residual) ? (
-            <div>
-              <div className="lm-fact-label">Unapplied</div>
-              <div className="lm-fact-value">
-                <Money amount={settlement.residual} currency={settlement.currency} />
-              </div>
-            </div>
-          ) : null}
-        </div>
+        <Facts
+          items={[
+            ["Reference", settlement.source_ref],
+            [
+              "Applied to invoices",
+              <Money amount={settlement.allocated_total} currency={settlement.currency} />,
+            ],
+            !isZeroMoney(settlement.residual) && [
+              "Unapplied",
+              <Money amount={settlement.residual} currency={settlement.currency} />,
+            ],
+          ]}
+        />
       </SectionCard>
 
       {applied.length ? (
         <SectionCard icon="link" title="Applied to">
-          {applied.map((a) => (
-            <div
-              key={a.allocation_id}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 12,
-                padding: "8px 0",
-                borderBottom: "1px solid var(--lm-border-default)",
-              }}
-            >
-              <Text variant="small" color="secondary">
-                Invoice allocation · {shortDate(a.accounting_date)}
-              </Text>
-              <Money amount={a.amount} currency={a.currency} />
-            </div>
-          ))}
+          <ul className="m-0 flex list-none flex-col p-0">
+            {applied.map((a) => (
+              <li
+                key={a.allocation_id}
+                className="flex items-center justify-between gap-3 border-t border-border py-2 text-sm first:border-t-0"
+              >
+                <span className="text-text-2">
+                  Invoice allocation · {shortDate(a.accounting_date)}
+                </span>
+                <Money amount={a.amount} currency={a.currency} />
+              </li>
+            ))}
+          </ul>
         </SectionCard>
       ) : null}
 
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+      <div className="flex flex-wrap gap-2">
         {reversed ? (
           <Button variant="primary" onClick={() => navigate("/app/money/incoming")}>
             Done

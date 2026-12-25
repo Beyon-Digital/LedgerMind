@@ -30,8 +30,9 @@ function world(extra: (call: Call) => Response | undefined = () => undefined) {
 }
 
 async function fill(user: ReturnType<typeof userEvent.setup>) {
-  await user.selectOptions(await screen.findByRole("combobox", { name: /Customer/ }), "c1");
-  await user.type(screen.getByLabelText(/Line 1/), "Design");
+  await user.click(await screen.findByRole("combobox", { name: /Customer/ }));
+  await user.click(await screen.findByRole("option", { name: "Orbit Traders" }));
+  await user.type(screen.getByLabelText(/^Description/), "Design");
   await user.type(screen.getByLabelText(/Unit price/), "10.5000");
 }
 
@@ -95,5 +96,34 @@ describe("new invoice", () => {
       lines: [{ unit_price: "10.5000" }],
     });
     expect(server.commands("commercial.document.issue")).toHaveLength(0);
+  });
+
+  it("says what is missing by its field and sends nothing", async () => {
+    const server = world();
+    const user = userEvent.setup();
+    mount(<InvoiceNewPage tenant={TENANT} />);
+    await user.click(await screen.findByRole("button", { name: "Save and issue" }));
+    expect(screen.getByRole("combobox", { name: /Customer/ })).toHaveAccessibleDescription(
+      "Choose a customer.",
+    );
+    expect(screen.getByLabelText(/^Description/)).toHaveAccessibleDescription(
+      "Enter a description.",
+    );
+    expect(screen.getByLabelText(/^Unit price/)).toHaveAccessibleDescription("Enter a unit price.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.commands()).toHaveLength(0);
+  });
+
+  it("does not save a due date it could not read", async () => {
+    const server = world();
+    const user = userEvent.setup();
+    mount(<InvoiceNewPage tenant={TENANT} />);
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "More details" }));
+    const due = () => screen.getByRole("textbox", { name: /Due date/ });
+    await user.type(due(), "soon");
+    await user.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(due()).toHaveAccessibleDescription(/Enter a date/);
+    expect(server.commands()).toHaveLength(0);
   });
 });

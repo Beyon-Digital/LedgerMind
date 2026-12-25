@@ -48,7 +48,7 @@ describe("the standard menu", () => {
       "Vendor credits",
       "Documents",
     ]);
-    expect(pages.banking).toEqual(["Accounts", "To review", "Reconcile"]);
+    expect(pages.banking).toEqual(["Accounts", "To review", "Rules", "Reconcile"]);
     expect(pages.accounting).toEqual([
       "Chart of accounts",
       "Journal entries",

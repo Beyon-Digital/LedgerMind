@@ -83,6 +83,22 @@ describe("reactive session boundary", () => {
     expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
   });
 
+  it("sends someone already signed in from sign-in to the workspace choice", () => {
+    window.history.replaceState({}, "", "/app/sign-in");
+    render(<App />);
+    expect(screen.getByText("Workspace choice")).toBeVisible();
+    expect(window.location.pathname).toBe("/app/choose-workspace");
+    expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
+  });
+
+  it("shows sign-in to someone signed out", () => {
+    session.token = null;
+    window.history.replaceState({}, "", "/app/sign-in");
+    render(<App />);
+    expect(screen.getByText("Sign in")).toBeVisible();
+    expect(window.location.pathname).toBe("/app/sign-in");
+  });
+
   it("reacts to a new valid session and a subsequent invalidation", () => {
     session.token = null;
     render(<App />);
@@ -143,6 +159,14 @@ describe("the desktop app has no public site", () => {
     render(<App />);
     expect(screen.getByTestId("private-shell")).toBeVisible();
     expect(screen.queryByText("Public site")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/app/home");
+  });
+
+  it("goes from sign-in to the one workspace when there is a session", () => {
+    window.__LEDGERMIND_CONFIG__ = { local: true, desktop: true };
+    window.history.replaceState({}, "", "/app/sign-in");
+    render(<App />);
+    expect(screen.getByTestId("private-shell")).toBeVisible();
     expect(window.location.pathname).toBe("/app/home");
   });
 

@@ -282,6 +282,9 @@ export async function postJournalEntry(
   bookId: string,
   input: { description: string; accounting_date: string; lines: JournalPostLineInput[] },
   options: CallOptions = {},
+  /** How often the server has refused this entry. Its receipt is kept under the
+   * key it refused, so the next try needs one of its own to be judged again. */
+  refusals = 0,
 ): Promise<ExecutionResult> {
   const payload = {
     book_id: bookId,
@@ -293,7 +296,10 @@ export async function postJournalEntry(
       credit: line.credit,
     })),
   };
-  const key = commandIdempotencyKey(`journal.post:${tenantId}`, payload);
+  const key = commandIdempotencyKey(
+    `journal.post:${tenantId}`,
+    refusals > 0 ? { payload, refusals } : payload,
+  );
   // The command claim binds the book through the `x-book-id` header
   // (RequestSelection) — the payload field alone is not the scope.
   return financeV2Api.commandWithRecovery("journal.post", payload, key, {

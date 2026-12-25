@@ -23,6 +23,7 @@ import { activeTenantId } from "../../../lib/active-workspace";
 import { useOpener } from "../../../lib/opener";
 import {
   NOT_TRIED,
+  refused,
   runBatches,
   runEach,
   type BulkContext,
@@ -144,7 +145,23 @@ function BulkDialog<Row>({
     });
     if (action.runBatch) {
       const { runBatch } = action;
-      await runBatches({ ...common, runBatch: (batch) => runBatch(batch, context("batch")) });
+      const answered = () =>
+        refusals.current.set("batch", (refusals.current.get("batch") ?? 0) + 1);
+      await runBatches({
+        ...common,
+        // A batch succeeds as a command even when it refuses rows, so once it
+        // has answered, sending the same rows again must be judged again.
+        runBatch: async (batch) => {
+          try {
+            const outcomes = await runBatch(batch, context("batch"));
+            answered();
+            return outcomes;
+          } catch (error) {
+            if (refused(error)) answered();
+            throw error;
+          }
+        },
+      });
     } else {
       await runEach({
         ...common,

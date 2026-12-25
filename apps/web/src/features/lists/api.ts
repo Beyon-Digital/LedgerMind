@@ -4,6 +4,7 @@
 import type { CallOptions } from "@finops/api-client";
 
 import { workspaceKeys } from "../../lib/query";
+import type { RuleSuggestion } from "../banking/rules/api";
 import { read, readPage, type Page, type PartySummary } from "../suite/api";
 
 // --- B1, B2: banking ---------------------------------------------------------
@@ -52,6 +53,8 @@ export interface ReviewLine {
     accounting_date: string;
     label: string;
   } | null;
+  /** The bank rule that would categorise it (`.kiro/specs/bank-rules/`). */
+  rule_suggestion?: RuleSuggestion | null;
 }
 
 export function reviewQueue(

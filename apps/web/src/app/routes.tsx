@@ -40,6 +40,12 @@ const BankMatchedPage = lazyPage(() =>
 const BankingPage = lazyPage(() =>
   import("../features/banking/BankingPage").then((m) => m.BankingPage),
 );
+const RulesPage = lazyPage(() =>
+  import("../features/banking/rules/RulesPage").then((m) => m.RulesPage),
+);
+const RuleEditorPage = lazyPage(() =>
+  import("../features/banking/rules/RuleEditorPage").then((m) => m.RuleEditorPage),
+);
 const ReviewQueuePage = lazyPage(() =>
   import("../features/banking/ReviewQueuePage").then((m) => m.ReviewQueuePage),
 );
@@ -393,6 +399,12 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <BankingPage />;
     case "/app/money/bank/review":
       return <ReviewQueuePage />;
+    case "/app/money/bank/rules":
+      return <RulesPage />;
+    case "/app/money/bank/rules/new":
+      return <RuleEditorPage mode="new" />;
+    case "/app/money/bank/rules/edit":
+      return <RuleEditorPage mode="edit" />;
     case "/app/sales/quotes":
       return <QuotesPage />;
     case "/app/sales/quotes/new":

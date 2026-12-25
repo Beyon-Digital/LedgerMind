@@ -41,6 +41,8 @@ export function App(): React.JSX.Element {
     if (path === "/app/verify-code") return <VerifyCodePage />;
     return <SignInGate />;
   }
+  // The public site's buttons all point at sign-in, whoever presses them.
+  if (path === "/app/sign-in") return <Redirect to="/app/choose-workspace" />;
   if (path === "/app/choose-workspace") {
     return isLocalRuntime() ? <Redirect to="/app/home" /> : <ChooseWorkspacePage />;
   }

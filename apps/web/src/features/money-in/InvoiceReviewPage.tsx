@@ -6,8 +6,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
-import { Button, ErrorState, PageHeader, RowSkeleton } from "@finops/ui";
-import { Button as ActionButton, InlineError } from "@finops/ui/primitives";
+import { PageHeader } from "@finops/ui";
+import { Button, Dialog, DialogClose, DialogContent, InlineError } from "@finops/ui/primitives";
 
 import { navigate, replace } from "../../lib/router";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
@@ -34,9 +34,11 @@ import { documentRef, todayIsoDate } from "./model";
 import { InvoiceTotalsPreview, useTotalsPreview } from "./InvoiceTotalsPreview";
 import {
   DecisionBar,
+  DocumentLines,
+  Facts,
   LaneLoading,
-  LaneNotice,
-  Money,
+  LoadFailed,
+  PAGE,
   partyName,
   SectionCard,
   StatusPill,
@@ -172,7 +174,7 @@ export function InvoiceReviewPage({
 
   if (headerQuery.isLoading) {
     return (
-      <div className="lm-page">
+      <div className={PAGE}>
         <PageHeader title="Review" />
         <LaneLoading />
       </div>
@@ -180,11 +182,11 @@ export function InvoiceReviewPage({
   }
   if (headerQuery.isError) {
     return (
-      <div className="lm-page">
+      <div className={PAGE}>
         <PageHeader title="Review" />
-        <ErrorState
-          title="Draft unavailable"
-          body={queryError(headerQuery.error)}
+        <LoadFailed
+          what="this draft"
+          error={queryError(headerQuery.error)}
           onRetry={() => void headerQuery.refetch()}
         />
       </div>
@@ -192,9 +194,9 @@ export function InvoiceReviewPage({
   }
   if (!header) {
     return (
-      <div className="lm-page">
+      <div className={PAGE}>
         <PageHeader title="Review" />
-        <ErrorState title="Not found" body="This draft doesn't exist (or was discarded)." />
+        <InlineError message="This draft was discarded or doesn’t exist." />
       </div>
     );
   }
@@ -202,80 +204,36 @@ export function InvoiceReviewPage({
     // Already issued/voided — the review step is moot; send to the detail.
     // Replaced, so Back from there does not land here and bounce forward again.
     replace(path());
-    return <div className="lm-page" />;
+    return <div className={PAGE} />;
   }
 
   return (
-    <div className="lm-page">
+    <div className={PAGE}>
       <PageHeader
         title={`Review ${words.noun}`}
         actions={<StatusPill label="Draft" tone="neutral" />}
       />
 
       <SectionCard icon="receipt" title={documentRef(header)}>
-        <div className="lm-facts">
-          <div>
-            <div className="lm-fact-label">Customer</div>
-            <div className="lm-fact-value">{partyName(contactsQuery.data, header.party_id)}</div>
-          </div>
-          <div>
-            <div className="lm-fact-label">Currency</div>
-            <div className="lm-fact-value">{header.currency}</div>
-          </div>
-          <div>
-            <div className="lm-fact-label">Due date</div>
-            <div className="lm-fact-value">
-              {header.due_date ? shortDate(header.due_date) : "On receipt"}
-            </div>
-          </div>
-          {header.memo ? (
-            <div>
-              <div className="lm-fact-label">Memo</div>
-              <div className="lm-fact-value">{header.memo}</div>
-            </div>
-          ) : null}
-        </div>
+        <Facts
+          items={[
+            ["Customer", partyName(contactsQuery.data, header.party_id)],
+            ["Currency", header.currency],
+            ["Due date", header.due_date ? shortDate(header.due_date) : "On receipt"],
+            header.memo && ["Memo", header.memo],
+          ]}
+        />
       </SectionCard>
 
       <SectionCard icon="tasks" title="Lines">
-        {linesQuery.error ? (
-          <ErrorState
-            title="Couldn’t load this list"
-            body={queryError(linesQuery.error)}
-            onRetry={() => void linesQuery.refetch()}
-          />
-        ) : linesQuery.isLoading ? (
-          Array.from({ length: 3 }, (_, i) => <RowSkeleton key={i} />)
-        ) : (
-          <table className="lm-lines">
-            <thead>
-              <tr>
-                <th>Description</th>
-                <th className="lm-lines-num">Qty</th>
-                <th className="lm-lines-num">Unit price</th>
-                <th className="lm-lines-num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lines.map((line) => (
-                <tr key={line.line_id}>
-                  <td>{line.description}</td>
-                  <td className="lm-lines-num">{line.quantity}</td>
-                  <td className="lm-lines-num">
-                    <Money amount={line.unit_price} currency={header.currency} variant="body" />
-                  </td>
-                  <td className="lm-lines-num">
-                    <Money
-                      amount={previewLines.get(line.line_id)?.gross}
-                      currency={header.currency}
-                      variant="body"
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        <DocumentLines
+          lines={lines}
+          currency={header.currency}
+          loading={linesQuery.isLoading}
+          error={linesQuery.error ? queryError(linesQuery.error) : null}
+          onRetry={() => void linesQuery.refetch()}
+          amountOf={(line) => previewLines.get(line.line_id)?.gross}
+        />
       </SectionCard>
 
       <LineTaxSection
@@ -297,7 +255,7 @@ export function InvoiceReviewPage({
           message={refusal.sentence}
           action={
             refusal.action?.kind === "choose_code" ? (
-              <ActionButton
+              <Button
                 size="compact"
                 onClick={() =>
                   refusal.action?.kind === "choose_code" &&
@@ -305,9 +263,9 @@ export function InvoiceReviewPage({
                 }
               >
                 {refusal.action.label}
-              </ActionButton>
+              </Button>
             ) : refusal.action?.kind === "review_date" ? (
-              <ActionButton
+              <Button
                 size="compact"
                 disabled={reviewTax.isPending}
                 onClick={() =>
@@ -315,7 +273,7 @@ export function InvoiceReviewPage({
                 }
               >
                 {refusal.action.label}
-              </ActionButton>
+              </Button>
             ) : undefined
           }
         />
@@ -325,26 +283,37 @@ export function InvoiceReviewPage({
           {taxNotice}
         </p>
       ) : null}
-      {error ? <LaneNotice>{error}</LaneNotice> : null}
+      {error && !confirmDiscard ? <InlineError message={error} /> : null}
 
-      {confirmDiscard ? (
-        <LaneNotice tone="warning">
-          Permanently discard this draft?
-          <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
-            <Button variant="secondary" size="sm" onClick={() => setConfirmDiscard(false)}>
-              Keep draft
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => void onDiscard()}
-              loading={discard.isPending}
-            >
-              Discard
-            </Button>
-          </div>
-        </LaneNotice>
-      ) : null}
+      <Dialog
+        open={confirmDiscard}
+        onOpenChange={(open) => {
+          if (discard.isPending) return;
+          setError("");
+          setConfirmDiscard(open);
+        }}
+      >
+        <DialogContent
+          title="Permanently discard this draft?"
+          size="sm"
+          footer={
+            <>
+              <DialogClose asChild>
+                <Button disabled={discard.isPending}>Keep draft</Button>
+              </DialogClose>
+              <Button
+                variant="destructive-confirm"
+                pending={discard.isPending}
+                onClick={() => void onDiscard()}
+              >
+                Discard
+              </Button>
+            </>
+          }
+        >
+          {error ? <InlineError message={error} /> : null}
+        </DialogContent>
+      </Dialog>
 
       <DecisionBar
         note={
@@ -357,16 +326,18 @@ export function InvoiceReviewPage({
           Edit
         </Button>
         <Button
-          variant="secondary"
-          onClick={() => setConfirmDiscard(true)}
-          disabled={confirmDiscard}
+          variant="destructive"
+          onClick={() => {
+            setError("");
+            setConfirmDiscard(true);
+          }}
         >
           Discard
         </Button>
         <Button
-          icon="check"
+          variant="primary"
           onClick={() => void onIssue()}
-          loading={issue.isPending}
+          pending={issue.isPending}
           disabled={!previewQuery.isSuccess || previewQuery.isPlaceholderData}
         >
           Issue {words.noun}

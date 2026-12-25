@@ -40,12 +40,14 @@ import {
 } from "../suite/api";
 import type { AccountSummary } from "../lists/api";
 
-type Connector = "CSV" | "OFX" | "QFX" | "MANUAL";
+type Connector = "CSV" | "OFX" | "QFX" | "MT940" | "CAMT053" | "MANUAL";
 
 const CONNECTOR_OPTIONS: readonly { value: Connector; label: string }[] = [
   { value: "CSV", label: "CSV file" },
   { value: "OFX", label: "OFX file" },
   { value: "QFX", label: "QFX file" },
+  { value: "MT940", label: "MT940 file" },
+  { value: "CAMT053", label: "CAMT.053 file" },
   { value: "MANUAL", label: "Manual" },
 ];
 
@@ -58,6 +60,8 @@ const CONNECTOR_LABEL: Record<string, string> = {
   CSV: "CSV import",
   OFX: "OFX import",
   QFX: "QFX import",
+  MT940: "MT940 import",
+  CAMT053: "CAMT.053 import",
   MANUAL: "Manual entry",
 };
 

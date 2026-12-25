@@ -1,57 +1,52 @@
-//! Shared building blocks for the money-in lane (web) — error surfaces,
-//! the sticky decision bar, verbatim money display, party-name resolution.
+//! Shared building blocks for the money-in lane (web): the action bar, exact
+//! money display, record facts, document lines and party names.
 
-import { Badge, Button, MoneyText, Surface, Text } from "@finops/ui";
+import { formatAmount } from "@finops/api-client";
 import type { IconName } from "@finops/icons";
-import { IconChip, SectionTitle, Skeleton } from "@finops/ui/primitives";
+import {
+  Badge,
+  Button,
+  InlineError,
+  SectionTitle,
+  Skeleton,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@finops/ui/primitives";
 
-import type { CommercialContact } from "./api";
+import type { CommercialContact, DocumentLine } from "./api";
 
-/** Sticky bottom action bar — the decision-layout primary affordance
- * (design map: sticky primary action on phone; kept on desktop). */
+/** The width and rhythm every money-in screen shares. */
+export const PAGE = "mx-auto flex w-full max-w-app flex-col gap-4";
+
+/** The actions that end a form or a review, kept in reach at the bottom. */
 export function DecisionBar({
   note,
   children,
 }: {
+  /** What pressing the main button does, where its words do not say it all. */
   note?: string;
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <div className="lm-decision-bar">
-      {note ? <span className="lm-decision-bar-note">{note}</span> : null}
+    <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-bg py-3">
+      {note ? <span className="mr-auto text-sm text-text-2">{note}</span> : null}
       {children}
     </div>
   );
 }
 
-/** Inline error/notice surface — the lane's typed "validation"/"conflict"/
- * "unavailable" states render through this. */
-export function LaneNotice({
-  tone = "danger",
-  children,
-}: {
-  tone?: "danger" | "warning" | "accent" | "neutral";
-  children: React.ReactNode;
-}): React.JSX.Element {
-  const color =
-    tone === "danger"
-      ? "var(--lm-danger-default)"
-      : tone === "warning"
-        ? "var(--lm-warning-default)"
-        : tone === "accent"
-          ? "var(--lm-accent-strong)"
-          : "var(--lm-text-secondary)";
-  return (
-    <Surface tone="secondary" radius="md" style={{ padding: "10px 12px" }} role="alert">
-      <Text variant="small" style={{ color }}>
-        {children}
-      </Text>
-    </Surface>
-  );
-}
+const MONEY_SIZES = {
+  body: "",
+  bodyMedium: "font-medium",
+  heading: "text-lg font-semibold",
+  title: "text-2xl font-semibold",
+} as const;
 
-/** Monetary_String + currency → display (4dp strings verbatim from the
- * wire; currency rendered as its symbol/code prefix). */
+/** An amount off the wire in its currency, exactly; a dash when there is none. */
 export function Money({
   amount,
   currency,
@@ -59,15 +54,153 @@ export function Money({
 }: {
   amount: string | null | undefined;
   currency?: string | null;
-  variant?: "bodyMedium" | "title" | "small" | "heading" | "display" | "body";
+  variant?: keyof typeof MONEY_SIZES;
 }): React.JSX.Element {
-  if (!amount)
+  if (!amount) return <span className="text-text-3">—</span>;
+  return (
+    <span className={`whitespace-nowrap tabular-nums ${MONEY_SIZES[variant]}`}>
+      {formatAmount(amount, currency)}
+    </span>
+  );
+}
+
+export type Fact = [label: string, value: React.ReactNode];
+
+/** What a record says about itself, label over value. Each takes the width it
+ * needs, so a long amount moves to the next row and never over its neighbour. */
+export function Facts({
+  items,
+}: {
+  /** A fact that does not apply is left out by passing nothing for it. */
+  items: ReadonlyArray<Fact | null | false | undefined | "">;
+}): React.JSX.Element {
+  return (
+    <dl className="m-0 flex flex-wrap gap-x-8 gap-y-3">
+      {items
+        .filter((item): item is Fact => Boolean(item))
+        .map(([label, value]) => (
+          <div key={label} className="min-w-16 max-w-full">
+            <dt className="text-xs text-text-3">{label}</dt>
+            <dd className="m-0 break-words text-sm text-text">{value}</dd>
+          </div>
+        ))}
+    </dl>
+  );
+}
+
+/** A document's lines. A phone has no room for the columns, so the quantity and
+ * the price go under the description there. */
+export function DocumentLines({
+  lines,
+  currency,
+  loading,
+  error,
+  onRetry,
+  amountOf = (line) => line.gross_amount,
+  tax = false,
+}: {
+  lines: readonly DocumentLine[];
+  currency: string;
+  loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+  /** The line's total: a draft's comes from the server's preview. */
+  amountOf?: (line: DocumentLine) => string | null | undefined;
+  /** Show the net and tax columns too. */
+  tax?: boolean;
+}): React.JSX.Element {
+  if (error) return <LoadFailed what="the lines" error={error} onRetry={onRetry} />;
+  if (loading) {
     return (
-      <Text variant="body" color="tertiary">
-        —
-      </Text>
+      <div role="status" aria-label="Loading lines" className="flex flex-col gap-2">
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-full" />
+      </div>
     );
-  return <MoneyText amount={amount} currency={currency ?? null} variant={variant} />;
+  }
+  const wide = "hidden sm:table-cell";
+  return (
+    <Table aria-label="Lines">
+      <TableHeader>
+        <TableRow>
+          <TableHead>Description</TableHead>
+          <TableHead numeric className={wide}>
+            Quantity
+          </TableHead>
+          <TableHead numeric className={wide}>
+            Unit price
+          </TableHead>
+          {tax ? (
+            <>
+              <TableHead numeric className={wide}>
+                Net
+              </TableHead>
+              <TableHead numeric className={wide}>
+                Tax
+              </TableHead>
+            </>
+          ) : null}
+          <TableHead numeric>Amount</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {lines.map((line) => (
+          <TableRow key={line.line_id}>
+            <TableCell>
+              <span className="block break-words">{line.description}</span>
+              <span className="block text-xs text-text-3 sm:hidden">
+                {`${line.quantity} × ${formatAmount(line.unit_price, currency)}`}
+              </span>
+            </TableCell>
+            <TableCell numeric className={wide}>
+              {line.quantity}
+            </TableCell>
+            <TableCell numeric className={wide}>
+              <Money amount={line.unit_price} currency={currency} variant="body" />
+            </TableCell>
+            {tax ? (
+              <>
+                <TableCell numeric className={wide}>
+                  <Money amount={line.net_amount} currency={currency} variant="body" />
+                </TableCell>
+                <TableCell numeric className={wide}>
+                  <Money amount={line.tax_amount} currency={currency} variant="body" />
+                </TableCell>
+              </>
+            ) : null}
+            <TableCell numeric>
+              <Money amount={amountOf(line)} currency={currency} variant="body" />
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+/** Something this screen needs could not be read. */
+export function LoadFailed({
+  what,
+  error,
+  onRetry,
+}: {
+  what: string;
+  error: string;
+  onRetry?: () => void;
+}): React.JSX.Element {
+  return (
+    <InlineError
+      message={`Couldn’t load ${what}. ${error}`}
+      action={
+        onRetry ? (
+          <Button size="compact" onClick={onRetry}>
+            Try again
+          </Button>
+        ) : undefined
+      }
+    />
+  );
 }
 
 /** Layout-matched loading state: a heading row and a few content blocks. */
@@ -114,68 +247,17 @@ export function SectionCard({
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <Surface bordered radius="xl" elevation="md" style={{ padding: 16, minWidth: 0 }}>
+    <section className="min-w-0 rounded-card border border-border bg-surface p-4">
       <SectionTitle icon={icon} className="mb-3">
         {title}
       </SectionTitle>
-      {subtitle ? (
-        <Text as="p" variant="small" color="tertiary" style={{ margin: "0 0 12px" }}>
-          {subtitle}
-        </Text>
-      ) : null}
+      {subtitle ? <p className="m-0 mb-3 text-sm text-text-2">{subtitle}</p> : null}
       {children}
-    </Surface>
+    </section>
   );
 }
 
-/** A summary figure with its picture beside the label. */
-export function FigureCard({
-  icon,
-  label,
-  value,
-  currency,
-  loading = false,
-  accent = false,
-}: {
-  icon: IconName;
-  label: string;
-  /** Monetary_String with its `currency`; without one, text shown as is. */
-  value: string;
-  currency?: string | null;
-  loading?: boolean;
-  accent?: boolean;
-}): React.JSX.Element {
-  return (
-    <Surface
-      tone={accent ? "selected" : "primary"}
-      radius="xl"
-      bordered
-      elevation="md"
-      style={{ padding: 16, minWidth: 0 }}
-    >
-      <div className="flex items-center gap-2">
-        <IconChip icon={icon} size="sm" />
-        <Text variant="small" color="secondary" truncate>
-          {label}
-        </Text>
-      </div>
-      <div style={{ marginTop: 10 }}>
-        {loading ? (
-          <Skeleton className="h-8 w-32" />
-        ) : (
-          <MoneyText
-            amount={value}
-            currency={currency}
-            variant="title"
-            color={accent ? "accent" : "primary"}
-          />
-        )}
-      </div>
-    </Surface>
-  );
-}
-
-/** Compact status pill (document status / open-item lifecycle). */
+/** A document's or a payment's state. The words say it; the colour only helps. */
 export function StatusPill({
   label,
   tone,
@@ -183,26 +265,5 @@ export function StatusPill({
   label: string;
   tone: "accent" | "neutral" | "success" | "warning" | "danger" | "info";
 }): React.JSX.Element {
-  return <Badge tone={tone}>{label}</Badge>;
-}
-
-/** Post-command recovery affordance — shown when a command failed with a
- * retry hint (nothing was recorded; safe to try again). */
-export function RecoveryBar({
-  message,
-  onRetry,
-  retrying,
-}: {
-  message: string;
-  onRetry: () => void;
-  retrying?: boolean;
-}): React.JSX.Element {
-  return (
-    <LaneNotice tone="danger">
-      {message}{" "}
-      <Button variant="ghost" size="sm" onClick={onRetry} loading={retrying}>
-        Try again
-      </Button>
-    </LaneNotice>
-  );
+  return <Badge tone={tone === "success" || tone === "danger" ? tone : "neutral"}>{label}</Badge>;
 }

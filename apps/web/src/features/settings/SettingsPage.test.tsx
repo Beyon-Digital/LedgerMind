@@ -87,6 +87,35 @@ afterEach(() => {
   clearWorkspace();
 });
 
+describe("base currency", () => {
+  const stored = (base_currency: string) =>
+    client.setQueryData(workspaceKeys.preferences("tenant-a"), { ...INITIAL, base_currency });
+  const shown = () => {
+    const field = screen.getByLabelText<HTMLSelectElement>("Base currency");
+    return [field.value, field.selectedOptions[0]?.textContent];
+  };
+
+  it("shows an Australian workspace its own currency", () => {
+    stored("AUD");
+    mount();
+    expect(shown()).toEqual(["AUD", "AUD · Australian dollar"]);
+  });
+
+  it("shows a currency it has no name for as itself, and keeps it on a save", async () => {
+    stored("NZD");
+    mount();
+    expect(shown()).toEqual(["NZD", "NZD"]);
+    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "AU" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+    await waitFor(() =>
+      expect(preferences.putPreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ base_currency: "NZD", country: "AU" }),
+        7,
+      ),
+    );
+  });
+});
+
 describe("preference draft concurrency", () => {
   it("keeps the version the draft started from when background data advances", async () => {
     mount();

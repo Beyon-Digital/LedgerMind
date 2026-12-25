@@ -33,10 +33,12 @@ import {
   defaultCsvSetup,
   detectDelimiter,
   firstLine,
+  formatFromHead,
   formatFromName,
   guessColumns,
   guessOfxVersion,
   MAX_COLUMN_CHANGES,
+  importNotes,
   loadStagedRows,
   parseHeaders,
   readHead,
@@ -53,6 +55,7 @@ import {
   type StagedImport,
   type StagedRow,
 } from "./bankingImport";
+import { balanceNotes, type BalanceNote } from "./statementWords";
 import { formatAmount } from "@finops/api-client";
 
 const NONE = "__none";
@@ -62,6 +65,8 @@ const FORMAT_ICONS: Record<ImportFormat, IconName> = {
   CSV: "document",
   OFX: "bank",
   QFX: "wallet",
+  MT940: "accounting",
+  CAMT053: "file",
 };
 
 const AMOUNT_STYLE_OPTIONS: readonly SelectOption[] = [
@@ -73,6 +78,8 @@ const OFX_VERSION_OPTIONS: readonly SelectOption[] = [
   { value: "1", label: "OFX 1.x (SGML)" },
   { value: "2", label: "OFX 2.x (XML)" },
 ];
+
+const isOfx = (format: ImportFormat) => format === "OFX" || format === "QFX";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
@@ -115,6 +122,9 @@ export function ImportDialog({
   // Successful checks of the current file. Each re-check after a column change
   // appends one more trailing newline so the server sees a new import.
   const [attempt, setAttempt] = useState(0);
+  // The format the current file was last refused in. The server keeps a file it
+  // has seen in the format it first came in, so another one needs new bytes.
+  const sentAs = useRef<string | null>(null);
 
   const account = accounts.find((a) => a.bank_account_id === accountId) ?? accounts[0] ?? null;
   const effectiveAccountId = account?.bank_account_id ?? "";
@@ -136,6 +146,7 @@ export function ImportDialog({
     setCommitted(null);
     setOnlyProblems(false);
     setAttempt(0);
+    sentAs.current = null;
     check.reset();
     commit.reset();
   };
@@ -143,6 +154,10 @@ export function ImportDialog({
   const check = useMutation({
     mutationFn: () => {
       if (!file || !account) throw new Error("Choose a bank account and a file first.");
+      const as = isOfx(format) ? `${format}:${ofxVersion}` : format;
+      const moved = sentAs.current !== null && sentAs.current !== as;
+      sentAs.current = as;
+      if (moved) setAttempt(attempt + 1);
       return stageAndParse({
         file,
         bankAccountId: account.bank_account_id,
@@ -151,11 +166,12 @@ export function ImportDialog({
         ofxVersion,
         csv,
         bookId,
-        extraNewlines: attempt,
+        extraNewlines: moved ? attempt + 1 : attempt,
       });
     },
     onSuccess: (result) => {
       setAttempt((n) => n + 1);
+      sentAs.current = null;
       setStaged(result);
       setOnlyProblems(false);
       setStep("review");
@@ -185,6 +201,21 @@ export function ImportDialog({
     staleTime: 0,
   });
 
+  // MT940 and CAMT.053 carry the bank's own balances, which the server adds the
+  // lines up against.
+  const hasBalances = format === "MT940" || format === "CAMT053";
+  const notes = useQuery({
+    queryKey: [...workspaceKeys.banking(), "import-notes", staged?.importId ?? ""],
+    queryFn: ({ signal }) => importNotes(staged?.importId ?? "", { signal }),
+    enabled: step === "review" && !!staged && hasBalances,
+    staleTime: 0,
+  });
+  const balances: BalanceNote[] = !hasBalances
+    ? []
+    : notes.isError
+      ? [{ tone: "neutral", text: "The closing balance could not be checked." }]
+      : balanceNotes(notes.data ?? [], account?.currency ?? "");
+
   const pickFile = async (picked: File | undefined) => {
     if (!picked) return;
     setReadError(null);
@@ -194,12 +225,15 @@ export function ImportDialog({
       file.name === picked.name &&
       file.size === picked.size &&
       file.lastModified === picked.lastModified;
-    if (!same) setAttempt(0);
+    if (!same) {
+      setAttempt(0);
+      sentAs.current = null;
+    }
     setFile(picked);
     try {
       const text = await readHead(picked);
       setHeadText(text);
-      const fmt = formatFromName(picked.name) ?? format;
+      const fmt = formatFromHead(text) ?? formatFromName(picked.name) ?? format;
       setFormat(fmt);
       setOfxVersion(guessOfxVersion(text));
       const delimiter = detectDelimiter(firstLine(text));
@@ -325,7 +359,7 @@ export function ImportDialog({
                     id={c.id}
                     type="file"
                     hidden
-                    accept=".csv,.tsv,.txt,.ofx,.qfx"
+                    accept=".csv,.tsv,.txt,.ofx,.qfx,.mt940,.940,.sta,.xml"
                     aria-describedby={c["aria-describedby"]}
                     onChange={(event) => void pickFile(event.target.files?.[0])}
                   />
@@ -353,11 +387,11 @@ export function ImportDialog({
                 label="Import format"
                 value={format}
                 onChange={setFormat}
-                className="md:grid-cols-3 lg:grid-cols-3"
+                className="md:grid-cols-5 lg:grid-cols-5"
                 options={FORMAT_OPTIONS.map((o) => ({ ...o, icon: FORMAT_ICONS[o.value] }))}
               />
             </div>
-            {format !== "CSV" ? (
+            {isOfx(format) ? (
               <Field label="OFX version">
                 {(c) => (
                   <Select
@@ -368,7 +402,7 @@ export function ImportDialog({
                   />
                 )}
               </Field>
-            ) : file && headers.length > 0 ? (
+            ) : format !== "CSV" ? null : file && headers.length > 0 ? (
               <CsvMapping
                 csv={csv}
                 headers={columnOptions}
@@ -410,6 +444,9 @@ export function ImportDialog({
             onToggleProblems={() => setOnlyProblems((v) => !v)}
             commitError={commit.isError ? commit.error.message : null}
             limitReached={format === "CSV" && !canChangeColumns}
+            // A CSV's first row is its header, which the server does not count.
+            firstRow={format === "CSV" ? 1 : 0}
+            balances={balances}
           />
         ) : null}
 
@@ -555,6 +592,8 @@ function ReviewStep({
   onToggleProblems,
   commitError,
   limitReached,
+  firstRow,
+  balances,
 }: {
   loading: boolean;
   error: string | null;
@@ -565,6 +604,8 @@ function ReviewStep({
   onToggleProblems: () => void;
   commitError: string | null;
   limitReached: boolean;
+  firstRow: number;
+  balances: readonly BalanceNote[];
 }) {
   if (loading) {
     return (
@@ -593,6 +634,20 @@ function ReviewStep({
   return (
     <div className="flex flex-col gap-4">
       {limitReached ? <p className="text-sm text-text-2">Column change limit reached</p> : null}
+      {balances.map((note) => (
+        <p
+          key={note.text}
+          role={note.tone === "warning" ? "alert" : undefined}
+          className={
+            note.tone === "warning"
+              ? "m-0 flex items-start gap-2 text-sm font-medium text-text"
+              : "m-0 text-sm text-text-2"
+          }
+        >
+          {note.tone === "warning" ? <IconChip icon="warning" size="sm" /> : null}
+          <span className="min-w-0">{note.text}</span>
+        </p>
+      ))}
       <dl className="grid grid-cols-3 gap-3">
         <div>
           <dt className="flex items-center gap-2 text-xs text-text-3">
@@ -648,7 +703,9 @@ function ReviewStep({
               <tbody>
                 {shown.map((row) => (
                   <tr key={row.row_index} className="min-h-10 border-b border-border align-top">
-                    <td className="py-2 pr-3 tabular-nums text-text-2">{row.row_index + 1}</td>
+                    <td className="py-2 pr-3 tabular-nums text-text-2">
+                      {row.row_index + firstRow}
+                    </td>
                     <td className="py-2 pr-3 tabular-nums text-text">{row.booking_date ?? "—"}</td>
                     <td className="break-words py-2 pr-3 text-text">
                       {row.description || row.payee || row.reference || "—"}

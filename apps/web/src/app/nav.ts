@@ -102,6 +102,7 @@ export const SECTIONS: Section[] = [
   section("banking", "Banking", "bank", [
     { label: "Accounts", href: "/app/money/bank", search: "Bank accounts" },
     { label: "To review", href: "/app/money/bank/review", search: "Bank lines to review" },
+    { label: "Rules", href: "/app/money/bank/rules", search: "Bank rules" },
     { label: "Reconcile", href: RECONCILE_HREF },
   ]),
   section("items", "Items", "package", [

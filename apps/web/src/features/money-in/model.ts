@@ -108,59 +108,75 @@ export interface InvoiceLineInput {
   uom_code?: string | null;
 }
 
-/** Draft/create validation — every rule is a shape check the backend would
- * reject anyway; the message names the first failure. */
-export function validateInvoiceInput(input: {
-  party_id: string | null;
-  currency: string;
-  due_date: string;
-  lines: InvoiceLineInput[];
-}): string | null {
-  if (!input.party_id) return "Choose a customer before saving.";
-  if (!input.currency.trim()) return "A currency is required.";
-  if (input.due_date.trim() && !isIsoDate(input.due_date)) {
-    return "Due date must be YYYY-MM-DD.";
-  }
-  if (input.lines.length === 0) return "Add at least one line.";
-  for (const line of input.lines) {
-    if (!line.description.trim()) return "Every line needs a description.";
-    if (!line.quantity.trim()) return `Line "${line.description.trim()}" needs a quantity.`;
-    if (!line.unit_price.trim()) {
-      return `Line "${line.description.trim()}" needs a unit price.`;
-    }
-  }
-  return null;
+export interface InvoiceErrors {
+  customer?: string;
+  currency?: string;
+  /** One entry per line, in the form's order. */
+  lines: Partial<Record<"description" | "quantity" | "unit_price", string>>[];
 }
 
-/** Receipt form validation — the allocation amount comes from the user and
- * must be a plain decimal string; the server enforces ≤ open_amount. */
-export function validateReceiptInput(input: {
+/** What a quantity or a price may look like; the server refuses the rest. */
+const DECIMAL = /^-?\d+(\.\d+)?$/;
+
+/** What is missing or misshapen, by field. Presence and shape only: the server
+ * judges the amounts. */
+export function invoiceErrors(input: {
+  party_id: string | null;
+  currency: string;
+  lines: InvoiceLineInput[];
+}): InvoiceErrors {
+  const number = (text: string, missing: string) =>
+    !text.trim()
+      ? missing
+      : DECIMAL.test(text.trim())
+        ? undefined
+        : "Enter a number, such as 1000.50.";
+  return {
+    customer: input.party_id ? undefined : "Choose a customer.",
+    currency: input.currency.trim() ? undefined : "A currency is required.",
+    lines: input.lines.map((line) => ({
+      description: line.description.trim() ? undefined : "Enter a description.",
+      quantity: number(line.quantity, "Enter a quantity."),
+      unit_price: number(line.unit_price, "Enter a unit price."),
+    })),
+  };
+}
+
+export const hasInvoiceErrors = (errors: InvoiceErrors): boolean =>
+  Boolean(errors.customer || errors.currency) ||
+  errors.lines.some((line) => Object.values(line).some(Boolean));
+
+export type ReceiptErrors = Partial<
+  Record<"invoice" | "amount" | "reference" | "account" | "date", string>
+>;
+
+/** What is missing or misshapen in a receipt, by field. The amount must be plain
+ * decimal text; the server enforces that it is not more than is owed. */
+export function receiptErrors(input: {
   open_item_id: string | null;
   amount: string;
   source_ref: string;
   funding_account_id: string | null;
   accounting_date: string;
-}): string | null {
-  if (!input.open_item_id) return "Choose the invoice this payment is for.";
-  if (!input.amount.trim()) return "Enter the amount received.";
-  if (!/^\d+(\.\d{1,4})?$/.test(input.amount.trim())) {
-    return "Amount must be a positive decimal (up to 4 places).";
-  }
-  if (isZeroMoney(input.amount.trim())) return "Amount must be greater than zero.";
-  if (!input.source_ref.trim()) {
-    return "A payment reference is required (e.g. the bank/reference number).";
-  }
-  if (!input.funding_account_id) return "Choose the account the money was received into.";
-  if (!input.accounting_date.trim() || !isIsoDate(input.accounting_date)) {
-    return "Payment date must be YYYY-MM-DD.";
-  }
-  return null;
+}): ReceiptErrors {
+  const amount = input.amount.trim();
+  return {
+    invoice: input.open_item_id ? undefined : "Choose the invoice this payment is for.",
+    amount: !amount
+      ? "Enter the amount received."
+      : !/^\d+(\.\d{1,4})?$/.test(amount)
+        ? "Enter an amount, such as 1000.00."
+        : isZeroMoney(amount)
+          ? "Enter an amount above zero."
+          : undefined,
+    reference: input.source_ref.trim() ? undefined : "Enter the bank’s reference.",
+    account: input.funding_account_id ? undefined : "Choose the account it was received into.",
+    date: isIsoDate(input.accounting_date) ? undefined : "Enter a date, such as 2026-12-31.",
+  };
 }
 
-export function validateCustomerInput(input: { name: string }): string | null {
-  if (!input.name.trim()) return "A customer name is required.";
-  return null;
-}
+export const hasReceiptErrors = (errors: ReceiptErrors): boolean =>
+  Object.values(errors).some(Boolean);
 
 // ---------------------------------------------------------------------------
 // Screen-state derivation (invoice detail) — the map's `invoice` and

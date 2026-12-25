@@ -32,6 +32,8 @@ describe("routes", () => {
     ["/app/purchases/vendor-credits", "Vendor credits"],
     ["/app/purchases/expenses/new", "New expense"],
     ["/app/money/bank/review", "To review"],
+    ["/app/money/bank/rules", "Bank rules"],
+    ["/app/money/bank/rules/new", "New rule"],
     ["/app/tools/contacts", "Contacts"],
   ])(
     "has a screen at %s",

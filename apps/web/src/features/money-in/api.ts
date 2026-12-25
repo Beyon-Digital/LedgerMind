@@ -664,6 +664,9 @@ export async function recordReceipt(
     targets: { open_item_id: string; amount: string }[];
   },
   options: CallOptions = {},
+  /** How often the server has refused this receipt: the next try is judged
+   * afresh, while a retry after a lost answer replays. */
+  refusals = 0,
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
     source_ref: input.source_ref,
@@ -679,7 +682,10 @@ export async function recordReceipt(
     beneficiary_id: null,
     targets: input.targets.map((t) => ({ open_item_id: t.open_item_id, amount: t.amount })),
   };
-  const key = laneKey(`payments.receipt.record:${tenantId}`, payload);
+  const key = laneKey(
+    `payments.receipt.record:${tenantId}`,
+    refusals > 0 ? { payload, refusals } : payload,
+  );
   return financeV2Api.commandWithRecovery(
     "payments.receipt.record",
     payload,

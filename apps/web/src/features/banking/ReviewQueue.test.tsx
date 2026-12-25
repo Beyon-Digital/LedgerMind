@@ -347,3 +347,117 @@ describe("Banking accounts", () => {
     expect(screen.queryByRole("button", { name: "Start matching session" })).toBeNull();
   });
 });
+
+const suggested = (over: Record<string, unknown> = {}) =>
+  line({
+    description: "NEFT charges",
+    rule_suggestion: {
+      rule_id: "r1",
+      name: "Bank charges",
+      row_version: 3,
+      auto_apply: false,
+      account_id: "a1",
+      tax_code: null,
+      party_id: null,
+      memo: null,
+    },
+    ...over,
+  });
+const applied = (lines: unknown[]) => done({ lines });
+
+describe("a line a bank rule covers", () => {
+  const rules = (call: Call) =>
+    call.name === "banking/list_rules"
+      ? data({ items: [{ rule_id: "r1", name: "Bank charges", account_name: "Bank fees" }] })
+      : undefined;
+
+  it("posts by the rule in one click, at the version on screen", async () => {
+    const server = world(
+      [suggested()],
+      (call) =>
+        rules(call) ??
+        (call.name === "banking.rule.apply"
+          ? applied([{ bank_line_id: "line-1", outcome: "CATEGORISED" }])
+          : undefined),
+    );
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    expect((await screen.findAllByText("Bank charges · Bank fees"))[0]).toBeVisible();
+    const accept = screen.getByRole("button", { name: "Accept Bank charges for NEFT charges" });
+    await waitFor(() => expect(accept).toBeEnabled());
+    await user.click(accept);
+    await waitFor(() => expect(server.commands()).toHaveLength(1));
+    expect(server.commands("banking.rule.apply")[0]!.body!.payload).toEqual({
+      book_id: "book-1",
+      lines: [{ bank_line_id: "line-1", rule_id: "r1", expected_rule_version: 3 }],
+    });
+    // The person can still choose another account.
+    await user.click(screen.getByRole("button", { name: "More for NEFT charges" }));
+    expect(await screen.findByRole("menuitem", { name: "Categorize" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Exclude" })).toBeNull();
+  });
+
+  it("says why the rule was refused, and asks again under a new key", async () => {
+    const server = world([suggested()], (call) =>
+      call.name === "banking.rule.apply"
+        ? applied([{ bank_line_id: "line-1", outcome: "REFUSED", reason: "rule_changed" }])
+        : rules(call),
+    );
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    const accept = await screen.findByRole("button", { name: /^Accept Bank charges/ });
+    await waitFor(() => expect(accept).toBeEnabled());
+    await user.click(accept);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The rule changed since this list was loaded. Reload the list.",
+    );
+    await user.click(accept);
+    await waitFor(() => expect(server.commands()).toHaveLength(2));
+    const [first, again] = server.commands();
+    expect(first!.body!.idempotency_key).not.toBe(again!.body!.idempotency_key);
+  });
+
+  it("keeps a match in the books ahead of a rule", async () => {
+    world([suggested({ suggestion: { match_id: "m1", session_id: "s1", label: "Bill B-7" } })]);
+    mount(<ReviewQueuePage />);
+    expect(await screen.findByRole("button", { name: "Match NEFT charges" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Accept/ })).toBeNull();
+  });
+
+  it("sends chosen lines a hundred at a time and lists the ones refused", async () => {
+    const many = Array.from({ length: 101 }, (_, index) =>
+      suggested({ bank_line_id: `l${index}`, description: `Fee ${index}` }),
+    );
+    let refuse = true;
+    const server = world([...many, line({ description: "No rule" })], (call) => {
+      if (call.name !== "banking.rule.apply") return rules(call);
+      const sent = call.body!.payload!.lines as { bank_line_id: string }[];
+      return applied(
+        sent.map(({ bank_line_id }) =>
+          refuse && bank_line_id === "l100"
+            ? { bank_line_id, outcome: "REFUSED", reason: "FORBIDDEN:already_recorded:j1" }
+            : { bank_line_id, outcome: "CATEGORISED" },
+        ),
+      );
+    });
+    const user = userEvent.setup({ delay: null });
+    mount(<ReviewQueuePage />);
+    await user.click(await screen.findByRole("checkbox", { name: /Select all/ }));
+    await user.click(screen.getByRole("button", { name: /^Accept 101/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Accept 101 lines?" });
+    expect(dialog).toHaveTextContent("101 of the 102 selected.");
+    await user.click(within(dialog).getByRole("button", { name: "Accept" }));
+    expect(await within(dialog).findByText("100 lines posted, 1 not")).toBeVisible();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "This payment is already in the books.",
+    );
+    refuse = false;
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const sent = server.commands("banking.rule.apply");
+    expect(sent.map((c) => (c.body!.payload!.lines as unknown[]).length)).toEqual([100, 1, 1]);
+    // The same one line again, but its refusal was recorded under the old key.
+    expect(sent[1]!.body!.payload).toEqual(sent[2]!.body!.payload);
+    expect(sent[1]!.body!.idempotency_key).not.toBe(sent[2]!.body!.idempotency_key);
+  }, 30_000);
+});

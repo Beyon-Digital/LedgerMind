@@ -133,12 +133,10 @@ const mount = () =>
 
 it("keeps each line's override, reason, discount and account when the edit is saved", async () => {
   mount();
-  const quantity = (await screen.findAllByLabelText(/^Qty/))[0]!;
+  const quantity = (await screen.findAllByLabelText(/^Quantity/))[0]!;
   await userEvent.clear(quantity);
   await userEvent.type(quantity, "2");
   await userEvent.click(screen.getByRole("button", { name: "Preview" }));
-  await new Promise((r) => setTimeout(r, 300));
-  console.log("DBG", document.body.textContent, JSON.stringify(commands));
 
   await waitFor(() =>
     expect(commands.find((c) => c.op === "commercial.document.update")).toBeDefined(),
@@ -166,9 +164,9 @@ it("keeps each line's override, reason, discount and account when the edit is sa
 
 it("sends a line added in the edit with no tax choice, to be settled by the books", async () => {
   mount();
-  await screen.findAllByLabelText(/^Qty/);
+  await screen.findAllByLabelText(/^Quantity/);
   await userEvent.click(screen.getByRole("button", { name: "Add line" }));
-  const descriptions = await screen.findAllByLabelText(/^Line \d/);
+  const descriptions = await screen.findAllByLabelText(/^Description/);
   await userEvent.type(descriptions[2]!, "Support");
   const prices = screen.getAllByLabelText(/^Unit price/);
   await userEvent.type(prices[2]!, "500");
@@ -195,7 +193,7 @@ it("sends a line added in the edit with no tax choice, to be settled by the book
 it("saves nothing when the tax already set on the lines cannot be read", async () => {
   previewFails = true;
   mount();
-  await screen.findAllByLabelText(/^Qty/);
+  await screen.findAllByLabelText(/^Quantity/);
   await waitFor(() =>
     expect(
       client
@@ -216,7 +214,7 @@ it("saves nothing when the tax already set on the lines cannot be read", async (
 
 it("keeps the currency, due date and memo behind more details, and still sends them", async () => {
   mount();
-  await screen.findAllByLabelText(/^Qty/);
+  await screen.findAllByLabelText(/^Quantity/);
   expect(screen.queryByLabelText(/^Currency/)).toBeNull();
   expect(screen.queryByLabelText(/^Due date/)).toBeNull();
   expect(screen.queryByLabelText(/^Memo/)).toBeNull();
@@ -237,7 +235,7 @@ it("keeps the currency, due date and memo behind more details, and still sends t
 
 it("opens the details when the currency is missing, so it can be filled in", async () => {
   mount();
-  await screen.findAllByLabelText(/^Qty/);
+  await screen.findAllByLabelText(/^Quantity/);
   await userEvent.click(screen.getByRole("button", { name: "More details" }));
   await userEvent.clear(screen.getByLabelText(/^Currency/));
   await userEvent.click(screen.getByRole("button", { name: "More details" }));

@@ -73,6 +73,16 @@ const MONTHS = [
   "December",
 ] as const;
 
+const CURRENCIES: ReadonlyArray<[code: string, name: string]> = [
+  ["INR", "Indian rupee"],
+  ["USD", "US dollar"],
+  ["EUR", "Euro"],
+  ["GBP", "Pound sterling"],
+  ["AUD", "Australian dollar"],
+  ["AED", "UAE dirham"],
+  ["SGD", "Singapore dollar"],
+];
+
 /** Company profile — the legal entity this workspace's books belong to: its
  * name up front, the rest of what is on file one tap away. */
 function CompanyProfile(): React.JSX.Element | null {
@@ -205,12 +215,16 @@ function PreferencesCard(): React.JSX.Element {
                   onChange={(e) => field({ base_currency: e.currentTarget.value })}
                   aria-label="Base currency"
                 >
-                  <option value="INR">INR · Indian rupee</option>
-                  <option value="USD">USD · US dollar</option>
-                  <option value="EUR">EUR · Euro</option>
-                  <option value="GBP">GBP · Pound sterling</option>
-                  <option value="AED">AED · UAE dirham</option>
-                  <option value="SGD">SGD · Singapore dollar</option>
+                  {/* A stored code that is not on the list shows as itself, never as
+                      the first one on it. */}
+                  {CURRENCIES.some(([code]) => code === current.base_currency) ? null : (
+                    <option value={current.base_currency}>{current.base_currency}</option>
+                  )}
+                  {CURRENCIES.map(([code, name]) => (
+                    <option key={code} value={code}>
+                      {code} · {name}
+                    </option>
+                  ))}
                 </Select>
               </FormField>
               <FormField label="Country">

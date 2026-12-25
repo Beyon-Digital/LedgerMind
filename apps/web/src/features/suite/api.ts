@@ -722,7 +722,7 @@ export async function openBankAccount(
     currency: string;
     /** Masked reference such as "****1234" (never the full number). */
     external_ref_masked: string;
-    connector: "CSV" | "OFX" | "QFX" | "MANUAL";
+    connector: "CSV" | "OFX" | "QFX" | "MT940" | "CAMT053" | "MANUAL";
     ledger_account_id?: string | null;
   },
   options: CallOptions = {},
