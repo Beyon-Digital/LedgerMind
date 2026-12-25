@@ -22,6 +22,7 @@ pub mod profile;
 pub mod provider;
 pub mod rcm;
 pub mod registrations;
+pub mod returns;
 pub mod scheme;
 pub mod service;
 pub mod store;

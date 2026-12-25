@@ -116,3 +116,13 @@ Rules that span slices:
 - [ ] 14. Update `docs/roadmap/2026-11-ai-run-suite.md` with a Phase 5e/5f progress section and `AGENTS.md` with the new commands, the `agent.tax_preparer` profile and env-free operator notes.
 
 ## Progress Log
+
+Nothing below has been compiled or run by CI yet: Rust is only built there. A task is ticked when its checks have passed.
+
+### 25 December 2026: slice 1, written, awaiting CI
+
+- **1.1, 1.2** `in-gst 2026.4.0` with four due rules and three pinned file formats; `RETURN_FORM` rows and the `RETURN_PREPARATION` capability. The previous revision is kept as a fixture, and a test shows no code, role or rule changed.
+- **1.3** `m20261225_000469_tax_filing_preferences`.
+- **1.4** `tax.filing.preferences.save` and `GET reads/tax/calendar?from&to&registration_id`. A change to or from quarterly filing must start with a quarter.
+- **1.5** Property 10 (unit), Property 13 (its list grows with each slice), preferences and the calendar per registration (DB).
+- **1.6** Web: not done here.

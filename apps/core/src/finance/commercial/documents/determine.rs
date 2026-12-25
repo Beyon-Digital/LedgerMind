@@ -941,7 +941,7 @@ mod tests {
     const REG_ID: &str = "11111111-1111-1111-1111-111111111111";
     const OTHER_REG_ID: &str = "22222222-2222-2222-2222-222222222222";
 
-    /// The bundled `in-gst 2026.3.0` descriptor (input roles, slab category
+    /// The bundled `in-gst 2026.4.0` descriptor (input roles, slab category
     /// rules and the reverse-charge and composition data).
     fn bundled_india() -> PackDescriptor {
         crate::tax::pack::builtin_packs()
@@ -1716,7 +1716,7 @@ mod tests {
         let pack = bundled_india();
         validate_pack(&pack).unwrap();
         assert!(crate::tax::pack::declares_rate_selection(&pack));
-        assert_eq!(pack.version, "2026.3.0");
+        assert_eq!(pack.version, "2026.4.0");
         let roles: Vec<&str> = pack.account_roles.iter().map(|r| r.role.as_str()).collect();
         assert!(["CGST_INPUT", "SGST_INPUT", "IGST_INPUT"]
             .iter()
@@ -2068,7 +2068,7 @@ mod tests {
         assert_eq!(inter.outcome.code(), Some("IGST18"));
         // The record keeps the facts, the registration and the date.
         assert_eq!(inter.record["registration_id"], json!(REG_ID));
-        assert_eq!(inter.record["pack_version"], json!("2026.3.0"));
+        assert_eq!(inter.record["pack_version"], json!("2026.4.0"));
         assert_eq!(inter.record["tax_date"], json!("2026-11-19"));
         assert_eq!(inter.record["item_category"], json!("gst-18"));
         assert_eq!(inter.record["place_of_supply"]["source"], json!("gstin"));

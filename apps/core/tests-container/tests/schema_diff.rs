@@ -434,6 +434,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "simulation_runs",
             "simulation_scenarios",
             "tax_codes",
+            "tax_filing_preferences",
             "tax_postings",
             "tax_profile_revisions",
             "tax_registration_details",

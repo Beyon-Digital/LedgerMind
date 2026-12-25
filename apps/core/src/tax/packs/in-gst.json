@@ -1,11 +1,11 @@
 {
   "pack_id": "in-gst",
-  "version": "2026.3.0",
+  "version": "2026.4.0",
   "display_name": "India — Goods and Services Tax",
   "provider": "in-gst",
   "registration_label": "GSTIN",
   "registration_hint": "15-character GSTIN (e.g. 24ABCDE1234F1Z5); the embedded state code drives intra/inter-state resolution",
-  "notes": "2026.3.0 adds reverse charge: purchase codes for the 5% and 18% slabs where you, not the supplier, pay the GST (accounts 2115, 2125 and 2135 hold what you owe), a zero-rate sales code for supplies where your customer pays, and rules naming the notified supplies. It also adds rules for input credit that section 17(5) blocks, and data for the composition scheme. These rates and rules are bundled defaults to check against current law. It keeps everything 2026.2.0 does: it chooses the rate from each item's tax category and posts input tax on new bills to separate credit accounts. Lines whose item has no GST category will need a tax code before you issue. CGST+SGST split applies to intra-state supplies, IGST to inter-state and import/export. GST 2.0 (2025-09-22) merged the 12% and 28% slabs into 18% and added the 40% demerit slab — effective dates encode both eras so backdated books resolve correctly.",
+  "notes": "2026.4.0 adds when each GST return is due and the published file formats it is prepared in. Your tax codes and accounts stay as they are. 2026.3.0 adds reverse charge: purchase codes for the 5% and 18% slabs where you, not the supplier, pay the GST (accounts 2115, 2125 and 2135 hold what you owe), a zero-rate sales code for supplies where your customer pays, and rules naming the notified supplies. It also adds rules for input credit that section 17(5) blocks, and data for the composition scheme. These rates and rules are bundled defaults to check against current law. It keeps everything 2026.2.0 does: it chooses the rate from each item's tax category and posts input tax on new bills to separate credit accounts. Lines whose item has no GST category will need a tax code before you issue. CGST+SGST split applies to intra-state supplies, IGST to inter-state and import/export. GST 2.0 (2025-09-22) merged the 12% and 28% slabs into 18% and added the 40% demerit slab — effective dates encode both eras so backdated books resolve correctly.",
   "approximate": true,
   "account_roles": [
     {
@@ -178,6 +178,118 @@
       "rate": "6",
       "effective_from": "2019-04-01",
       "source_ref": "Notification No. 2/2019-Central Tax (Rate), composition levy for service providers"
+    }
+  ],
+  "return_due_rules": [
+    {
+      "form": "GSTR1",
+      "frequency": "MONTHLY",
+      "month_offset": 1,
+      "day": 11,
+      "effective_from": "2021-01-01",
+      "source_ref": "https://tutorial.gst.gov.in/userguide/returns/GSTR_1.htm (FAQ 10)",
+      "accessed_on": "2026-12-25"
+    },
+    {
+      "form": "GSTR1",
+      "frequency": "QUARTERLY",
+      "month_offset": 1,
+      "day": 13,
+      "effective_from": "2021-01-01",
+      "source_ref": "https://tutorial.gst.gov.in/userguide/returns/GSTR_1.htm (FAQ 10)",
+      "accessed_on": "2026-12-25"
+    },
+    {
+      "form": "GSTR3B",
+      "frequency": "MONTHLY",
+      "month_offset": 1,
+      "day": 20,
+      "effective_from": "2021-01-01",
+      "source_ref": "https://tutorial.gst.gov.in/userguide/returns/GSTR3B.htm",
+      "accessed_on": "2026-12-25"
+    },
+    {
+      "form": "GSTR3B",
+      "frequency": "QUARTERLY",
+      "month_offset": 1,
+      "state_groups": [
+        {
+          "day": 22,
+          "states": [
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "27",
+            "29",
+            "30",
+            "31",
+            "32",
+            "33",
+            "34",
+            "35",
+            "36",
+            "37"
+          ]
+        },
+        {
+          "day": 24,
+          "states": [
+            "01",
+            "02",
+            "03",
+            "04",
+            "05",
+            "06",
+            "07",
+            "08",
+            "09",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "38"
+          ]
+        }
+      ],
+      "effective_from": "2021-01-01",
+      "source_ref": "https://tutorial.gst.gov.in/offlineutilities/returns/QRMP_Advisory.pdf (question 28)",
+      "accessed_on": "2026-12-25"
+    }
+  ],
+  "return_files": [
+    {
+      "key": "gstr1-portal-json",
+      "schema_version": "v4.1",
+      "source_url": "https://developer.gst.gov.in/apiportal/taxpayer/returns/apilist",
+      "sha256": "db2c0313b8596a1fe88832202374cf2889595ad8dceb5f4730d3ab2b03543457",
+      "note": "GSTR1 - Save GSTR1 data, request schema v4.1 (published 4 February 2025). Version v5.0 was listed on 23 February 2026 but its schema could not be opened.",
+      "accessed_on": "2026-12-25"
+    },
+    {
+      "key": "gstr3b-portal-json",
+      "schema_version": "v7.0",
+      "source_url": "https://developer.gst.gov.in/apiportal/taxpayer/returns/apilist",
+      "sha256": "043917ea6fcbe34e97e851fde6cfe9a472aaefb2be503e9438973b16e67480ae",
+      "note": "GSTR3B - Save GSTR3B data, request schema v7.0 (published 15 September 2025). Version v7.1 was listed on 23 March 2026 but its schema could not be opened.",
+      "accessed_on": "2026-12-25"
+    },
+    {
+      "key": "gstr2b-json",
+      "schema_version": "v4.3",
+      "source_url": "https://developer.gst.gov.in/apiportal/taxpayer/returns/apilist",
+      "sha256": "74434f580b03688382ac0bcf132f43022c64d48251524b68cc230b9666509c0a",
+      "note": "GSTR2B - Get All Details, response schema v4.3 (published 8 October 2025). Versions v4.4 and v4.5 were listed but their schemas could not be opened.",
+      "accessed_on": "2026-12-25"
     }
   ],
   "jurisdictions": [

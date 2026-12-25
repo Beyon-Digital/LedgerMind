@@ -361,6 +361,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "simulation.scenario.open", decision: Decision::Planned, reason: "Isolated by type, registration and storage guard triggers (service.rs:15-30). Reads only the pinned manifest, never l..." },
     Row { op: "simulation.scenario.post", decision: Decision::Planned, reason: "Runs the real posting validator but cannot write real financial tables: the guard trigger raises. It is the natural w..." },
     Row { op: "simulation.scenario.run", decision: Decision::Planned, reason: "Row and time caps park a breaching run instead of running unbounded (service.rs:346-349). Isolation guard as for post." },
+    Row { op: "tax.filing.preferences.save", decision: Decision::Exclude, reason: "sets how often a GST registration files; tax configuration is a person only" },
     Row { op: "tax.gst.draft.save", decision: Decision::Always, reason: "review-only: never allowed without a person" },
     Row { op: "tax.profile.save", decision: Decision::Exclude, reason: "floor candidate or config/approval op; excluded until ADR-0011 is amended" },
     Row {

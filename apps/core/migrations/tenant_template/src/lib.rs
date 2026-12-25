@@ -109,6 +109,7 @@ mod m20261225_000439_tax_registration_schemes;
 mod m20261225_000440_party_withholding_profiles;
 mod m20261225_000441_document_withholdings;
 mod m20261225_000442_payment_withholdings;
+mod m20261225_000469_tax_filing_preferences;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -223,6 +224,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000440_party_withholding_profiles::Migration),
             Box::new(m20261225_000441_document_withholdings::Migration),
             Box::new(m20261225_000442_payment_withholdings::Migration),
+            Box::new(m20261225_000469_tax_filing_preferences::Migration),
         ]
     }
 }

@@ -351,6 +351,7 @@ simulation.scenario.apply	EXCLUDE
 simulation.scenario.open	PLANNED
 simulation.scenario.post	PLANNED
 simulation.scenario.run	PLANNED
+tax.filing.preferences.save	EXCLUDE
 tax.gst.draft.save	ALWAYS
 tax.profile.save	EXCLUDE
 tax.registration.disable	EXCLUDE

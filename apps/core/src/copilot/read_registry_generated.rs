@@ -7222,6 +7222,7 @@ mod tax {
     use crate::tax::hsn;
     use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
     use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+    use crate::tax::returns;
     use crate::tax::scheme;
     use crate::tax::withholding;
     use crate::tax::{tax_report_tx, TaxReportFilters};
@@ -7564,6 +7565,32 @@ mod tax {
         reg_cmd::require_read(r.ctx)?;
         let header_id = r.q_uuid_req("header_id")?;
         Ok(export::load::einvoice(tx, &r.ctx.entity_id(), &header_id).await?)
+    }
+    // tax.calendar
+    pub(super) async fn read_tax_calendar<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let today = returns::calendar::today_ist();
+        let (first, last) = returns::calendar::default_range(today);
+        let from = match r.q_string("from")? {
+            Some(month) => returns::parse_month("from", &month)?,
+            None => first,
+        };
+        let to = match r.q_string("to")? {
+            Some(month) => returns::parse_month("to", &month)?,
+            None => last,
+        };
+        let only = r.q_uuid("registration_id")?;
+        let entity_id = r.ctx.entity_id();
+        Ok(returns::calendar::read(tx, &entity_id, only, from, to, today).await?)
+    }
+    pub(super) fn prep_read_tax_calendar<'c>(
+        registry: &'c crate::db::DbRegistry,
+        ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
+    ) -> super::PrepFut<'c> {
+        seed(registry, ctx)
     }
 }
 
@@ -11435,6 +11462,26 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "tax.calendar",
+        params: &[
+            ReadParam {
+                name: "from",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "to",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "tax.catalog",
         params: &[
             ReadParam {
@@ -13080,6 +13127,7 @@ pub static TX_READS: &[&str] = &[
     "setup.checklist",
     "setup.opening",
     "setup.starter_chart",
+    "tax.calendar",
     "tax.catalog",
     "tax.composition-liability",
     "tax.document-facts",
@@ -14618,6 +14666,7 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "tax.calendar" => boxed(async move { tax::read_tax_calendar(r, tx).await.map(into_value) }),
         "tax.catalog" => boxed(async move { tax::read_tax_catalog(r, tx).await.map(into_value) }),
         "tax.composition-liability" => boxed(async move {
             tax::read_tax_composition_liability(r, tx)
@@ -14738,6 +14787,7 @@ pub fn prepare<'c>(
     ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
 ) -> Option<PrepFut<'c>> {
     Some(match name {
+        "tax.calendar" => tax::prep_read_tax_calendar(registry, ctx),
         "tax.catalog" => tax::prep_read_tax_catalog(registry, ctx),
         "tax.packs" => tax::prep_read_tax_packs(registry, ctx),
         "tax.registrations" => tax::prep_read_tax_registrations(registry, ctx),

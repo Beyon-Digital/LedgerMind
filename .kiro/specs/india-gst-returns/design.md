@@ -32,6 +32,36 @@ Each objection from the adversarial review was checked against the code. All 24 
 | 23 | Filing and settlement can bind a stale or blocked version | Yes | `mark_filed` and `settle` refuse a stale, non-latest or blocked version. Requirements 7.3a, 8.2a; owner decision 24 |
 | 24 | Return page has no single primary action | Yes: `DESIGN.md:105, 209` | State-ordered rule for the one primary action. Requirement 13.2a; section 9 |
 
+## Corrections of 25 December 2026
+
+India tax depth (`.kiro/specs/india-tax-depth/`) merged after this design was written, and the official file formats were read. Where a later section disagrees with this one, this one holds.
+
+| Section | What the design assumed | What is built |
+|---|---|---|
+| 1.3, 2.6, 7.2 | Issued documents do not stamp place of supply, GSTIN, HSN or units | `commercial_document_gst_facts` freezes them at issue, with the registration. The stamped facts are used; a document issued before them is derived and warned about |
+| 1.5, 4.4, 7.4, owner decision 25 | `tax::service::tax_report` is unsigned and filters by posting time | It is signed and dated by accounting date now, and takes a registration. The tie-out keeps its own per-document read and must equal the report for every period, notes and voids included (Property 4) |
+| 1.8, non-goal "multiple GSTINs" | One registration per workspace, so commands and reads name none | Every command and read here names its registration, and each document belongs to one. `tax.registration.enable` still allows one India registration per workspace, because `tax_codes.code` is unique; that is a separate change |
+| 5 | A new pack version `2026.2.0` with a `uqc-map` | The version is `2026.4.0`. Units already map to GST codes (`units_of_measure.gst_uqc`), so there is no `uqc-map`. The data is `return_due_rules` and `return_files` |
+| 2.6, 6.3, 7.7, 8.2 | Reverse charge blocks | It is recorded (`charge_basis`, `*_RCM_PAYABLE` roles). It is table 3.1(d), paid in cash, and debited to its own payable at settlement. Its credit is claimed only for documents a person lists in the review (`reverse_charge_credit`) |
+| 3.5 | All tax on a matched bill is claimable | Each line's frozen `itc_eligibility` decides. A blocked credit is in 4(A)(5) and reversed in 4(B)(1), as CBIC Circular 170/02/2022-GST says; an unreviewed one is not claimed |
+| 3.4, 7.6 | A match compares one record per rate with a statement row, exactly | GSTR-2B has one row per document with two decimals, so a match compares the document's totals per head, rounded half-up to two decimals. The smaller of the two is claimed |
+| 4.2, 5.5, 7.8 | Accepting the rounding is a review revision, and the review revision is in the fingerprint | That would make every accepted version stale. The acceptance names the digest of the rounding schedule and is left out of the fingerprint |
+| 4.5 | A review sends the whole decision set | A review sends the changes, merged into the last set, because a command carries at most 64 KB. Each stored revision is still the whole set |
+| 7.2 | One record per (document, combined rate) | Zero-rate lines also split by nature (nil-rated, exempt, non-GST), which are different columns of table 8 |
+| 7.8 | The fingerprint lists chosen row versions | It hashes everything the pure builder is given, so nothing it reads can be missed |
+| 7.9 | A new `export/json_writer.rs` | `tax/export/json_writer.rs` from the e-invoice work is reused |
+| 2.10 | Credit notes to unregistered customers are refused by the shared rules | The books know the original invoice, so such a note is 9B (CDNUR) when the original was B2C large, and nets table 7 otherwise. Without an original it blocks |
+| 2.8 | A bill with no GST blocks | A purchase with no GST claims nothing, so it is a warning (`purchase_without_gst`). A sale with no GST code still blocks |
+
+Official formats and figures, all read on 25 December 2026:
+
+- Due days: GSTR-1 11th and 13th (`tutorial.gst.gov.in/userguide/returns/GSTR_1.htm`, FAQ 10); GSTR-3B 20th (`.../GSTR3B.htm`); quarterly GSTR-3B 22nd and 24th by state (`tutorial.gst.gov.in/offlineutilities/returns/QRMP_Advisory.pdf`, question 28). No day is stated for state codes 28, 97 and 99.
+- GSTR-1 file: "GSTR1 - Save GSTR1 data" request schema v4.1 on `developer.gst.gov.in`. v5.0 is listed (23 February 2026) but the site answers 500 for its files.
+- GSTR-3B file: "GSTR3B - Save GSTR3B data" request schema v7.0. v7.1 is listed (23 March 2026) and not served.
+- GSTR-2B file: "GSTR2B - Get All Details" response schema v4.3. v4.4 and v4.5 are listed and not served.
+- Table 13 numbers: Form GSTR-1 in the CGST Rules, Part B (`cbic-gst.gov.in/pdf/01062021-CGST-Rules-2017-Part-B-Forms.pdf`).
+- Table 4 of GSTR-3B: Circular 170/02/2022-GST (`cbic-gst.gov.in/pdf/Circular-170-02-2022-GST.pdf`).
+
 ## 1. Findings that shaped the design
 
 1. **The return lane today is a client-typed working paper.** `tax.gst.draft.save` (`apps/core/src/tax/gst.rs:395-437`) stores a whole `SaveDraft` JSON snapshot per (entity, month, version) in `gst_draft_revisions` (`m20261029_000155_gst_drafts.sql`). Records are typed or imported by the client (`GstRecord`, `gst.rs:35-80`), capped at 100 (`gst.rs:194-199`), and `summarize` always returns `ready_to_file: false` and `net_tax_payable: null` (`gst.rs:340`). This is gap C4. The section, credit and offline-export logic in `tax/gst/review.rs` is worth keeping: `section` (`review.rs:275-368`) classifies outward supplies, `prepare` (`review.rs:408`) matches GSTR-2B rows and builds schedules, `offline_export` (`review.rs:1082`) writes the official offline-tool CSVs with exact two-decimal checks (`two_places`, `review.rs:917`).

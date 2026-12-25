@@ -19,6 +19,7 @@ use crate::tax::gst_details;
 use crate::tax::hsn;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+use crate::tax::returns;
 use crate::tax::scheme;
 use crate::tax::withholding;
 use crate::tax::{tax_report_tx, TaxReportFilters};
@@ -34,6 +35,7 @@ pub static OPS: &[&str] = &[
     gst_details::SET_UQC_OPERATION,
     scheme::SET_SCHEME_OPERATION,
     withholding::party::SAVE_PROFILE_OPERATION,
+    returns::preferences::SAVE_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -45,6 +47,7 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     gst_details::SET_UQC_OPERATION,
     scheme::SET_SCHEME_OPERATION,
     withholding::party::SAVE_PROFILE_OPERATION,
+    returns::preferences::SAVE_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -118,6 +121,7 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/tax/einvoice-batch",
     ),
     ("tax", "ewaybill", "/api/v2/finance/reads/tax/ewaybill"),
+    ("tax", "calendar", "/api/v2/finance/reads/tax/calendar"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -526,6 +530,35 @@ async fn einvoice(
     .await
 }
 
+/// Every GST return each registration files between two months, when it is due
+/// and where it stands (`from` and `to`, `YYYY-MM`; `registration_id` limits it
+/// to one). Without a range: the last three months and the next one.
+async fn filing_calendar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let today = returns::calendar::today_ist();
+            let (first, last) = returns::calendar::default_range(today);
+            let from = match r.q_string("from")? {
+                Some(month) => returns::parse_month("from", &month)?,
+                None => first,
+            };
+            let to = match r.q_string("to")? {
+                Some(month) => returns::parse_month("to", &month)?,
+                None => last,
+            };
+            let only = r.q_uuid("registration_id")?;
+            let entity_id = r.ctx.entity_id();
+            Ok(returns::calendar::read(tx, &entity_id, only, from, to, today).await?)
+        })
+    })
+    .await
+}
+
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
@@ -620,6 +653,28 @@ async fn save_registration_details(
                 let input: gst_details::SaveDetails = serde_json::from_value(c.payload.clone())
                     .map_err(|e| ApiErr::invalid(format!("invalid seller details: {e}")))?;
                 Ok(gst_details::save_details(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn save_filing_preferences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::preferences::SAVE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::preferences::SavePreferences =
+                    serde_json::from_value(c.payload.clone())
+                        .map_err(|e| ApiErr::invalid(format!("invalid preferences: {e}")))?;
+                Ok(returns::preferences::save(c.registry, c.ctx, c.key(), input).await?)
             })
         },
     )
@@ -839,6 +894,7 @@ pub fn router() -> Router<AppState> {
             post(einvoice_batch),
         )
         .route("/api/v2/finance/reads/tax/ewaybill", post(ewaybill))
+        .route("/api/v2/finance/reads/tax/calendar", get(filing_calendar))
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),
@@ -866,6 +922,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/tax.registration.upgrade",
             post(upgrade_registration),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.filing.preferences.save",
+            post(save_filing_preferences),
         )
         .route(
             "/api/v2/finance/commands/tax.profile.save",
