@@ -123,6 +123,7 @@ mod m20261225_000474_several_registrations;
 mod m20261225_000475_claim_line_purchase;
 mod m20261225_000476_tax_return_trigger;
 mod m20261225_000496_client_import_attempts;
+mod m20261225_000477_claim_line_supplier;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -251,6 +252,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000475_claim_line_purchase::Migration),
             Box::new(m20261225_000476_tax_return_trigger::Migration),
             Box::new(m20261225_000496_client_import_attempts::Migration),
+            Box::new(m20261225_000477_claim_line_supplier::Migration),
         ]
     }
 }

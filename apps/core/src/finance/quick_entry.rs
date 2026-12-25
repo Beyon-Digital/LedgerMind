@@ -345,6 +345,7 @@ fn document_line(entry: &Entry<'_>, memo: &str) -> DraftLineSpec {
             carry: None,
             itc_override: entry.purchase.itc_override.clone(),
             hsn_sac: entry.purchase.hsn_sac.clone(),
+            supplier_invoice: None,
         },
     }
 }

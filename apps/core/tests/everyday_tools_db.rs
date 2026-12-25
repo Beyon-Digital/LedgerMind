@@ -1320,3 +1320,71 @@ async fn no_policy_lets_one_run_alone_and_amount_rules_still_refuse() {
     .await;
     w.finish().await;
 }
+
+/// A held call says that it waits for a person, and ends however that is
+/// decided: made, refused, lapsed or cancelled. One that was parked before
+/// parking said so ends too, and nothing else about the past is touched.
+#[tokio::test]
+async fn a_held_call_shows_as_waiting_and_ends_when_decided() {
+    let Some(w) = world().await else {
+        return;
+    };
+    let item = w.item().await;
+    let rename = |label: &str| json!({"item_id": item.to_string(), "name": label});
+    let world = &w;
+    let call = |run: Uuid| async move {
+        let rows = world
+            .sql(&format!(
+                "SELECT status, error_code, finished_at IS NOT NULL AS ended \
+                 FROM ai_tool_calls WHERE run_id = '{run}'"
+            ))
+            .await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows[0].clone()
+    };
+    let ended =
+        |status: &str, code: Value| json!({"status": status, "error_code": code, "ended": true});
+    let waiting = json!({"status": "awaiting_approval", "error_code": null, "ended": false});
+
+    for (label, approve, as_before) in [
+        ("Retainer", true, false),
+        ("Advice", false, false),
+        ("Counsel", false, true),
+    ] {
+        let (engine, run, proposal) = w.park("catalog.update_item", &rename(label)).await;
+        assert_eq!(call(run.id).await, waiting);
+        if as_before {
+            w.exec(&format!(
+                "UPDATE ai_tool_calls SET status = 'running' WHERE run_id = '{}'",
+                run.id
+            ))
+            .await;
+        }
+        engine
+            .resolve_proposal(&w.chat, proposal.id, approve)
+            .await
+            .expect("decided");
+        let want = match approve {
+            true => ended("completed", Value::Null),
+            false => ended("denied", json!("rejected_by_user")),
+        };
+        assert_eq!(call(run.id).await, want, "{label}");
+        w.settle(run.id).await;
+    }
+
+    let (engine, run, _) = w.park("catalog.update_item", &rename("Cancelled")).await;
+    engine.cancel_run(&w.chat, run.id).await.expect("cancelled");
+    assert_eq!(call(run.id).await, ended("cancelled", Value::Null));
+
+    let (_, run, proposal) = w.park("catalog.update_item", &rename("Lapsed")).await;
+    w.exec(&format!(
+        "UPDATE ai_write_proposals SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = '{}'",
+        proposal.id
+    ))
+    .await;
+    store::sweep_expired_proposals(&w.registry, &w.chat)
+        .await
+        .expect("sweep");
+    assert_eq!(call(run.id).await, ended("expired", Value::Null));
+    w.finish().await;
+}

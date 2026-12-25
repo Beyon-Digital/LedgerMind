@@ -839,6 +839,7 @@ async fn issue_item(
                     carry: None,
                     itc_override: None,
                     hsn_sac: None,
+                    supplier_invoice: None,
                 },
             }],
             tax: HeaderTaxIntent {

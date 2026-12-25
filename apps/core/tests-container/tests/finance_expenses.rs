@@ -561,6 +561,7 @@ fn personal_line(desc: &str, amount: &str) -> ClaimLineSpec {
         account_id: None,
         tax_code: None,
         purchase: Default::default(),
+        supplier_invoice: None,
     }
 }
 
@@ -1308,6 +1309,7 @@ async fn mileage_rates_version_by_effective_date() {
         account_id: None,
         tax_code: None,
         purchase: Default::default(),
+        supplier_invoice: None,
     };
     let mut spec1 = claim_spec(&fx, "EXP-5001");
     spec1.lines = vec![mileage_line("2026-06-01")];
@@ -1378,6 +1380,7 @@ async fn mileage_rates_version_by_effective_date() {
         account_id: None,
         tax_code: None,
         purchase: Default::default(),
+        supplier_invoice: None,
     }];
     let exec =
         service::register_claim(&fx.harness.registry, &fx.owner_ctx, "r-rate-none", spec4).await;

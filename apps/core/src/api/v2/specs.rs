@@ -1536,6 +1536,7 @@ fn decode_line_tax_intent(
             carry: None,
             itc_override: decode_itc_override(v)?,
             hsn_sac: opt_string_field(v, "hsn_sac")?,
+            supplier_invoice: None,
         },
     )
 }
@@ -1586,7 +1587,7 @@ fn decode_header_tax_intent(
 
 /// Refuse any key of `v` that is not in `known`, naming it: a misspelt tax
 /// input must never be dropped in silence.
-fn closed_object(v: &Value, field: &str, known: &[&str]) -> Result<(), ApiErr> {
+pub(crate) fn closed_object(v: &Value, field: &str, known: &[&str]) -> Result<(), ApiErr> {
     let Some(object) = v.as_object() else {
         return Err(ApiErr::invalid_field(field, "expected_object"));
     };
@@ -2773,6 +2774,7 @@ pub fn decode_claimlinespec_v(
         account_id: opt_uuid_field(v, "account_id")?,
         tax_code: opt_string_field(v, "tax_code")?,
         purchase: crate::api::v2::suite::purchase_credit::facts(v)?,
+        supplier_invoice: crate::api::v2::suite::purchase_credit::supplier_invoice(v)?,
     })
 }
 

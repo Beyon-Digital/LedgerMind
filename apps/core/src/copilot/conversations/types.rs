@@ -424,6 +424,9 @@ pub struct ToolCallRow {
     /// tool_result turn even when the approval ran in another process.
     pub provider_call_id: Option<String>,
     pub arguments: Value,
+    /// `running`; `awaiting_approval` while a person decides on a write and
+    /// `client_pending` while their device answers; then `completed`, `failed`,
+    /// `denied`, `expired` or `cancelled`.
     pub status: String,
     pub result: Option<Value>,
     pub audit_id: Option<Uuid>,

@@ -3475,6 +3475,7 @@ impl RowJson for crate::finance::expenses::types::ClaimLine {
                 "outcome": crate::tax::itc::outcome_token(o.outcome),
                 "reason": o.reason,
             })),
+            "supplier_invoice": self.supplier_invoice,
             "row_version": Value::from(self.row_version)
         })
     }

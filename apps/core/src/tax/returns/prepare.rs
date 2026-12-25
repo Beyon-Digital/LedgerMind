@@ -41,7 +41,7 @@ pub const PREPARE_OPERATION: &str = "tax.return.prepare";
 
 /// Raised whenever [`build`] would give something else for the same inputs, so
 /// a version prepared by an older build shows as out of date.
-pub const BUILDER_VERSION: i32 = 6;
+pub const BUILDER_VERSION: i32 = 7;
 
 /// The shape of a stored payload: `gst-return/<builder version>`.
 pub fn payload_schema() -> String {

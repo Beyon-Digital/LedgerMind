@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use crate::finance::commercial::documents::types::SupplierInvoice;
 use crate::finance::context::AccountingDate;
 use crate::finance::quick_entry::PurchaseFacts;
 
@@ -351,6 +352,8 @@ pub struct ClaimLine {
     /// What was bought and a person's answer on its credit, as a bill line
     /// states them.
     pub purchase: PurchaseFacts,
+    /// The invoice of whoever supplied it, which its tax is claimed on.
+    pub supplier_invoice: Option<SupplierInvoice>,
     pub row_version: i64,
 }
 
@@ -456,6 +459,7 @@ pub struct ClaimLineSpec {
     pub account_id: Option<Uuid>,
     pub tax_code: Option<String>,
     pub purchase: PurchaseFacts,
+    pub supplier_invoice: Option<SupplierInvoice>,
 }
 
 /// One line of a claim that is being filled in.
@@ -470,6 +474,7 @@ pub struct LinePreviewSpec {
     pub amount: Decimal,
     pub tax_code: Option<String>,
     pub purchase: PurchaseFacts,
+    pub supplier_invoice: Option<SupplierInvoice>,
 }
 
 /// A receipt attached at registration — the media link plus the

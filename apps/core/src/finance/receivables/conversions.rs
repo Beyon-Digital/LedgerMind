@@ -117,6 +117,7 @@ pub async fn convert_quote(
                     }),
                     itc_override: None,
                     hsn_sac: None,
+                    supplier_invoice: None,
                 },
             }
         })
