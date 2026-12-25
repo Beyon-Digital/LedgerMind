@@ -13,6 +13,8 @@ const WORKSPACE = { id: "tenant-new", name: "Acme Traders", status: "ACTIVE" };
 let client: QueryClient;
 let accepts: string[];
 let responses: Response[];
+/** The firms the workspace's owner is told of; null refuses, as for anyone else. */
+let firms: unknown[] | null;
 
 function reply(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -42,6 +44,7 @@ beforeEach(() => {
   });
   accepts = [];
   responses = [];
+  firms = null;
   window.history.pushState({}, "", "/app/join?token=abc123");
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
@@ -53,6 +56,8 @@ beforeEach(() => {
         accepts.push(path);
         return responses.shift() ?? reply(WORKSPACE);
       }
+      if (path === "/api/v2/firm/workspaces/tenant-new/firms")
+        return firms ? reply({ firms }) : reply({ error: { code: "FORBIDDEN" } }, 403);
       return reply({ tenant_mappings: [] });
     }) as typeof fetch,
   });
@@ -79,6 +84,24 @@ describe("JoinPage", () => {
     expect(activeTenantId()).toBe("tenant-new");
     expect(window.location.pathname).toBe("/app/home");
     expect(accepts).toHaveLength(1);
+  });
+
+  it("tells a new owner that the firm's people now work under the firm", async () => {
+    const firm = { firm_id: "f1", name: "Rao & Co", highest_role: "FINANCE_MANAGER", people: 2 };
+    firms = [{ ...firm, direct: [] }];
+    mount();
+    expect(
+      await screen.findByText(
+        /The people of Rao & Co now work here under the firm, as Finance manager at most\./,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/access of their own/)).toBeNull();
+  });
+
+  it("says nothing of a firm to somebody who is not an owner", async () => {
+    mount();
+    expect(await screen.findByText("You’ve joined Acme Traders")).toBeVisible();
+    expect(screen.queryByText(/You’re an owner/)).toBeNull();
   });
 
   it("explains a used, expired or cancelled link and offers no retry", async () => {

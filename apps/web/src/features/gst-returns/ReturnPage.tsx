@@ -151,7 +151,8 @@ function Standing({ detail }: { detail: GstPreparedReturn }): React.JSX.Element 
   const { version, conditions, filing, settlement } = detail;
   // A phone's header has no room for the period.
   const { compact } = useViewport();
-  const by = version.preparer_kind === "AUTOMATION" ? " automatically under your policy" : "";
+  // With no policy decision on it, a person approved the preparation.
+  const automatic = version.preparer_kind === "AUTOMATION";
   return (
     <div className="flex flex-col gap-1 text-sm text-text-2">
       {compact ? <p className="font-medium text-text">{periodWords(detail)}</p> : null}
@@ -173,9 +174,15 @@ function Standing({ detail }: { detail: GstPreparedReturn }): React.JSX.Element 
       ) : null}
       <p>
         Version {version.version}, prepared {dayWords(version.prepared_at)}
-        {by}
         {detail.nil ? " · nil return" : ""}
       </p>
+      {automatic ? (
+        <p>
+          {version.policy
+            ? "Prepared automatically under your policy"
+            : "Prepared automatically, after a person approved it"}
+        </p>
+      ) : null}
     </div>
   );
 }

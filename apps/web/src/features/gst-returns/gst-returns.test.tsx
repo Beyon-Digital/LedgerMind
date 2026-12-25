@@ -219,6 +219,24 @@ describe("a return", () => {
     });
   });
 
+  it.each([
+    [{ decision_id: "d-1", revision: null }, "Prepared automatically under your policy"],
+    [null, "Prepared automatically, after a person approved it"],
+  ])("says when no person prepared it", async (policy, words) => {
+    const base = prepared();
+    returnWorld(() => ({
+      ...base,
+      version: { ...base.version, preparer_kind: "AUTOMATION", automation_id: "a-1", policy },
+    }));
+    mount(<ReturnPage returnRef={NOVEMBER} />);
+    expect(await screen.findByText(words)).toBeVisible();
+    cleanup();
+    returnWorld(() => base);
+    mount(<ReturnPage returnRef={NOVEMBER} />);
+    expect(await screen.findByText(/^Version 2, prepared/)).toBeVisible();
+    expect(screen.queryByText(/automatically/)).toBeNull();
+  });
+
   it("shows the server's figures and what stands in the way, with a way to each document", async () => {
     const server = returnWorld(
       () =>

@@ -17,7 +17,11 @@ import type {
 } from "./finance-v2.generated";
 import { requestJson } from "./http";
 import type { CallOptions } from "./http";
-import type { ItcOutcome, LineInputCredit } from "./india-tax";
+import type {
+  ItcOutcome,
+  LineInputCredit,
+  WithholdingRateSource,
+} from "./india-tax";
 
 /** What was bought: an item or a code, not both. Allowed only where a bill is
  * made: money out with a vendor or a tax code. */
@@ -134,7 +138,7 @@ export interface VendorAdvancePreview {
   /** What the vendor gets. */
   cash: MoneyString;
   rate: string;
-  rate_source: string;
+  rate_source: WithholdingRateSource;
   certificate_number: string | null;
   deductee_kind: string | null;
   has_pan: boolean;

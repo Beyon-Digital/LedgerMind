@@ -15,6 +15,7 @@ import type {
   TenantMapping,
   WorkspaceFirm,
 } from "@finops/api-client";
+import type { Member } from "../suite/api";
 
 export const OPEN_TENANT = "tenant-open";
 
@@ -39,6 +40,8 @@ export interface World {
   ownRoles: Record<string, FirmCustomRole[]>;
   /** By workspace id. */
   workspaceFirms: Record<string, WorkspaceFirm[]>;
+  /** The open workspace's own people. */
+  workspaceMembers?: Member[];
   tenants: TenantMapping[];
   /** By token: the firm a CLIENT link names. */
   clientLinks: Record<string, { id: string; name: string }>;
@@ -156,6 +159,16 @@ function answer(
   if (path === "/auth/tenants") {
     return json({ tenant_mappings: world.tenants, active_tenant_context: OPEN_TENANT });
   }
+  const identity = "/api/v2/finance/identity/members";
+  if (path === identity) return json({ ok: true, data: { items: world.workspaceMembers ?? [] } });
+  if (path.startsWith(`${identity}/`) && path.endsWith("/end")) {
+    const gone = path.slice(identity.length + 1).split("/")[0];
+    world.workspaceMembers = world.workspaceMembers?.filter((one) => one.membership_id !== gone);
+    for (const firms of Object.values(world.workspaceFirms))
+      for (const firm of firms)
+        firm.direct = firm.direct.filter((one) => one.membership_id !== gone);
+    return json({ ok: true, data: {} });
+  }
   const root = "/api/v2/firm";
   if (!path.startsWith(root)) return refusal(404, `no handler for ${path}`);
   const parts = path
@@ -249,8 +262,8 @@ function answer(
       const who = members.find((known) => known.user_id === user);
       const own = (world.ownRoles[tenant] ?? []).find((role) => role.id === body?.custom_role_id);
       const given = own
-        ? { role: "DATA_ENTRY", custom_role_name: own.name }
-        : { role: String(body?.role), custom_role_name: null };
+        ? { role: "DATA_ENTRY", custom_role_name: own.name, custom_role_id: own.id }
+        : { role: String(body?.role), custom_role_name: null, custom_role_id: null };
       if (held) Object.assign(held, given);
       else {
         people.push({

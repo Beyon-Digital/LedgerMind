@@ -43,6 +43,7 @@ import {
 } from "../suite/api";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { enterpriseKeys, useEnterpriseAccess } from "../enterprise/api";
+import { firmKeys } from "../firm/api";
 import { useWorkspaceRoles } from "../enterprise/RolesSection";
 import { ROLE_OPTIONS, initialsOf, roleIcon, roleLabel, teamErrorMessage } from "./team-roles";
 
@@ -281,6 +282,9 @@ function MemberRow({
           <span className="text-base font-medium text-text">{name}</span>
           {member.is_you ? <Badge>You</Badge> : null}
         </div>
+        {member.firm_name ? (
+          <p className="m-0 break-words text-sm text-text-2">{`Through ${member.firm_name}`}</p>
+        ) : null}
         {error ? (
           <InlineError
             message={error}
@@ -341,7 +345,12 @@ export function TeamPanel(): React.JSX.Element {
   const [linkError, setLinkError] = useState<{ id: string; message: string } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Member | null>(null);
 
-  const refreshMembers = () => queryClient.invalidateQueries({ queryKey: suiteKeys.members() });
+  // The firm card lists the same people.
+  const refreshMembers = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: suiteKeys.members() }),
+      queryClient.invalidateQueries({ queryKey: firmKeys.ofWorkspace(tenant) }),
+    ]);
   const refreshLinks = () => queryClient.invalidateQueries({ queryKey: suiteKeys.inviteLinks() });
 
   const changeRole = useMutation({

@@ -3,11 +3,14 @@
 //! later bill uses it. A person only: nothing here is offered to Copilot.
 
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   formatAmount,
   indiaTaxApi,
   indiaTaxRefusal,
+  purchaseCredit,
+  ratePercent,
+  rateSourceWords,
   type JsonRecord,
   type WithholdingRateSource,
 } from "@finops/api-client";
@@ -30,6 +33,7 @@ import { usePrimaryBook } from "../../lib/finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { useSettled } from "../india/PurchaseCredit";
 import { isCalendarDate, positiveDecimalError, searchVendors } from "../money-out/billEntry";
 import { command, failureMessage, resultOf, succeeded } from "../suite/api";
 import { sectionOptions, useWithholdingSections } from "../suite/WithholdingSection";
@@ -98,6 +102,30 @@ function AdvanceForm({ onPaid }: { onPaid: (paid: Paid) => void }): React.JSX.El
     reference: reference.trim() ? null : "Enter the bank’s reference.",
   };
   const show = (message: string | null) => (submitted ? message : null);
+  // What the server would withhold, before anything is recorded.
+  const asked = useSettled(
+    vendor && section && account && !errors.amount && !errors.date
+      ? JSON.stringify({
+          party_id: vendor.id,
+          section,
+          currency: account.currency,
+          amount: amount.trim(),
+          accounting_date: date,
+        })
+      : null,
+  );
+  const preview = useQuery({
+    queryKey: [...workspaceKeys.tax(tenant), "advance-preview", asked],
+    queryFn: ({ signal }) =>
+      purchaseCredit.previewVendorAdvance(
+        JSON.parse(asked!) as Parameters<typeof purchaseCredit.previewVendorAdvance>[0],
+        { signal },
+      ),
+    enabled: asked !== null,
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+    retry: false,
+  });
 
   const submit = async () => {
     setSubmitted(true);
@@ -263,6 +291,52 @@ function AdvanceForm({ onPaid }: { onPaid: (paid: Paid) => void }): React.JSX.El
           />
         )}
       </Field>
+      {asked && preview.isError ? (
+        <InlineError
+          message={
+            indiaTaxRefusal(preview.error.message) ??
+            "What is withheld could not be worked out. Try again."
+          }
+          action={
+            <Button size="compact" onClick={() => void preview.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      ) : asked && preview.data ? (
+        <div
+          role="status"
+          aria-busy={preview.isPlaceholderData || undefined}
+          className="flex flex-col gap-1 border-y border-border py-3"
+        >
+          {preview.data.below_threshold ? (
+            <p className="m-0 text-sm text-text">
+              Nothing is withheld yet: this is below the section’s limit.
+            </p>
+          ) : (
+            <dl className="m-0 flex flex-col">
+              {[
+                ["The vendor gets", formatAmount(preview.data.cash, preview.data.currency)],
+                [
+                  `Tax withheld at ${ratePercent(preview.data.rate)}`,
+                  formatAmount(preview.data.amount, preview.data.currency),
+                ],
+                ["Advance in the books", formatAmount(preview.data.advance, preview.data.currency)],
+              ].map(([label, words]) => (
+                <div key={label} className="flex items-baseline justify-between gap-3 py-1 text-sm">
+                  <dt className="text-text-2">{label}</dt>
+                  <dd className="m-0 font-medium tabular-nums text-text">{words}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {!preview.data.below_threshold && preview.data.rate_source !== "DEDUCTEE_KIND" ? (
+            <p className="m-0 text-sm text-text">
+              {rateSourceWords(preview.data.rate_source, preview.data.certificate_number)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {error ? <InlineError message={error} /> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" variant="primary" pending={busy} disabled={bookId === null}>

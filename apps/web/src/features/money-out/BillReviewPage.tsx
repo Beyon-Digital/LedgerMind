@@ -23,6 +23,7 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader, listDocumentLines } from "../money-in/api";
 import { SectionCard } from "../money-in/shared";
 import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
+import { IssuedCredit } from "../india/IssuedCredit";
 import { LineTaxSection } from "../suite/LineTaxSection";
 import { WithholdingSection } from "../suite/WithholdingSection";
 import type { ExecutionResult } from "@finops/api-client";
@@ -491,6 +492,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
           </SectionCard>
         </div>
       </div>
+      {bill.lifecycle === "POSTED" ? <IssuedCredit headerId={bill.header_id} /> : null}
       {showTax && taxHeader && linesQuery.data ? (
         <div className="flex max-w-reading flex-col gap-6">
           <LineTaxSection

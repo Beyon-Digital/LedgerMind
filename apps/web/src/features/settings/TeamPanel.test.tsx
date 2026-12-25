@@ -130,6 +130,13 @@ afterEach(() => {
 });
 
 describe("people", () => {
+  it("says which firm a person is here through", async () => {
+    world.members = [OWNER, { ...ASHA, firm_id: "f1", firm_name: "Rao & Co" }];
+    mount();
+    expect(await screen.findByText("Through Rao & Co")).toBeVisible();
+    expect(screen.getAllByText(/^Through /)).toHaveLength(1);
+  });
+
   it("lists people by label with role words and a You badge", async () => {
     mount();
     expect(await screen.findByText("Asha from accounts")).toBeVisible();

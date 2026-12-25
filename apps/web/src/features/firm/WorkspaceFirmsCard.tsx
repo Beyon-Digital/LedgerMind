@@ -1,7 +1,8 @@
 //! The "Firm" card for a workspace's owner: the accounting firms attached to
 //! the open workspace, the highest role each firm's people may hold here, and
 //! End. Lowering the highest role lowers anyone above it at once; End takes
-//! the firm's people off the workspace.
+//! the firm's people off the workspace, except those the owner let in
+//! themselves: they are listed, each with a way to remove them.
 //!
 //! It draws nothing when no firm is attached, for anyone who is not the owner
 //! (the server answers 403) and in the local runtime, so it can be mounted
@@ -9,6 +10,7 @@
 
 import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { formatDate } from "../../lib/dates";
 import { FIRM_CLIENT_ROLES, firmApi, type WorkspaceFirm } from "@finops/api-client";
 import {
   Button,
@@ -25,7 +27,8 @@ import {
 import { useOpener } from "../../lib/opener";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useActiveTenant } from "../../lib/ui-hooks";
-import { initialsOf, roleLabel } from "../settings/team-roles";
+import { initialsOf, roleLabel, teamErrorMessage } from "../settings/team-roles";
+import { endMember, listMembers, suiteKeys, type Member } from "../suite/api";
 import { firmErrorMessage, firmKeys, isForbidden, isNotFound } from "./api";
 
 function roleOptions(keep: string): Array<{ value: string; label: string }> {
@@ -46,6 +49,17 @@ export function WorkspaceFirmsCard(): React.JSX.Element | null {
     // A refusal is the answer for anyone who is not the owner: do not ask again.
     retry: false,
   });
+  const holdsOwn = (firms.data ?? []).some((firm) => firm.direct.length > 0);
+  // Who they are, and the version that removing them needs.
+  const members = useQuery({
+    queryKey: suiteKeys.members(),
+    queryFn: ({ signal }) => listMembers({ signal }),
+    enabled: holdsOwn,
+    retry: false,
+  });
+  const memberOf = (id: string) => members.data?.find((one) => one.membership_id === id);
+  const nameOf = (id: string) => memberOf(id)?.label?.trim() || "Member";
+  const [leaving, setLeaving] = useState<Member | null>(null);
   const [endTarget, setEndTarget] = useState<WorkspaceFirm | null>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
   const opener = useOpener();
@@ -72,6 +86,20 @@ export function WorkspaceFirmsCard(): React.JSX.Element | null {
       await queryClient.invalidateQueries({ queryKey: key });
       toast.success("Firm ended");
     },
+  });
+
+  const remove = useMutation({
+    mutationFn: (member: Member) =>
+      endMember(member.membership_id, (memberOf(member.membership_id) ?? member).version),
+    onSuccess: () => {
+      setLeaving(null);
+      toast.success("Person removed");
+    },
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: suiteKeys.members() }),
+        queryClient.invalidateQueries({ queryKey: key }),
+      ]),
   });
 
   if (firms.isError && !isForbidden(firms.error) && !isNotFound(firms.error)) {
@@ -102,7 +130,7 @@ export function WorkspaceFirmsCard(): React.JSX.Element | null {
           >
             <IconChip initials={initialsOf(firm.name)} size="sm" />
             <div className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-base font-medium text-text">{firm.name}</span>
+              <span className="break-words text-base font-medium text-text">{firm.name}</span>
               <span className="text-xs text-text-2">
                 {`${firm.people} ${firm.people === 1 ? "person" : "people"}`}
               </span>
@@ -131,6 +159,62 @@ export function WorkspaceFirmsCard(): React.JSX.Element | null {
                 End
               </Button>
             </div>
+            {firm.direct.length > 0 ? (
+              <div className="flex w-full flex-col gap-1">
+                <p className="m-0 text-sm text-text-2">
+                  You let these people of the firm in yourself. They stay if you end it.
+                </p>
+                <ul
+                  className="m-0 flex list-none flex-col p-0"
+                  aria-label={`People of ${firm.name} you let in yourself`}
+                >
+                  {firm.direct.map(({ membership_id: id, role }) => {
+                    const member = memberOf(id);
+                    const since = formatDate(member?.created_at, { dateStyle: "medium" });
+                    return (
+                      <li key={id} className="flex min-h-11 items-center gap-3">
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="break-words text-sm font-medium text-text">
+                            {nameOf(id)}
+                          </span>
+                          <span className="text-xs text-text-2">
+                            {[
+                              member?.custom_role_name ?? roleLabel(role),
+                              since ? `since ${since}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </span>
+                        <Button
+                          size="compact"
+                          variant="destructive"
+                          aria-label={`Remove ${nameOf(id)}`}
+                          disabled={!member}
+                          onClick={() => {
+                            remove.reset();
+                            opener.remember();
+                            setLeaving(member!);
+                          }}
+                        >
+                          Remove
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {members.isError ? (
+                  <InlineError
+                    message="We couldn’t load who they are."
+                    action={
+                      <Button size="compact" onClick={() => void members.refetch()}>
+                        Try again
+                      </Button>
+                    }
+                  />
+                ) : null}
+              </div>
+            ) : null}
           </li>
         ))}
       </ul>
@@ -143,7 +227,15 @@ export function WorkspaceFirmsCard(): React.JSX.Element | null {
       >
         <DialogContent
           title={`End ${endTarget?.name ?? "this firm"}?`}
-          description="Its people lose access to this workspace immediately."
+          description={
+            endTarget?.direct.length
+              ? `The people here through it lose access immediately. ${
+                  endTarget.direct.length === 1
+                    ? "The person you let in yourself stays."
+                    : `The ${endTarget.direct.length} people you let in yourself stay.`
+                }`
+              : "Its people lose access to this workspace immediately."
+          }
           onCloseAutoFocus={opener.restore}
           footer={
             <>
@@ -161,6 +253,35 @@ export function WorkspaceFirmsCard(): React.JSX.Element | null {
           }
         >
           {end.isError ? <InlineError message={firmErrorMessage(end.error, "end")} /> : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={leaving !== null}
+        onOpenChange={(open) => {
+          if (!open && !remove.isPending) setLeaving(null);
+        }}
+      >
+        <DialogContent
+          title="Remove this person?"
+          description={`${leaving?.label?.trim() || "This member"} loses access immediately.`}
+          onCloseAutoFocus={opener.restore}
+          footer={
+            <>
+              <DialogClose asChild>
+                <Button disabled={remove.isPending}>Cancel</Button>
+              </DialogClose>
+              <Button
+                variant="destructive-confirm"
+                pending={remove.isPending}
+                onClick={() => leaving && remove.mutate(leaving)}
+              >
+                Remove
+              </Button>
+            </>
+          }
+        >
+          {remove.isError ? <InlineError message={teamErrorMessage(remove.error)} /> : null}
         </DialogContent>
       </Dialog>
     </section>

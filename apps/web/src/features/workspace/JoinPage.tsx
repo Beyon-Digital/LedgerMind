@@ -5,14 +5,17 @@
 //! could not have spent it (a network or server failure, never a 403/404).
 
 import { useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight } from "@finops/ui/icons";
-import { ApiError } from "@finops/api-client";
+import { ApiError, firmApi } from "@finops/api-client";
 import { Button, IconChip, InlineError } from "@finops/ui/primitives";
 
 import { selectWorkspace } from "../../lib/active-workspace";
 import { workspaceKeys } from "../../lib/query";
 import { navigate, replace, useSearch } from "../../lib/router";
+import { isLocalRuntime } from "../../lib/runtime-config";
+import { firmKeys } from "../firm/api";
+import { roleLabel } from "../settings/team-roles";
 import { acceptInvitation } from "../suite/api";
 import "./join.css";
 
@@ -47,6 +50,30 @@ const MESSAGES: Record<number, string> = {
   403: "This link has already been used, has expired or was cancelled. Ask the owner for a new one.",
   404: "We couldn't find that invitation.",
 };
+
+/** What becoming an owner means where a firm works: its people hold the
+ * workspace through it. Only an owner is told; the server refuses anyone else. */
+function FirmsHere({ workspace }: { workspace: string }): React.JSX.Element | null {
+  const firms = useQuery({
+    queryKey: firmKeys.ofWorkspace(workspace),
+    queryFn: ({ signal }) => firmApi.workspaceFirms(workspace, { signal }),
+    enabled: !isLocalRuntime(),
+    retry: false,
+  });
+  if (!firms.data?.length) return null;
+  return (
+    <ul className="m-0 flex max-w-reading list-none flex-col gap-3 p-0">
+      {firms.data.map((firm) => (
+        <li key={firm.firm_id} className="text-base text-text-2">
+          {`You’re an owner. The people of ${firm.name} now work here under the firm, as ${roleLabel(firm.highest_role)} at most. You can change that or end the firm in Settings, under Team.`}
+          {firm.direct.length > 0
+            ? ` ${firm.direct.length} of them ${firm.direct.length === 1 ? "has" : "have"} access of their own.`
+            : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function JoinPage(): React.JSX.Element {
   const queryClient = useQueryClient();
@@ -118,6 +145,7 @@ export function JoinPage(): React.JSX.Element {
           <>
             <IconChip icon="success" size="lg" tone="success" />
             <h1>You&rsquo;ve joined {state.workspace.name}</h1>
+            <FirmsHere workspace={state.workspace.id} />
             <div>
               <Button variant="primary" onClick={openWorkspace}>
                 <ArrowRight aria-hidden="true" />

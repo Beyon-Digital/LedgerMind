@@ -32,6 +32,7 @@ const RECORD_ICONS: Record<string, IconName> = {
   bank: "bank",
   bank_account: "bank",
   evidence: "documents",
+  tax_return: "tax",
 };
 
 const NEED_ICONS: Record<NeedItem["kind"], IconName> = {

@@ -152,7 +152,8 @@ function Figures({ preview }: { preview: PurchasePreview }): React.JSX.Element {
 }
 
 const PAUSE_MS = 300;
-function useSettled<T>(value: T): T {
+/** `value` once it has stopped changing, so typing asks the server once. */
+export function useSettled<T>(value: T): T {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
     const timer = setTimeout(() => setSettled(value), PAUSE_MS);
@@ -169,6 +170,7 @@ export function PurchaseCredit({
   taxed,
   request,
   ask,
+  needs = "Fill in the amount, the date and where it was paid from to see what is claimed.",
   touched,
   disabled = false,
 }: {
@@ -179,6 +181,8 @@ export function PurchaseCredit({
   /** Everything the answer depends on, or null while it says too little. */
   request: Record<string, unknown> | null;
   ask: (request: Record<string, unknown>, signal: AbortSignal) => Promise<PurchasePreview>;
+  /** Said while `request` is null. */
+  needs?: string;
   /** Saving was tried, so what is missing is said. */
   touched: boolean;
   disabled?: boolean;
@@ -230,9 +234,7 @@ export function PurchaseCredit({
           ) : null}
         </div>
       ) : !request ? (
-        <p className="text-sm text-text-2">
-          Fill in the amount, the date and where it was paid from to see what is claimed.
-        </p>
+        <p className="text-sm text-text-2">{needs}</p>
       ) : asked ? (
         <div role="status" aria-label="Working out the GST" className="flex flex-col gap-2">
           <Skeleton className="h-6 w-full" />

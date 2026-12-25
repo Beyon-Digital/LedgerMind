@@ -414,6 +414,22 @@ describe("tax withheld outside bills", () => {
         });
       if (call.name === "tax/withholding-party")
         return data({ party_id: "v-1", default_section: "194C", certificates: [], revision: 1 });
+      if (call.name === "payments/preview_vendor_advance")
+        return data({
+          section: "194C",
+          currency: "INR",
+          accounting_date: "2026-12-25",
+          cash: "10000.0000",
+          rate: "2.0000",
+          rate_source: "NO_PAN",
+          certificate_number: null,
+          deductee_kind: "OTHER",
+          has_pan: false,
+          amount: "204.0000",
+          advance: "10204.0000",
+          below_threshold: false,
+          approximate: true,
+        });
       if (call.name === "payments.payment.record")
         return done({
           payment_id: "p-1",
@@ -432,6 +448,11 @@ describe("tax withheld outside bills", () => {
         "194C · Contractors",
       ),
     );
+    // What is withheld is said before anything is recorded.
+    expect(await screen.findByText("Tax withheld at 2%")).toBeVisible();
+    expect(screen.getByText("₹10,204.00")).toBeVisible();
+    expect(screen.getByText("Higher rate: no PAN")).toBeVisible();
+    expect(server.commands()).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Record advance" }));
     expect(await screen.findByText("Advance recorded")).toBeVisible();
     expect(screen.getByText(/₹204.00 withheld under section 194C/)).toBeVisible();

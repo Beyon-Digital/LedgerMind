@@ -1020,6 +1020,9 @@ export interface Member {
   version: number;
   label: string | null;
   is_you: boolean;
+  /** The accounting firm the person is here through, when they are. */
+  firm_id?: string | null;
+  firm_name?: string | null;
   created_at: string;
 }
 

@@ -141,9 +141,16 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
                   key={line.line_id}
                   icon={line.paid_by === "COMPANY_CARD" ? "payments" : "wallet"}
                   title={line.description}
-                  subtitle={`${shortDate(line.expense_date)} · ${line.category} · ${
-                    line.paid_by === "COMPANY_CARD" ? "company card" : "personal"
-                  }`}
+                  subtitle={[
+                    shortDate(line.expense_date),
+                    line.category,
+                    line.paid_by === "COMPANY_CARD" ? "company card" : "personal",
+                    line.supplier_invoice
+                      ? `invoice ${line.supplier_invoice.number} from ${line.supplier_invoice.gstin}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   trailingTop={
                     line.amount ? (
                       <MoneyText

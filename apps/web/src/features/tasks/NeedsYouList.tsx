@@ -33,6 +33,7 @@ import {
   type BulkAction,
   type ListColumn,
 } from "../common/list";
+import { useReturnNeeds } from "../gst-returns/tasks";
 import { decideNeed, type Verdict } from "./decisions";
 import { isSuggestionAccept, NeedRow, refreshDecided } from "./NeedRow";
 
@@ -150,7 +151,8 @@ export function NeedsYouList({
     list: "inbox",
     columns: needColumns((key) => setLeaving((now) => new Set([...now, key]))),
   });
-  const { rows, loadingAll, partial } = useSortedRows(view, state.items, {
+  const named = useReturnNeeds(state.items);
+  const { rows, loadingAll, partial } = useSortedRows(view, named, {
     hasNextPage: state.hasMore,
     isFetchingNextPage: state.loadingMore,
     isError: state.partial,

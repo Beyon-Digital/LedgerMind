@@ -159,6 +159,9 @@ export interface WorkspaceFirm {
   highest_role: string;
   attached_at: string;
   people: number;
+  /** The firm's people the owner let in themselves. Ending the firm leaves
+   * them: each is removed in the member list. */
+  direct: { membership_id: string; user_id: string; role: string }[];
 }
 
 /** One thing that waits for the caller in a client workspace: the workspace's
