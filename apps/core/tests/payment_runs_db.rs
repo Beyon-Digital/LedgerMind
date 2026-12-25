@@ -355,9 +355,11 @@ impl World {
     async fn refused(&self, op: &str, payload: Value) -> String {
         let (status, body) = self.try_run(op, payload).await;
         assert!(!status.is_success(), "{op}: {status} {body}");
+        // Some modules say that the refusal came from their command.
         body["error"]["reason"]
             .as_str()
             .unwrap_or_else(|| panic!("{op}: {body}"))
+            .trim_start_matches("command:")
             .to_string()
     }
 
