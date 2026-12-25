@@ -341,32 +341,45 @@ pub fn plan(rows: &[ChartRow], existing: &[ExistingAccount], policy: Policy) -> 
             if invalid.contains(&index) || keeps(row) {
                 continue;
             }
-            let Some(Some(parent)) = &row.parent else {
+            // The parent the account will have: the one the row names, else
+            // the one it already has.
+            let inherited = by_number
+                .get(row.number.as_str())
+                .and_then(|a| a.parent.clone());
+            let parent = match &row.parent {
+                Some(named) => named.clone(),
+                None => inherited,
+            };
+            let Some(parent) = &parent else {
                 continue;
             };
-            if let Some(&parent_index) = row_of.get(parent) {
-                if invalid.contains(&parent_index) {
+            // A parent the row names must itself be sound. A parent the
+            // account already has is in the chart, whatever its row says.
+            if row.parent.is_some() {
+                if let Some(&parent_index) = row_of.get(parent) {
+                    if invalid.contains(&parent_index) {
+                        found.push((
+                            index,
+                            format!(
+                                "Parent {parent} is on row {}, which has a problem.",
+                                planned[parent_index].row
+                            ),
+                        ));
+                        continue;
+                    }
+                } else if seen.contains_key(parent) && !by_number.contains_key(parent.as_str()) {
                     found.push((
                         index,
-                        format!(
-                            "Parent {parent} is on row {}, which has a problem.",
-                            planned[parent_index].row
-                        ),
+                        format!("Parent {parent} is on more than one row of this file."),
+                    ));
+                    continue;
+                } else if !by_number.contains_key(parent.as_str()) {
+                    found.push((
+                        index,
+                        format!("Parent {parent} is not in this file or in your chart."),
                     ));
                     continue;
                 }
-            } else if seen.contains_key(parent) && !by_number.contains_key(parent.as_str()) {
-                found.push((
-                    index,
-                    format!("Parent {parent} is on more than one row of this file."),
-                ));
-                continue;
-            } else if !by_number.contains_key(parent.as_str()) {
-                found.push((
-                    index,
-                    format!("Parent {parent} is not in this file or in your chart."),
-                ));
-                continue;
             }
             // The chain from this row upwards.
             let mut chain = vec![row.number.clone()];
@@ -409,6 +422,46 @@ pub fn plan(rows: &[ChartRow], existing: &[ExistingAccount], policy: Policy) -> 
                         ),
                     ));
                 }
+            }
+        }
+        // A row that retypes an account must not leave an account under it
+        // behind in the old type. A child that is a row of this file reports
+        // the mismatch itself (above); a child the file does not name is
+        // reported here, on the row that would cause it.
+        let reports_itself = |number: &str| -> bool {
+            row_of
+                .get(number)
+                .is_some_and(|&child| !invalid.contains(&child) && !keeps(&planned[child]))
+        };
+        for (index, row) in planned.iter().enumerate() {
+            if invalid.contains(&index)
+                || keeps(row)
+                || row_of.get(&row.number) != Some(&index)
+                || found.iter().any(|(i, _)| *i == index)
+            {
+                continue;
+            }
+            let Some(kind) = row.kind else { continue };
+            let mut stranded: Vec<&String> = parent_of
+                .iter()
+                .filter(|(child, parent)| {
+                    parent.as_deref() == Some(row.number.as_str())
+                        && !reports_itself(child)
+                        && kind_of.get(*child).is_some_and(|k| k != kind.as_str())
+                })
+                .map(|(child, _)| child)
+                .collect();
+            stranded.sort();
+            if let Some(child) = stranded.first() {
+                found.push((
+                    index,
+                    format!(
+                        "Account {child} sits under this account and is {}, not {}. Change both \
+                         in the same file.",
+                        stored_word(&kind_of[*child]),
+                        kind_word(kind)
+                    ),
+                ));
             }
         }
         if found.is_empty() {
@@ -846,6 +899,27 @@ mod tests {
         let planned = plan(&rows, &chart, Policy::Import);
         assert_eq!(planned[0].action, Action::Update);
         assert_eq!(planned[0].changes, vec!["name", "parent"]);
+    }
+
+    #[test]
+    fn retyping_a_parent_cannot_strand_its_children() {
+        let mut child = account("1100", "Receivables", "ASSET");
+        child.parent = Some("1000".into());
+        let chart = vec![account("1000", "Current assets", "ASSET"), child];
+        let alone = vec![row(1, "1000", "Current assets", "Liability", None)];
+        assert_eq!(
+            plan(&alone, &chart, Policy::Import)[0].messages,
+            vec![
+                "Account 1100 sits under this account and is Asset, not Liability. Change both in \
+                 the same file."
+            ]
+        );
+        // Both in one file is fine.
+        let both = vec![
+            row(1, "1000", "Current liabilities", "Liability", None),
+            row(2, "1100", "Payables", "Liability", Some("1000")),
+        ];
+        assert!(can_apply(&plan(&both, &chart, Policy::Import)));
     }
 
     #[test]

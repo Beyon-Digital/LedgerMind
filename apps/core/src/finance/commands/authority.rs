@@ -303,6 +303,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("controls.evaluate", p(&["policy:manage"], false, &[])),
     ("controls.seed", p(&["policy:manage"], false, &[])),
+    ("core.accounts.import_csv", p(&["journal:post"], false, &[])),
     ("core.accounts.upsert", p(&["journal:post"], false, &[])),
     (
         "corrections.credit.apply",

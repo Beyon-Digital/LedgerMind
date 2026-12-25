@@ -107,6 +107,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "controls.definitions.register", decision: Decision::Exclude, reason: "RegisterSpec carries enabled and required, so it can switch a required control off. definitions.rs:318-345 updates th..." },
     Row { op: "controls.evaluate", decision: Decision::Always, reason: "needs an administrative capability; review-only" },
     Row { op: "controls.seed", decision: Decision::Exclude, reason: "Docs call re-seeding a no-op, but seed_defaults calls register for each builtin, and register updates any definition ..." },
+    Row { op: "core.accounts.import_csv", decision: Decision::Always, reason: "Creates and updates many accounts from a file in one transaction; a person reviews the preview first." },
     Row { op: "core.accounts.upsert", decision: Decision::Always, reason: "Accounting configuration. The upsert silently overwrites name and type of an existing number (ON CONFLICT DO UPDATE),..." },
     Row { op: "corrections.credit.apply", decision: Decision::Always, reason: "Subledger allocation only, constrained by party, currency, book, open item and residual checks, no journal, and compe..." },
     Row { op: "corrections.credit.unwind", decision: Decision::Always, reason: "Reopens customer debts and terminalizes the settlement (REVERSED). It is mostly follow-through on a void, which alrea..." },

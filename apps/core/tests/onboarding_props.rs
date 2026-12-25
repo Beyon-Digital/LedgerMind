@@ -9,11 +9,14 @@
 //!
 //! The properties that need real books are in `onboarding_db.rs`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core_lib::accounting::charts;
 use core_lib::accounting::AccountType;
-use core_lib::finance::accounts::chart_plan::{self, after, Action, ExistingAccount};
+use core_lib::finance::accounts::chart_plan::{
+    self, after, Action, ChartRow, ExistingAccount, Policy,
+};
+use core_lib::finance::accounts::import::parse_csv;
 use core_lib::finance::setup::starter_chart;
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -285,5 +288,221 @@ proptest! {
             "a second apply would write"
         );
         prop_assert_eq!(after(&again, &result), result);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property 14
+// ---------------------------------------------------------------------------
+
+/// A chart whose codes the generated files often name: some accounts posted
+/// to, some used for posting, some grouped under another of the same type.
+fn grouped_chart() -> impl Strategy<Value = Vec<ExistingAccount>> {
+    prop::collection::btree_map(
+        100u32..112,
+        (
+            "[A-Za-z]{1,8}",
+            0usize..5,
+            any::<bool>(),
+            any::<bool>(),
+            proptest::option::of(100u32..112),
+        ),
+        0..9,
+    )
+    .prop_map(|accounts| {
+        let kinds: BTreeMap<u32, usize> = accounts.iter().map(|(n, v)| (*n, v.1)).collect();
+        accounts
+            .into_iter()
+            .map(
+                |(number, (name, kind, has_postings, in_use, parent))| ExistingAccount {
+                    id: Uuid::from_u128(u128::from(number)),
+                    number: number.to_string(),
+                    name,
+                    kind: KINDS[kind].to_string(),
+                    // A lower code of the same type: a sound forest.
+                    parent: parent
+                        .filter(|p| *p < number && kinds.get(p) == Some(&kind))
+                        .map(|p| p.to_string()),
+                    has_postings,
+                    in_use,
+                },
+            )
+            .collect()
+    })
+}
+
+/// A file as a person would prepare it, mistakes included. `row` is the
+/// spreadsheet row: the header is row 1.
+fn chart_file() -> impl Strategy<Value = (Vec<ChartRow>, bool)> {
+    let cell = (
+        100u32..114,
+        "[A-Za-z][A-Za-z ,\"']{0,8}[A-Za-z]",
+        prop::sample::select(vec![
+            "Asset",
+            "assets",
+            "LIABILITY",
+            "Equity",
+            "Income",
+            "expense",
+            "Bogus",
+            "",
+        ]),
+        proptest::option::of(100u32..114),
+    );
+    (prop::collection::vec(cell, 1..9), any::<bool>()).prop_map(|(cells, parents)| {
+        let rows = cells
+            .into_iter()
+            .enumerate()
+            .map(|(index, (code, name, kind, parent))| ChartRow {
+                row: index + 2,
+                number: code.to_string(),
+                name,
+                kind: kind.to_string(),
+                parent: parents.then(|| parent.map(|p| p.to_string())),
+            })
+            .collect();
+        (rows, parents)
+    })
+}
+
+fn csv_cell(value: &str) -> String {
+    if value.contains([',', '"', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn to_csv(rows: &[ChartRow], parents: bool) -> String {
+    let mut text = String::from(if parents {
+        "Code,Name,Type,Parent\r\n"
+    } else {
+        "Code,Name,Type\r\n"
+    });
+    for row in rows {
+        let mut cells = vec![
+            csv_cell(&row.number),
+            csv_cell(&row.name),
+            csv_cell(&row.kind),
+        ];
+        if parents {
+            cells.push(csv_cell(
+                row.parent.clone().flatten().as_deref().unwrap_or(""),
+            ));
+        }
+        text.push_str(&cells.join(","));
+        text.push_str("\r\n");
+    }
+    text
+}
+
+/// Whether following parents from any account comes back to it.
+fn has_loop(chart: &[ExistingAccount]) -> bool {
+    let parent: BTreeMap<&str, Option<&str>> = chart
+        .iter()
+        .map(|a| (a.number.as_str(), a.parent.as_deref()))
+        .collect();
+    chart.iter().any(|start| {
+        let mut cursor = start.parent.as_deref();
+        let mut steps = 0;
+        while let Some(next) = cursor {
+            if next == start.number || steps > chart.len() {
+                return true;
+            }
+            steps += 1;
+            cursor = parent.get(next).copied().flatten();
+        }
+        false
+    })
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// Property 14: chart import is previewed truthfully. For any chart and
+    /// any file (repeated codes, unknown types, missing and looping parents,
+    /// parents of another type, accounts with entries): the plan and its
+    /// digest are deterministic; the file read back from its CSV text gives
+    /// the same rows; a code on more than one row and an unknown type each
+    /// make their rows invalid with the reason on the row; no update changes
+    /// the type of an account with entries or one used for posting; and when
+    /// no row is invalid, applying the plan gives a chart with no loop of
+    /// parents and no child of another type than its parent, loses no
+    /// account, leaves accounts the file does not name untouched, and
+    /// planning the same file again finds nothing to write.
+    /// Validates: Requirements 4.1, 4.2, 4.3, 4.4.
+    #[test]
+    fn p14_chart_import_is_previewed_truthfully(
+        existing in grouped_chart(),
+        (rows, parents) in chart_file(),
+    ) {
+        let planned = chart_plan::plan(&rows, &existing, Policy::Import);
+        prop_assert_eq!(&planned, &chart_plan::plan(&rows, &existing, Policy::Import));
+        prop_assert_eq!(
+            chart_plan::digest(&planned),
+            chart_plan::digest(&chart_plan::plan(&rows, &existing, Policy::Import))
+        );
+        prop_assert_eq!(planned.len(), rows.len());
+
+        let parsed = parse_csv(&to_csv(&rows, parents));
+        prop_assert!(parsed.is_ok(), "{:?}", parsed);
+        let parsed = parsed.unwrap();
+        prop_assert_eq!(&parsed.rows, &rows);
+
+        let mut by_code: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (index, row) in rows.iter().enumerate() {
+            by_code.entry(row.number.as_str()).or_default().push(index);
+        }
+        for (index, row) in planned.iter().enumerate() {
+            if by_code[rows[index].number.as_str()].len() > 1 {
+                prop_assert_eq!(row.action, Action::Invalid);
+                prop_assert!(row.messages.iter().any(|m| m.contains("is also on row")), "{:?}", row.messages);
+            }
+            if row.kind.is_none() {
+                prop_assert_eq!(row.action, Action::Invalid);
+                prop_assert!(
+                    row.messages.iter().any(|m| m.contains("type")),
+                    "{:?}", row.messages
+                );
+            }
+            prop_assert_eq!(row.action == Action::Invalid, !row.messages.is_empty());
+            prop_assert_ne!(row.action, Action::Keep, "an import never silently keeps");
+            if row.action == Action::Update {
+                let account = existing.iter().find(|a| a.number == row.number).unwrap();
+                prop_assert!(!row.changes.is_empty());
+                if account.has_postings || account.in_use {
+                    prop_assert!(!row.changes.contains(&"type"), "{} was retyped", row.number);
+                }
+            }
+        }
+
+        if chart_plan::can_apply(&planned) {
+            let result = after(&planned, &existing);
+            prop_assert!(!has_loop(&result), "a loop of parents was written");
+            for account in &result {
+                if let Some(parent) = &account.parent {
+                    let above = result.iter().find(|a| &a.number == parent);
+                    prop_assert!(above.is_some(), "{} has no parent {}", account.number, parent);
+                    prop_assert_eq!(&above.unwrap().kind, &account.kind);
+                }
+            }
+            for before in &existing {
+                let now = result.iter().find(|a| a.number == before.number);
+                prop_assert!(now.is_some(), "{} disappeared", before.number);
+                let now = now.unwrap();
+                if before.has_postings || before.in_use {
+                    prop_assert_eq!(&now.kind, &before.kind);
+                }
+                if !by_code.contains_key(before.number.as_str()) {
+                    prop_assert_eq!(now, before);
+                }
+            }
+            let again = chart_plan::plan(&rows, &result, Policy::Import);
+            prop_assert!(
+                again.iter().all(|r| r.action == Action::Unchanged),
+                "a second import would write: {:?}",
+                again.iter().filter(|r| r.action != Action::Unchanged).collect::<Vec<_>>()
+            );
+        }
     }
 }

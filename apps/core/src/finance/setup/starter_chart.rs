@@ -134,6 +134,22 @@ pub async fn apply(
         Box::pin(async move {
             chart_plan::lock_chart(tx).await?;
             let (country, key, planned, existing) = planned(tx, &spec).await?;
+            // Only possible with `replace_unused`: retyping an unused account
+            // would strand an account grouped under it.
+            if let Some(bad) = planned
+                .iter()
+                .find(|r| r.action == chart_plan::Action::Invalid)
+            {
+                return Err(CommandError::new(
+                    "FORBIDDEN",
+                    format!(
+                        "starter_chart_does_not_fit:{}:{}",
+                        bad.number,
+                        bad.messages.join(" ")
+                    ),
+                    "change the account it names, then apply the chart again",
+                ));
+            }
             let tenant_id = inv.context.tenant_id().to_string();
             let applied = chart_plan::apply(tx, &tenant_id, &planned, &existing).await?;
             let mut result = applied.to_json();

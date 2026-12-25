@@ -116,7 +116,7 @@ Refreshed 25 December 2026. Account roles and numbering series are no longer par
 
 4.3 WHEN the person confirms THEN one command (`core.accounts.import_csv`, `journal:post`) SHALL apply exactly the previewed `create` and `update` rows in one transaction, or nothing: it SHALL be refused when any row is invalid, and when the chart has changed since the preview so that the plan is no longer the one previewed (`preview_out_of_date`). Re-importing the same file SHALL classify every row as `unchanged` and write nothing.
 
-4.4 The preview SHALL be deterministic for the same file and chart, and SHALL accept at most 2,000 rows and 512 KB.
+4.4 The preview SHALL be deterministic for the same file and chart, and SHALL accept at most 2,000 rows and 60 KB (the file travels in a command payload, which the wire caps at 64 KiB); a larger chart is imported in parts.
 
 ## 5. Opening balances (F8)
 

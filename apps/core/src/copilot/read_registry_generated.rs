@@ -7182,12 +7182,13 @@ mod tax {
 mod suite_onboarding {
     use super::prelude::*;
     use crate::api::v2::wire::{self, ApiErr, ReadCtx};
+    use crate::finance::accounts::import;
     use crate::finance::authorization::capability as cap;
     use crate::finance::setup::starter_chart;
     use crate::AppState;
     use serde_json::{Map, Value};
-    /// Who may look at the chart and how setting it up would change it.
-    const CHART_READ: &[&str] = &[
+    /// Who may look at how the books are set up: anyone who keeps or reads them.
+    const SETUP_READ: &[&str] = &[
         cap::ENTITY_MANAGE,
         cap::JOURNAL_POST,
         cap::REPORT_EXPORT,
@@ -7209,7 +7210,7 @@ mod suite_onboarding {
         r: &'c ReadCtx<'c>,
         tx: &'c DatabaseTransaction,
     ) -> Result<impl Into<Value>, ApiErr> {
-        need_any(r, CHART_READ)?;
+        need_any(r, SETUP_READ)?;
         let spec = crate::finance::setup::starter_chart::StarterSpec {
             country: r.q_string("country")?,
             replace_unused: r.q_bool("replace_unused")?.unwrap_or(false),

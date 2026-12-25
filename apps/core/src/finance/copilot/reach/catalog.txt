@@ -97,6 +97,7 @@ controls.alerts.acknowledge	ALWAYS
 controls.definitions.register	EXCLUDE
 controls.evaluate	ALWAYS
 controls.seed	EXCLUDE
+core.accounts.import_csv	ALWAYS
 core.accounts.upsert	ALWAYS
 corrections.credit.apply	ALWAYS
 corrections.credit.unwind	ALWAYS

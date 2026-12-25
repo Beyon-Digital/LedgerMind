@@ -158,3 +158,193 @@ async fn the_starter_chart_on_request_adds_what_is_missing_and_keeps_what_is_use
     assert_eq!(reason, "country:two_letter_code_required");
     world.finish().await;
 }
+
+// ---------------------------------------------------------------------------
+// S7: chart import
+// ---------------------------------------------------------------------------
+
+fn messages(preview: &Value, row: u64) -> Vec<String> {
+    preview["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["row"] == row)
+        .unwrap_or_else(|| panic!("row {row} in {preview}"))["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_chart_csv_is_previewed_then_imported_whole_or_not_at_all() {
+    let Some(world) = world("US", "service").await else {
+        return;
+    };
+    world.journal("1000", "4000", "100.0000").await;
+    let before = world.chart().await;
+
+    // A file with every kind of mistake: each is said on its row, in words.
+    let bad = "Code,Name,Type,Parent\n\
+               1000,Cash,Expense,\n\
+               1500,Deposits,Asset,1000\n\
+               1500,Deposits again,Asset,\n\
+               7000,Other,Thing,\n\
+               7100,A,Expense,7200\n\
+               7200,B,Expense,7100\n";
+    let preview = world
+        .read_post("accounts/preview_import", json!({ "csv": bad }))
+        .await;
+    assert_eq!(preview["can_apply"], false, "{preview}");
+    assert_eq!(preview["counts"]["invalid"], 6);
+    assert_eq!(
+        messages(&preview, 2),
+        vec!["Account 1000 already has entries, so its type stays Asset."]
+    );
+    assert_eq!(messages(&preview, 3), vec!["Code 1500 is also on row 4."]);
+    assert_eq!(messages(&preview, 4), vec!["Code 1500 is also on row 3."]);
+    assert_eq!(
+        messages(&preview, 5),
+        vec!["\"Thing\" is not a type we know. Use Asset, Liability, Equity, Income or Expense."]
+    );
+    assert_eq!(
+        messages(&preview, 6),
+        vec!["Its parents form a loop: 7100 → 7200 → 7100."]
+    );
+    assert_eq!(
+        messages(&preview, 7),
+        vec!["Its parents form a loop: 7200 → 7100 → 7200."]
+    );
+    assert_eq!(world.chart().await, before, "a preview writes nothing");
+    let reason = world
+        .refused(
+            "core.accounts.import_csv",
+            json!({"csv": bad, "preview_digest": preview["digest"]}),
+        )
+        .await;
+    assert_eq!(reason, "import_has_invalid_rows:6");
+    assert_eq!(
+        world.chart().await,
+        before,
+        "a refused import writes nothing"
+    );
+
+    // A sound file: two new accounts, three changes.
+    let good = "Account code,Account name,Type,Parent\n\
+                1000,Cash and bank,Asset,\n\
+                1010,Petty cash,Asset,1000\n\
+                1200,Bank,Asset,1000\n\
+                6000,Running costs,Expense,\n\
+                6010,Rent,Expenses,6000\n";
+    let preview = world
+        .read_post("accounts/preview_import", json!({ "csv": good }))
+        .await;
+    assert_eq!(preview["can_apply"], true, "{preview}");
+    assert_eq!(preview["counts"]["create"], 2);
+    assert_eq!(preview["counts"]["update"], 3);
+    assert_eq!(preview["rows"][2]["changes"], json!(["parent"]));
+
+    // The chart moves between the preview and the import: nothing is applied.
+    world
+        .exec(
+            "UPDATE chart_of_accounts SET account_name = 'Main bank' \
+             WHERE account_number = '1200'",
+        )
+        .await;
+    let moved = world.chart().await;
+    let reason = world
+        .refused(
+            "core.accounts.import_csv",
+            json!({"csv": good, "preview_digest": preview["digest"]}),
+        )
+        .await;
+    assert_eq!(reason, "preview_out_of_date");
+    assert_eq!(world.chart().await, moved);
+
+    let preview = world
+        .read_post("accounts/preview_import", json!({ "csv": good }))
+        .await;
+    assert_eq!(preview["rows"][2]["changes"], json!(["name", "parent"]));
+    let result = world
+        .command(
+            "core.accounts.import_csv",
+            json!({"csv": good, "preview_digest": preview["digest"]}),
+        )
+        .await;
+    assert_eq!(result["created"], json!(["1010", "6010"]), "{result}");
+    assert_eq!(result["updated"], json!(["1000", "1200", "6000"]));
+    let petty = world.account("1010").await;
+    assert_eq!(
+        (petty["account_type"].as_str(), petty["parent"].as_str()),
+        (Some("ASSET"), Some("1000"))
+    );
+    let bank = world.account("1200").await;
+    assert_eq!(
+        (bank["account_name"].as_str(), bank["parent"].as_str()),
+        (Some("Bank"), Some("1000"))
+    );
+    assert_eq!(world.account("1000").await["account_name"], "Cash and bank");
+    assert_eq!(world.account("6010").await["account_type"], "EXPENSE");
+    assert_eq!(world.account("6010").await["parent"], "6000");
+
+    // The same file again has nothing to write.
+    let after = world.chart().await;
+    let again = world
+        .read_post("accounts/preview_import", json!({ "csv": good }))
+        .await;
+    assert_eq!(again["counts"]["unchanged"], 5, "{again}");
+    assert_eq!(again["has_changes"], false);
+    let result = world
+        .command(
+            "core.accounts.import_csv",
+            json!({"csv": good, "preview_digest": again["digest"]}),
+        )
+        .await;
+    assert_eq!(result["created"], json!([]));
+    assert_eq!(result["updated"], json!([]));
+    assert_eq!(result["unchanged"], 5);
+    assert_eq!(world.chart().await, after);
+
+    // A file without a parent column leaves every parent where it is.
+    let renamed = "Code,Name,Type\n1010,Petty cash float,Asset\n";
+    let preview = world
+        .read_post("accounts/preview_import", json!({ "csv": renamed }))
+        .await;
+    assert_eq!(preview["rows"][0]["changes"], json!(["name"]));
+    world
+        .command(
+            "core.accounts.import_csv",
+            json!({"csv": renamed, "preview_digest": preview["digest"]}),
+        )
+        .await;
+    let petty = world.account("1010").await;
+    assert_eq!(
+        (petty["account_name"].as_str(), petty["parent"].as_str()),
+        (Some("Petty cash float"), Some("1000"))
+    );
+
+    // A file that cannot be read says why, and has nothing to import.
+    let unreadable = world
+        .read_post(
+            "accounts/preview_import",
+            json!({ "csv": "Code,Name\n1,Cash" }),
+        )
+        .await;
+    assert_eq!(
+        unreadable["file_problems"],
+        json!(["The file needs a column named Type."])
+    );
+    assert_eq!(unreadable["can_apply"], false);
+    assert_eq!(unreadable["digest"], Value::Null);
+
+    // Every import that wrote has a receipt; the refused ones changed nothing.
+    let receipts = world
+        .sql(
+            "SELECT state FROM command_receipts \
+             WHERE operation = 'core.accounts.import_csv' AND state = 'SUCCEEDED'",
+        )
+        .await;
+    assert_eq!(receipts.len(), 3);
+    world.finish().await;
+}

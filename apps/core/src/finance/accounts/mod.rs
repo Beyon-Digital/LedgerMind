@@ -15,5 +15,6 @@
 
 pub mod chart_plan;
 pub mod error;
+pub mod import;
 pub mod service;
 pub mod types;

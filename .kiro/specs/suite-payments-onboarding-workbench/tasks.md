@@ -51,9 +51,9 @@ Refreshed 25 December 2026 (see the notes in requirements 3, 5 and 6 and design 
   - [x] 6.3 Read `setup/starter_chart`; command `setup.chart.apply_starter` (`Always`).
   - [x] 6.4 Tests: Properties 12 and 13 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`; `workspace_defaults_db.rs` green.
 
-- [ ] 7. S7, chart import (4.1 to 4.4)
-  - [ ] 7.1 `finance/accounts/import.rs`: CSV reader by column name, preview, `core.accounts.import_csv` bound to the previewed digest (`Always`); read `accounts/preview_import`.
-  - [ ] 7.2 Tests: Property 14 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`.
+- [x] 7. S7, chart import (4.1 to 4.4)
+  - [x] 7.1 `finance/accounts/import.rs`: CSV reader by column name, preview, `core.accounts.import_csv` bound to the previewed digest (`Always`); read `accounts/preview_import`.
+  - [x] 7.2 Tests: Property 14 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`.
 
 - [ ] 8. S8, opening balances (5.1 to 5.8)
   - [ ] 8.1 Migration `m20261225_000420_opening_balances` (`opening_batches`, `opening_batch_lines`, `opening_batch_items`, guards).
@@ -111,3 +111,4 @@ Refreshed 25 December 2026 (see the notes in requirements 3, 5 and 6 and design 
 ## Progress log
 
 - 2026-12-25, S6 (country starter chart). Stream 5 of the spec refreshed against the tree (requirements 3 to 6, new section 11; design 3.3 to 3.5a; Properties 12 to 17, 28 and 29; slices S6 to S9): roles and series now come from workspace defaults, so the role half of the old S6 is withdrawn. Built: `accounting/charts/{generic,in}.json` with `accounting/charts.rs`; `seed_starter_chart` takes the country at both provisioning call sites; the chart planner `finance/accounts/chart_plan.rs` and the parent table (`m20261225_000419_chart_account_parents`, on the `schema_diff.rs` list); read `setup/starter_chart` and command `setup.chart.apply_starter` (`journal:post` or `entity:manage`, `Always`) mounted from `api/v2/suite/onboarding.rs`, which `scripts/gen-copilot-reads.py` now reads. Proof: Properties 12 and 13 (`tests/onboarding_props.rs`, 256 cases each) and three database cases in `tests/onboarding_db.rs` (India chart at provisioning, generic chart elsewhere, on-request apply keeping an account with entries), run against a private Postgres 16. The container suite was not run here (no Docker access to it from this session); no container wrapper for `onboarding_db.rs` was added.
+- 2026-12-25, S7 (chart import). Built: `finance/accounts/import.rs` (CSV reader that finds code, name, type and parent by column name; preview; `core.accounts.import_csv`, `journal:post`, `Always`, bound to the previewed plan's digest and to the file's SHA-256, refusing `import_has_invalid_rows:<n>` and `preview_out_of_date`); read `accounts/preview_import` (POST). The planner gained two checks found while writing Property 14: a row that retypes an account cannot strand an account grouped under it, and a row that says nothing about its parent is still checked against the parent it keeps. A file is at most 60 KB because it travels in a command payload (requirement 4.4 updated). Proof: Property 14 (`tests/onboarding_props.rs`, 256 cases) and one database case walking a bad file, a stale preview, the import, a re-import and a file without a parent column.
