@@ -27,10 +27,11 @@ pub enum Report {
     CustomerStatement,
     VendorStatement,
     ControlTieOut,
+    BudgetVsActual,
 }
 
 impl Report {
-    pub const ALL: [Report; 9] = [
+    pub const ALL: [Report; 10] = [
         Report::IncomeStatement,
         Report::BalanceSheet,
         Report::TrialBalance,
@@ -40,6 +41,7 @@ impl Report {
         Report::CustomerStatement,
         Report::VendorStatement,
         Report::ControlTieOut,
+        Report::BudgetVsActual,
     ];
 
     /// The name of the read it is made from.
@@ -54,6 +56,7 @@ impl Report {
             Report::CustomerStatement => "customer_statement",
             Report::VendorStatement => "vendor_statement",
             Report::ControlTieOut => "control_tie_out",
+            Report::BudgetVsActual => "budget_vs_actual",
         }
     }
 
@@ -73,6 +76,7 @@ impl Report {
             Report::CustomerStatement => "Customer statement",
             Report::VendorStatement => "Vendor statement",
             Report::ControlTieOut => "Reconciliation report",
+            Report::BudgetVsActual => "Budget against actual",
         }
     }
 
@@ -88,6 +92,7 @@ impl Report {
             Report::ArAging | Report::ApAging => aging(pages, parties),
             Report::CustomerStatement | Report::VendorStatement => statement(pages),
             Report::ControlTieOut => tie_out(first),
+            Report::BudgetVsActual => budget(first),
         }
     }
 }
@@ -95,8 +100,11 @@ impl Report {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Column {
     pub label: String,
-    /// Holds amounts, set against the right edge.
+    /// Holds amounts of money.
     pub money: bool,
+    /// Set against the right edge, as amounts and percentages are.
+    #[serde(skip)]
+    pub right: bool,
 }
 
 /// `Section` heads a group, `Total` closes one, `Note` carries a sentence.
@@ -130,6 +138,7 @@ impl ReportTable {
                 .map(|(label, money)| Column {
                     label: label.to_string(),
                     money: *money,
+                    right: *money,
                 })
                 .collect(),
             rows,
@@ -511,6 +520,63 @@ fn tie_out(data: &Value) -> Option<ReportTable> {
         ("Status", false),
     ];
     Some(ReportTable::new(&columns, rows))
+}
+
+fn budget(data: &Value) -> Option<ReportTable> {
+    let accounts = list(data, "accounts");
+    if accounts.is_empty() {
+        return None;
+    }
+    let figures = |cell: &Value| -> [String; 5] {
+        let text = |key: &str| field(cell, key).to_string();
+        let outcome = match field(cell, "outcome") {
+            "FAVOURABLE" => "Favourable",
+            "UNFAVOURABLE" => "Unfavourable",
+            _ => "On budget",
+        };
+        [
+            text("budget"),
+            text("actual"),
+            text("variance"),
+            text("variance_percent"),
+            outcome.to_string(),
+        ]
+    };
+    let line = |kind: RowKind, number: &str, name: &str, cell: &Value| Row {
+        kind,
+        cells: [number.to_string(), name.to_string()]
+            .into_iter()
+            .chain(figures(cell))
+            .collect(),
+    };
+    let mut rows = Vec::new();
+    for (of, heading, total) in [
+        ("REVENUE", "Revenue", "revenue"),
+        ("EXPENSE", "Expenses", "expense"),
+    ] {
+        rows.push(row(RowKind::Section, &[heading, "", "", "", "", "", ""]));
+        for a in accounts.iter().filter(|a| field(a, "account_type") == of) {
+            let (number, name) = (field(a, "account_number"), field(a, "account_name"));
+            rows.push(line(RowKind::Line, number, name, &a["total"]));
+        }
+        let name = format!("Total {}", heading.to_lowercase());
+        let total = &data["totals"][total]["total"];
+        rows.push(line(RowKind::Total, "", &name, total));
+    }
+    let net = &data["totals"]["net"]["total"];
+    rows.push(line(RowKind::Total, "", "Net income", net));
+    let columns = [
+        ("Account", false),
+        ("Name", false),
+        ("Budget", true),
+        ("Actual", true),
+        ("Variance", true),
+        ("Variance %", false),
+        ("Result", false),
+    ];
+    let mut table = ReportTable::new(&columns, rows);
+    table.columns[5].right = true;
+    Some(table)
 }
 
 // ---------------------------------------------------------------------------

@@ -48,6 +48,7 @@ fn table() -> impl Strategy<Value = ReportTable> {
                 .map(|label| Column {
                     label,
                     money: false,
+                    right: false,
                 })
                 .collect(),
             rows: rows

@@ -45,7 +45,7 @@ pub struct ParsedFile {
 /// Split CSV text into records of fields (RFC 4180: quoted fields may hold
 /// commas, line breaks and doubled quotes). `Err` is the 1-based record whose
 /// quote never closes.
-fn records(text: &str) -> Result<Vec<Vec<String>>, usize> {
+pub(crate) fn records(text: &str) -> Result<Vec<Vec<String>>, usize> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out: Vec<Vec<String>> = Vec::new();
     let mut record: Vec<String> = Vec::new();
@@ -96,7 +96,7 @@ fn records(text: &str) -> Result<Vec<Vec<String>>, usize> {
     Ok(out)
 }
 
-fn column_key(header: &str) -> String {
+pub(crate) fn column_key(header: &str) -> String {
     header
         .trim()
         .to_ascii_lowercase()

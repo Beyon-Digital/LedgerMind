@@ -276,6 +276,26 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "reporting",
+        "list_budgets",
+        "/api/v2/finance/reads/reporting/list_budgets",
+    ),
+    (
+        "reporting",
+        "get_budget",
+        "/api/v2/finance/reads/reporting/get_budget",
+    ),
+    (
+        "reporting",
+        "budget_vs_actual",
+        "/api/v2/finance/reads/reporting/budget_vs_actual",
+    ),
+    (
+        "reporting",
+        "budget_prefill",
+        "/api/v2/finance/reads/reporting/budget_prefill",
+    ),
+    (
+        "reporting",
         "list_cash_classes",
         "/api/v2/finance/reads/reporting/list_cash_classes",
     ),
@@ -3873,6 +3893,100 @@ async fn cash_flow(
     .await
 }
 
+/// `reporting/list_budgets` — the entity's budgets, newest year first, each with
+/// its latest revision's totals.
+async fn list_budgets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let items = rows(
+                tx,
+                crate::finance::reporting::budgets::store::BUDGETS,
+                crate::finance::reporting::budgets::store::BUDGETS_ORDER,
+                vec![s(r.entity().to_string()), opt(None)],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `reporting/get_budget` — one revision of a budget (the latest unless
+/// `revision` says another) as a grid of accounts and periods.
+async fn get_budget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let budget = r.q_uuid_req("budget_id")?;
+            let revision = r.q_i64("revision")?;
+            Ok(
+                crate::finance::reporting::budgets::service::get(tx, r.entity(), budget, revision)
+                    .await?,
+            )
+        })
+    })
+    .await
+}
+
+/// `reporting/budget_vs_actual` — a budget against the books, by account and
+/// period. `from_period` and `to_period` count the year's periods from 1.
+async fn budget_vs_actual(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            Ok(crate::finance::reporting::budgets::service::against_actual(
+                tx,
+                r.entity(),
+                r.q_uuid_req("budget_id")?,
+                r.q_i64("revision")?,
+                r.q_i64("from_period")?,
+                r.q_i64("to_period")?,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// `reporting/budget_prefill` — the prior fiscal year's income and spending as a
+/// first draft for `fiscal_year_id`, raised by `uplift` percent when given.
+async fn budget_prefill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let uplift = match r.q_string("uplift")? {
+                Some(raw) => wire::dec_v(&Value::String(raw)).map_err(|e| e.field("uplift"))?,
+                None => rust_decimal::Decimal::ZERO,
+            };
+            Ok(crate::finance::reporting::budgets::service::prefill(
+                tx,
+                r.entity(),
+                r.q_uuid_req("fiscal_year_id")?,
+                uplift,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
 /// `reporting/list_cash_classes` — each balance-sheet account with the part of
 /// the cash-flow statement it belongs to, and why.
 async fn list_cash_classes(
@@ -4140,6 +4254,31 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             crate::finance::payment_runs::store::RUNS_ORDER,
         ),
         (
+            "list_budgets",
+            crate::finance::reporting::budgets::store::BUDGETS.to_string(),
+            crate::finance::reporting::budgets::store::BUDGETS_ORDER,
+        ),
+        (
+            "budget_revisions",
+            crate::finance::reporting::budgets::store::REVISIONS.to_string(),
+            "revision DESC",
+        ),
+        (
+            "budget_lines",
+            crate::finance::reporting::budgets::store::LINES.to_string(),
+            "account_id, period_id",
+        ),
+        (
+            "budget_year",
+            crate::finance::reporting::budgets::store::YEAR.to_string(),
+            "seq",
+        ),
+        (
+            "budget_actuals",
+            crate::finance::reporting::budgets::store::ACTUALS.to_string(),
+            "account_id, period_id",
+        ),
+        (
             "cash_flow_accounts",
             crate::finance::reporting::cash_flow::ACCOUNTS.to_string(),
             "account_number, account_id",
@@ -4375,6 +4514,22 @@ pub fn router() -> Router<AppState> {
             get(status_totals),
         )
         .route("/api/v2/finance/reads/reporting/cash_flow", get(cash_flow))
+        .route(
+            "/api/v2/finance/reads/reporting/list_budgets",
+            get(list_budgets),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/get_budget",
+            get(get_budget),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/budget_vs_actual",
+            get(budget_vs_actual),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/budget_prefill",
+            get(budget_prefill),
+        )
         .route(
             "/api/v2/finance/reads/reporting/list_cash_classes",
             get(list_cash_classes),

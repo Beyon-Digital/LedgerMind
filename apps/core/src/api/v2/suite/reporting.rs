@@ -21,14 +21,36 @@ use crate::api::v2::wire::{self, ApiErr, ParseEnum, ReadCtx};
 use crate::db::routing;
 use crate::errors::PersistenceError;
 use crate::finance::authorization::{self, capability as cap};
+use crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
 use crate::finance::commands::error::CommandError;
 use crate::finance::context::AccountingDate;
 use crate::finance::documents_out::{self, pdf};
+use crate::finance::reporting::budgets::{self, service as budget, Line};
 use crate::finance::reporting::cash_flow::{self, CashClass, Period};
 use crate::finance::reporting::export::{self, Heading, Report, ReportTable};
 use crate::finance::reporting::sme::service as sme;
 use crate::finance::reporting::sme::types::{AgingSpec, StatementSpec, TieOutSpec};
 use crate::AppState;
+
+/// The reads that answer with a file or take a body. The rest are in
+/// `reads.rs`.
+pub static READS: &[(&str, &str, &str)] = &[
+    (
+        "reporting",
+        "export",
+        "/api/v2/finance/reads/reporting/export",
+    ),
+    (
+        "reporting",
+        "preview_budget",
+        "/api/v2/finance/reads/reporting/preview_budget",
+    ),
+    (
+        "reporting",
+        "preview_budget_import",
+        "/api/v2/finance/reads/reporting/preview_budget_import",
+    ),
+];
 
 impl ParseEnum for CashClass {
     fn parse_wire(s: &str) -> Option<Self> {
@@ -43,6 +65,121 @@ async fn classify(State(state): State<AppState>, headers: HeaderMap, body: Bytes
             let account = c.uuid("account_id")?;
             let class = c.parse_enum("cash_class")?;
             Ok(cash_flow::classify(c.registry, c.ctx, c.key(), account, class).await?)
+        })
+    })
+    .await
+}
+
+/// `lines` as a budget takes them. The service bounds how many there are, so
+/// that too many says so in the budget's own words.
+fn budget_lines(v: &Value) -> Result<Vec<Line>, ApiErr> {
+    let items = v
+        .get("lines")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ApiErr::invalid_field("lines", "expected_array"))?;
+    items
+        .iter()
+        .take(budgets::MAX_ACCOUNTS + 1)
+        .map(|line| {
+            Ok(Line {
+                account_id: wire::uuid_field(line, "account_id")?,
+                amounts: wire::list_field(line, "amounts", wire::money_v)?,
+            })
+        })
+        .collect::<Result<_, ApiErr>>()
+        .map_err(|e| e.field("lines"))
+}
+
+/// `reporting.budget.create`.
+async fn create_budget(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, budget::OP_CREATE, |c| {
+        Box::pin(async move {
+            let (name, year) = (c.string("name")?, c.uuid("fiscal_year_id")?);
+            let lines = budget_lines(c.payload)?;
+            Ok(budget::create(c.registry, c.ctx, c.key(), name, year, lines).await?)
+        })
+    })
+    .await
+}
+
+/// `reporting.budget.revise`.
+async fn revise_budget(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, budget::OP_REVISE, |c| {
+        Box::pin(async move {
+            let (id, seen) = (c.uuid("budget_id")?, c.i64("expected_revision")?);
+            let lines = budget_lines(c.payload)?;
+            Ok(budget::revise(c.registry, c.ctx, c.key(), id, seen, lines).await?)
+        })
+    })
+    .await
+}
+
+/// `reporting.budget.set_status`.
+async fn set_budget_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, budget::OP_SET_STATUS, |c| {
+        Box::pin(async move {
+            let (id, seen) = (c.uuid("budget_id")?, c.i64("expected_revision")?);
+            let status = c.string("status")?;
+            Ok(budget::set_status(c.registry, c.ctx, c.key(), id, seen, status).await?)
+        })
+    })
+    .await
+}
+
+fn read_body(body: &Bytes) -> Result<Value, ApiErr> {
+    if body.len() > MAX_PAYLOAD_BYTES {
+        return Err(ApiErr::invalid_field("body", "payload_too_large:max:65536"));
+    }
+    serde_json::from_slice(body).map_err(|_| ApiErr::invalid_field("body", "expected_json"))
+}
+
+/// `reporting/preview_budget` — `{fiscal_year_id, lines}`: the checks saving a
+/// grid would make, and its totals. It writes nothing; a grid does not fit a
+/// query string.
+async fn preview_budget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let asked = read_body(&body)
+        .and_then(|v| Ok((wire::uuid_field(&v, "fiscal_year_id")?, budget_lines(&v)?)));
+    let (year, lines) = match asked {
+        Ok(asked) => asked,
+        Err(refused) => return refused.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            documents_out::require(r.ctx, cap::REPORT_EXPORT)?;
+            Ok(budget::preview(tx, r.entity(), year, lines).await?)
+        })
+    })
+    .await
+}
+
+/// `reporting/preview_budget_import` — `{fiscal_year_id, csv}`: every row of a
+/// budget file with what it would be, and the good ones as lines.
+async fn preview_budget_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let asked = read_body(&body).and_then(|v| {
+        let csv = v["csv"].as_str().map(str::to_string);
+        let csv = csv.ok_or_else(|| ApiErr::invalid_field("csv", "expected_string"))?;
+        Ok((wire::uuid_field(&v, "fiscal_year_id")?, csv))
+    });
+    let (year, csv) = match asked {
+        Ok(asked) => asked,
+        Err(refused) => return refused.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            documents_out::require(r.ctx, cap::REPORT_EXPORT)?;
+            Ok(budget::preview_import(tx, r.entity(), year, &csv).await?)
         })
     })
     .await
@@ -71,7 +208,8 @@ impl ParseEnum for Format {
 }
 
 /// `reporting/export?report=&format=csv|pdf` and the report's own `start` and
-/// `end`, or `as_of`, and `party_id` for a statement. The whole report, not the
+/// `end`, or `as_of`, with `party_id` for a statement, or for a budget the
+/// parameters `reporting/budget_vs_actual` takes. The whole report, not the
 /// page on screen. It is a file for a person, so it is not among the reads the
 /// copilot is offered.
 async fn export_report(
@@ -114,7 +252,8 @@ async fn file(
         Format::Pdf => ("pdf", "application/pdf"),
     };
     let subject = about.subject.as_deref();
-    let name = export::file_name(report.title(), subject, &source.span(), extension);
+    let dates = source.dates(&pages).0;
+    let name = export::file_name(report.title(), subject, &dates, extension);
     let bytes = render(format, about, table).await?;
     Ok((
         [
@@ -155,6 +294,12 @@ enum Source {
         party: Option<Uuid>,
     },
     AsOf(AccountingDate),
+    Budget {
+        budget_id: Uuid,
+        revision: Option<i64>,
+        from: Option<i64>,
+        to: Option<i64>,
+    },
 }
 
 /// The largest page the paged reports give.
@@ -174,6 +319,14 @@ impl Source {
                 r.q_uuid("party_id")?
                     .ok_or_else(|| ApiErr::invalid_field("party_id", "required"))?,
             ),
+            Report::BudgetVsActual => {
+                return Ok(Source::Budget {
+                    budget_id: r.q_uuid_req("budget_id")?,
+                    revision: r.q_i64("revision")?,
+                    from: r.q_i64("from_period")?,
+                    to: r.q_i64("to_period")?,
+                })
+            }
             Report::IncomeStatement | Report::TrialBalance | Report::CashFlow => None,
         };
         let (start, end) = (day("start")?, day("end")?);
@@ -183,20 +336,26 @@ impl Source {
         Ok(Source::Range { start, end, party })
     }
 
-    /// The dates in a file's name.
-    fn span(&self) -> String {
+    /// The dates in the file's name and in its heading.
+    fn dates(&self, pages: &[Value]) -> (String, String) {
+        let between = |start: &str, end: &str| {
+            let words = format!("{} to {}", export::day(start), export::day(end));
+            (format!("{start}_to_{end}"), words)
+        };
         match self {
-            Source::Range { start, end, .. } => format!("{start}_to_{end}"),
-            Source::AsOf(day) => format!("as-at_{day}"),
-        }
-    }
-
-    /// The dates in a file's heading.
-    fn when(&self) -> String {
-        let day = |d: &AccountingDate| export::day(&d.to_string());
-        match self {
-            Source::Range { start, end, .. } => format!("{} to {}", day(start), day(end)),
-            Source::AsOf(at) => format!("As at {}", day(at)),
+            Source::Range { start, end, .. } => between(&start.to_string(), &end.to_string()),
+            Source::AsOf(at) => {
+                let at = at.to_string();
+                (format!("as-at_{at}"), format!("As at {}", export::day(&at)))
+            }
+            // The periods asked for, as the read turned them into days.
+            Source::Budget { .. } => {
+                let day = |key: &str| {
+                    let of = pages.first().and_then(|p| p[key].as_str());
+                    of.unwrap_or_default()
+                };
+                between(day("start"), day("end"))
+            }
         }
     }
 
@@ -208,6 +367,22 @@ impl Source {
                 .map_err(|_| ApiErr::dependency("report_encode"))
         };
         match *self {
+            Source::Budget {
+                budget_id,
+                revision,
+                from,
+                to,
+            } => {
+                let entity = r.entity();
+                let compared = in_snapshot(r, move |tx| {
+                    Box::pin(async move {
+                        let read =
+                            budget::against_actual(tx, entity, budget_id, revision, from, to);
+                        Ok(read.await?)
+                    })
+                });
+                Ok(vec![compared.await?])
+            }
             Source::AsOf(as_of) => match report {
                 Report::ControlTieOut => {
                     let entity = r.entity();
@@ -324,7 +499,7 @@ impl Source {
     ) -> Result<(HashMap<String, String>, Heading), ApiErr> {
         let party = match self {
             Source::Range { party, .. } => party.map(|p| p.to_string()),
-            Source::AsOf(_) => None,
+            Source::AsOf(_) | Source::Budget { .. } => None,
         };
         let mut wanted: Vec<String> = pages
             .iter()
@@ -382,20 +557,32 @@ impl Source {
             Report::IncomeStatement | Report::BalanceSheet | Report::TrialBalance => {
                 counted.to_string()
             }
-            Report::CashFlow => format!("By accounting date, in {currency}"),
+            Report::CashFlow | Report::BudgetVsActual => {
+                format!("By accounting date, in {currency}")
+            }
             _ => "By accounting date, in the currency of each document".to_string(),
         };
         let now = chrono::Utc::now().format("%-d %b %Y, %H:%M UTC");
         let about = Heading {
             workspace,
             title: report.title().to_string(),
-            subject: party.and_then(|p| names.get(&p).cloned()),
-            when: self.when(),
+            subject: match self {
+                Source::Budget { .. } => budget_subject(pages),
+                _ => party.and_then(|p| names.get(&p).cloned()),
+            },
+            when: self.dates(pages).1,
             basis,
             generated: format!("Generated {now}"),
         };
         Ok((names, about))
     }
+}
+
+/// Which budget, and which revision of it.
+fn budget_subject(pages: &[Value]) -> Option<String> {
+    let page = pages.first()?;
+    let (name, revision) = (page["name"].as_str()?, page["revision"].as_i64()?);
+    Some(format!("{name}, revision {revision}"))
 }
 
 /// The pages of a paged report, up to the most rows a file holds.
@@ -455,6 +642,26 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/reporting.cash_flow.classify",
             post(classify),
+        )
+        .route(
+            "/api/v2/finance/commands/reporting.budget.create",
+            post(create_budget),
+        )
+        .route(
+            "/api/v2/finance/commands/reporting.budget.revise",
+            post(revise_budget),
+        )
+        .route(
+            "/api/v2/finance/commands/reporting.budget.set_status",
+            post(set_budget_status),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/preview_budget",
+            post(preview_budget),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/preview_budget_import",
+            post(preview_budget_import),
         )
         .route("/api/v2/finance/reads/reporting/export", get(export_report))
 }

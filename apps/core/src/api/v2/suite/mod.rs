@@ -64,6 +64,9 @@ pub static OPS: &[&str] = &[
     crate::finance::payment_runs::OP_MARK_RETURNED,
     crate::finance::payment_runs::OP_STORE_DETAILS,
     crate::finance::reporting::cash_flow::OP_CLASSIFY,
+    crate::finance::reporting::budgets::service::OP_CREATE,
+    crate::finance::reporting::budgets::service::OP_REVISE,
+    crate::finance::reporting::budgets::service::OP_SET_STATUS,
 ];
 /// Worker operations: on no route, listed so a person can see they exist.
 pub static INTERNAL: &[&str] = &[crate::finance::documents_out::dunning::OP_RUN];

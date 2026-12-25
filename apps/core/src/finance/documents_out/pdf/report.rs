@@ -38,10 +38,10 @@ fn widths(table: &ReportTable, room: i64) -> (i64, Vec<i64>) {
                 LABEL.width(&column.label).max(widest.unwrap_or(0))
             })
             .collect();
-        let of = |money: bool| {
+        let of = |right: bool| {
             let columns = table.columns.iter().zip(&natural);
             columns
-                .filter(move |(c, _)| c.money == money)
+                .filter(move |(c, _)| c.right == right)
                 .map(|(_, w)| *w)
         };
         let words = room - of(true).sum::<i64>();
@@ -58,11 +58,11 @@ fn widths(table: &ReportTable, room: i64) -> (i64, Vec<i64>) {
         };
         let fitted = table.columns.iter().zip(&natural);
         let mut fitted: Vec<i64> = fitted
-            .map(|(c, w)| if c.money { *w } else { share(*w) })
+            .map(|(c, w)| if c.right { *w } else { share(*w) })
             .collect();
         // Room nobody needs goes to the longest column of words.
         let longest = (0..fitted.len())
-            .filter(|i| !table.columns[*i].money)
+            .filter(|i| !table.columns[*i].right)
             .max_by_key(|i| natural[*i]);
         if let Some(i) = longest {
             fitted[i] += (words - wanted).max(0);
@@ -124,7 +124,7 @@ pub fn report(about: &Heading, table: &ReportTable) -> Result<Vec<u8>, CommandEr
                 label: &c.label,
                 x,
                 width,
-                right: c.money,
+                right: c.right,
             };
             x += width + GAP;
             column

@@ -990,6 +990,18 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("recon.session.close", p(&["bank:match"], false, &[])),
     ("recon.session.open", p(&["bank:match"], false, &[])),
     (
+        "reporting.budget.create",
+        p(&["period:close"], false, &["GL_BUDGET"]),
+    ),
+    (
+        "reporting.budget.revise",
+        p(&["period:close"], false, &["GL_BUDGET"]),
+    ),
+    (
+        "reporting.budget.set_status",
+        p(&["period:close"], false, &["GL_BUDGET"]),
+    ),
+    (
         "reporting.cash_flow.classify",
         p(&["period:close"], false, &["CASH_CLASS"]),
     ),

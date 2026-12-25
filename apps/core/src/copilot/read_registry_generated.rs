@@ -6901,6 +6901,68 @@ LIMIT 5
         };
         Ok(crate::finance::reporting::cash_flow::read(tx, r.entity(), period).await?)
     }
+    // reporting.list_budgets
+    pub(super) async fn read_reporting_list_budgets<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let items = rows(
+            tx,
+            crate::finance::reporting::budgets::store::BUDGETS,
+            crate::finance::reporting::budgets::store::BUDGETS_ORDER,
+            vec![s(r.entity().to_string()), opt(None)],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // reporting.get_budget
+    pub(super) async fn read_reporting_get_budget<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let budget = r.q_uuid_req("budget_id")?;
+        let revision = r.q_i64("revision")?;
+        Ok(
+            crate::finance::reporting::budgets::service::get(tx, r.entity(), budget, revision)
+                .await?,
+        )
+    }
+    // reporting.budget_vs_actual
+    pub(super) async fn read_reporting_budget_vs_actual<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        Ok(crate::finance::reporting::budgets::service::against_actual(
+            tx,
+            r.entity(),
+            r.q_uuid_req("budget_id")?,
+            r.q_i64("revision")?,
+            r.q_i64("from_period")?,
+            r.q_i64("to_period")?,
+        )
+        .await?)
+    }
+    // reporting.budget_prefill
+    pub(super) async fn read_reporting_budget_prefill<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let uplift = match r.q_string("uplift")? {
+            Some(raw) => wire::dec_v(&Value::String(raw)).map_err(|e| e.field("uplift"))?,
+            None => rust_decimal::Decimal::ZERO,
+        };
+        Ok(crate::finance::reporting::budgets::service::prefill(
+            tx,
+            r.entity(),
+            r.q_uuid_req("fiscal_year_id")?,
+            uplift,
+        )
+        .await?)
+    }
     // reporting.list_cash_classes
     pub(super) async fn read_reporting_list_cash_classes<'c>(
         r: &'c ReadCtx<'c>,
@@ -11051,6 +11113,46 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "reporting.budget_prefill",
+        params: &[
+            ReadParam {
+                name: "uplift",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "fiscal_year_id",
+                kind: "uuid",
+                required: true,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "reporting.budget_vs_actual",
+        params: &[
+            ReadParam {
+                name: "budget_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "revision",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "from_period",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "to_period",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "reporting.cash_flow",
         params: &[],
     },
@@ -11087,6 +11189,21 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "reporting.get_budget",
+        params: &[
+            ReadParam {
+                name: "budget_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "revision",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "reporting.income_statement",
         params: &[
             ReadParam {
@@ -11108,6 +11225,10 @@ pub static READS: &[ReadSpec] = &[
             kind: "int",
             required: false,
         }],
+    },
+    ReadSpec {
+        name: "reporting.list_budgets",
+        params: &[],
     },
     ReadSpec {
         name: "reporting.list_cash_classes",
@@ -12950,10 +13071,14 @@ pub static TX_READS: &[&str] = &[
     "reconciliation.match_events",
     "reconciliation.match_left_lines",
     "reconciliation.session_matches",
+    "reporting.budget_prefill",
+    "reporting.budget_vs_actual",
     "reporting.cash_flow",
     "reporting.cash_flow_monthly",
     "reporting.coming_up",
+    "reporting.get_budget",
     "reporting.income_statement_monthly",
+    "reporting.list_budgets",
     "reporting.list_cash_classes",
     "revenue.current_version",
     "revenue.get_contract",
@@ -14406,6 +14531,16 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "reporting.budget_prefill" => boxed(async move {
+            suite_reads::read_reporting_budget_prefill(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.budget_vs_actual" => boxed(async move {
+            suite_reads::read_reporting_budget_vs_actual(r, tx)
+                .await
+                .map(into_value)
+        }),
         "reporting.cash_flow" => boxed(async move {
             suite_reads::read_reporting_cash_flow(r, tx)
                 .await
@@ -14421,8 +14556,18 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "reporting.get_budget" => boxed(async move {
+            suite_reads::read_reporting_get_budget(r, tx)
+                .await
+                .map(into_value)
+        }),
         "reporting.income_statement_monthly" => boxed(async move {
             suite_reads::read_reporting_income_statement_monthly(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.list_budgets" => boxed(async move {
+            suite_reads::read_reporting_list_budgets(r, tx)
                 .await
                 .map(into_value)
         }),

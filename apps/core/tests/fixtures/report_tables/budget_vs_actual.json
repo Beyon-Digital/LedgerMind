@@ -1,0 +1,283 @@
+{
+  "report": "budget_vs_actual",
+  "party_names": {},
+  "pages": [
+    {
+      "budget_id": "b",
+      "name": "Plan",
+      "revision": 2,
+      "latest_revision": 3,
+      "status": "ACTIVE",
+      "currency": "INR",
+      "fiscal_year": "FY2026",
+      "start": "2026-04-01",
+      "end": "2026-04-30",
+      "periods": [
+        {
+          "period_id": "p1",
+          "seq": 1,
+          "name": "2026-04",
+          "start": "2026-04-01",
+          "end": "2026-04-30"
+        }
+      ],
+      "accounts": [
+        {
+          "account_id": "a-4000",
+          "account_number": "4000",
+          "account_name": "Sales",
+          "account_type": "REVENUE",
+          "periods": [
+            {
+              "budget": "1000.0000",
+              "actual": "875.0000",
+              "variance": "-125.0000",
+              "variance_percent": "-12.50",
+              "outcome": "UNFAVOURABLE"
+            }
+          ],
+          "total": {
+            "budget": "1000.0000",
+            "actual": "875.0000",
+            "variance": "-125.0000",
+            "variance_percent": "-12.50",
+            "outcome": "UNFAVOURABLE"
+          }
+        },
+        {
+          "account_id": "a-6000",
+          "account_number": "6000",
+          "account_name": "Rent",
+          "account_type": "EXPENSE",
+          "periods": [
+            {
+              "budget": "300.0000",
+              "actual": "300.0000",
+              "variance": "0.0000",
+              "variance_percent": "0.00",
+              "outcome": "ON_BUDGET"
+            }
+          ],
+          "total": {
+            "budget": "300.0000",
+            "actual": "300.0000",
+            "variance": "0.0000",
+            "variance_percent": "0.00",
+            "outcome": "ON_BUDGET"
+          }
+        },
+        {
+          "account_id": "a-6100",
+          "account_number": "6100",
+          "account_name": "Travel",
+          "account_type": "EXPENSE",
+          "periods": [
+            {
+              "budget": "0.0000",
+              "actual": "40.0000",
+              "variance": "40.0000",
+              "variance_percent": null,
+              "outcome": "UNFAVOURABLE"
+            }
+          ],
+          "total": {
+            "budget": "0.0000",
+            "actual": "40.0000",
+            "variance": "40.0000",
+            "variance_percent": null,
+            "outcome": "UNFAVOURABLE"
+          }
+        }
+      ],
+      "totals": {
+        "revenue": {
+          "periods": [
+            {
+              "budget": "1000.0000",
+              "actual": "875.0000",
+              "variance": "-125.0000",
+              "variance_percent": "-12.50",
+              "outcome": "UNFAVOURABLE"
+            }
+          ],
+          "total": {
+            "budget": "1000.0000",
+            "actual": "875.0000",
+            "variance": "-125.0000",
+            "variance_percent": "-12.50",
+            "outcome": "UNFAVOURABLE"
+          }
+        },
+        "expense": {
+          "periods": [
+            {
+              "budget": "300.0000",
+              "actual": "340.0000",
+              "variance": "40.0000",
+              "variance_percent": "13.33",
+              "outcome": "UNFAVOURABLE"
+            }
+          ],
+          "total": {
+            "budget": "300.0000",
+            "actual": "340.0000",
+            "variance": "40.0000",
+            "variance_percent": "13.33",
+            "outcome": "UNFAVOURABLE"
+          }
+        },
+        "net": {
+          "periods": [
+            {
+              "budget": "700.0000",
+              "actual": "535.0000",
+              "variance": "-165.0000",
+              "variance_percent": "-23.57",
+              "outcome": "UNFAVOURABLE"
+            }
+          ],
+          "total": {
+            "budget": "700.0000",
+            "actual": "535.0000",
+            "variance": "-165.0000",
+            "variance_percent": "-23.57",
+            "outcome": "UNFAVOURABLE"
+          }
+        }
+      }
+    }
+  ],
+  "expected": {
+    "table": {
+      "columns": [
+        {
+          "label": "Account",
+          "money": false
+        },
+        {
+          "label": "Name",
+          "money": false
+        },
+        {
+          "label": "Budget",
+          "money": true
+        },
+        {
+          "label": "Actual",
+          "money": true
+        },
+        {
+          "label": "Variance",
+          "money": true
+        },
+        {
+          "label": "Variance %",
+          "money": false
+        },
+        {
+          "label": "Result",
+          "money": false
+        }
+      ],
+      "rows": [
+        {
+          "kind": "section",
+          "cells": [
+            "Revenue",
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "4000",
+            "Sales",
+            "1000.0000",
+            "875.0000",
+            "-125.0000",
+            "-12.50",
+            "Unfavourable"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total revenue",
+            "1000.0000",
+            "875.0000",
+            "-125.0000",
+            "-12.50",
+            "Unfavourable"
+          ]
+        },
+        {
+          "kind": "section",
+          "cells": [
+            "Expenses",
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "6000",
+            "Rent",
+            "300.0000",
+            "300.0000",
+            "0.0000",
+            "0.00",
+            "On budget"
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "6100",
+            "Travel",
+            "0.0000",
+            "40.0000",
+            "40.0000",
+            "",
+            "Unfavourable"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total expenses",
+            "300.0000",
+            "340.0000",
+            "40.0000",
+            "13.33",
+            "Unfavourable"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Net income",
+            "700.0000",
+            "535.0000",
+            "-165.0000",
+            "-23.57",
+            "Unfavourable"
+          ]
+        }
+      ]
+    },
+    "csv": "\"Account\",\"Name\",\"Budget\",\"Actual\",\"Variance\",\"Variance %\",\"Result\"\r\n\"Revenue\",\"\",\"\",\"\",\"\",\"\",\"\"\r\n\"4000\",\"Sales\",\"1000.0000\",\"875.0000\",\"-125.0000\",\"-12.50\",\"Unfavourable\"\r\n\"\",\"Total revenue\",\"1000.0000\",\"875.0000\",\"-125.0000\",\"-12.50\",\"Unfavourable\"\r\n\"Expenses\",\"\",\"\",\"\",\"\",\"\",\"\"\r\n\"6000\",\"Rent\",\"300.0000\",\"300.0000\",\"0.0000\",\"0.00\",\"On budget\"\r\n\"6100\",\"Travel\",\"0.0000\",\"40.0000\",\"40.0000\",\"\",\"Unfavourable\"\r\n\"\",\"Total expenses\",\"300.0000\",\"340.0000\",\"40.0000\",\"13.33\",\"Unfavourable\"\r\n\"\",\"Net income\",\"700.0000\",\"535.0000\",\"-165.0000\",\"-23.57\",\"Unfavourable\"\r\n"
+  }
+}

@@ -23,6 +23,8 @@ use core_lib::db::DbRegistry;
 use core_lib::finance::identity::{self, OrganizationTarget, ProvisionCompanyRequest};
 use core_lib::workspaces::{schema_name, Preferences, OWNER_SCOPES};
 use http_body_util::BodyExt;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
 use rust_decimal::Decimal;
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait,
@@ -32,6 +34,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const SECRET: &str = "finance-reports-test-secret";
+const CASES: u32 = 100;
 
 struct World {
     admin: DatabaseConnection,
@@ -189,7 +192,7 @@ async fn world() -> Option<World> {
         .await;
     world.periods = world
         .sql(&format!(
-            "SELECT p.start_date, p.end_date FROM fiscal_periods p \
+            "SELECT p.start_date, p.end_date - 1 AS end_date FROM fiscal_periods p \
              JOIN fiscal_years y ON y.id = p.fiscal_year_id \
              WHERE p.book_id = '{}' AND y.start_date = \
                    (SELECT MIN(start_date) FROM fiscal_years WHERE book_id = '{}') \
@@ -270,7 +273,7 @@ impl World {
              accounting_date, description, source_event_id, command_id) \
              VALUES ('{journal}','{book}','{entity}', \
                      (SELECT id FROM fiscal_periods WHERE book_id = '{book}' \
-                       ORDER BY (start_date <= '{day}' AND end_date >= '{day}') DESC, seq LIMIT 1), \
+                       ORDER BY (start_date <= '{day}' AND end_date > '{day}') DESC, seq LIMIT 1), \
                      {seq},'{day}','Test','{event}','{}');",
             Uuid::new_v4()
         );
@@ -326,8 +329,42 @@ impl World {
         body["data"].clone()
     }
 
+    /// The answer of a read that takes a body.
+    async fn ask(&self, name: &str, body: Value) -> (StatusCode, Value) {
+        let path = format!("reads/reporting/{name}");
+        let (status, _, bytes) = self.send(&self.token, "POST", &path, Some(body)).await;
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// The first year's id.
+    async fn year(&self) -> Uuid {
+        id(&self
+            .sql(&format!(
+                "SELECT id FROM fiscal_years WHERE book_id = '{}' ORDER BY start_date LIMIT 1",
+                self.book
+            ))
+            .await[0]["id"])
+    }
+
+    /// A budget line of whole rupees in the first period and nothing after.
+    fn line(&self, key: &str, first: i64) -> Value {
+        let mut amounts = vec!["0".to_string(); self.periods.len()];
+        amounts[0] = first.to_string();
+        json!({"account_id": self.accounts[key], "amounts": amounts})
+    }
+
     async fn try_run(&self, token: &str, op: &str, payload: Value) -> (StatusCode, Value) {
         let key = format!("{op}-{}", self.next());
+        self.run_as(token, op, &key, payload).await
+    }
+
+    async fn run_as(
+        &self,
+        token: &str,
+        op: &str,
+        key: &str,
+        payload: Value,
+    ) -> (StatusCode, Value) {
         let body = json!({"idempotency_key": key, "payload": payload});
         let (status, _, bytes) = self
             .send(token, "POST", &format!("commands/{op}"), Some(body))
@@ -379,7 +416,8 @@ impl World {
     /// Another company in the same schema, with a primary book of its own.
     async fn other_company(&self) -> (Uuid, Uuid) {
         let (entity, book, year) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        let (start, end) = (self.periods[0].0, self.periods[self.periods.len() - 1].1);
+        let last = self.periods[self.periods.len() - 1].1;
+        let (start, end) = (self.periods[0].0, last.succ_opt().unwrap());
         self.exec(&format!(
             "INSERT INTO legal_entity_profile \
              (entity_id, display_name, legal_name, functional_currency) \
@@ -590,4 +628,343 @@ async fn report_files_say_what_the_reads_say() {
     assert!(status.is_client_error(), "{status}");
     assert_eq!(reason(&bytes), "export_too_large:max:10000");
     w.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// budgets
+// ---------------------------------------------------------------------------
+
+const CREATE: &str = "reporting.budget.create";
+const REVISE: &str = "reporting.budget.revise";
+const SET_STATUS: &str = "reporting.budget.set_status";
+
+/// Requirements 11.1 to 11.4: a budget from prefill to comparison, and what it
+/// refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_budget_is_planned_put_in_force_and_compared_with_the_books() {
+    let Some(w) = world().await else { return };
+    let year = w.year().await;
+    let day = w.periods[0].0;
+    w.journal(w.entity, w.book, day, &[("bank", 875), ("sales", -875)])
+        .await;
+    w.journal(w.entity, w.book, day, &[("rent", 300), ("bank", -300)])
+        .await;
+    w.journal(w.entity, w.book, day, &[("wear", 40), ("worn", -40)])
+        .await;
+    // The first day of the next period is not in this one.
+    w.journal(
+        w.entity,
+        w.book,
+        w.periods[1].0,
+        &[("rent", 1), ("bank", -1)],
+    )
+    .await;
+    // Another company's spending is in the same tables and must not be read.
+    let (other, other_book) = w.other_company().await;
+    w.journal(other, other_book, day, &[("rent", 9), ("bank", -9)])
+        .await;
+
+    let plan = |lines: Value| json!({"name": "Plan", "fiscal_year_id": year, "lines": lines});
+    let lines = json!([w.line("sales", 1_000), w.line("rent", 300)]);
+    let (status, body) = w
+        .ask(
+            "preview_budget",
+            json!({"fiscal_year_id": year, "lines": lines}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["totals"]["net"]["total"], money(700));
+    assert_eq!(w.count_budgets().await, 0);
+
+    let first = w
+        .run_as(&w.token, CREATE, "one-key", plan(lines.clone()))
+        .await;
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    let again = w
+        .run_as(&w.token, CREATE, "one-key", plan(lines.clone()))
+        .await;
+    let made = first.1["receipt"]["result"].clone();
+    assert_eq!(again.1["receipt"]["result"], made);
+    assert_eq!(w.count_budgets().await, 1);
+    assert_eq!(made["status"], "DRAFT");
+    assert_eq!(made["revision"], 1);
+    assert_eq!(made["net_total"], money(700));
+    let budget = made["budget_id"].as_str().unwrap().to_string();
+
+    let path = format!("budget_vs_actual?budget_id={budget}&from_period=1&to_period=1");
+    let compared = w.read(&path).await;
+    assert_eq!(compared["start"], json!(w.periods[0].0));
+    assert_eq!(compared["end"], json!(w.periods[0].1));
+    let cell = |key: &str| {
+        let wanted = json!(w.accounts[key]);
+        let accounts = compared["accounts"].as_array().unwrap();
+        let found = accounts.iter().find(|a| a["account_id"] == wanted);
+        found.map(|a| a["total"].clone())
+    };
+    let expect = |budget, actual, variance, percent: Option<&str>, outcome: &str| {
+        Some(
+            json!({"budget": money(budget), "actual": money(actual), "variance": money(variance),
+                    "variance_percent": percent, "outcome": outcome}),
+        )
+    };
+    assert_eq!(
+        cell("sales"),
+        expect(1_000, 875, -125, Some("-12.50"), "UNFAVOURABLE")
+    );
+    assert_eq!(cell("rent"), expect(300, 300, 0, Some("0.00"), "ON_BUDGET"));
+    // Nobody planned for it, so it has no percentage, but it is there.
+    assert_eq!(cell("wear"), expect(0, 40, 40, None, "UNFAVOURABLE"));
+    assert_eq!(cell("bank"), None);
+    let net = compared["totals"]["net"]["total"].clone();
+    assert_eq!(
+        Some(net),
+        expect(700, 535, -165, Some("-23.57"), "UNFAVOURABLE")
+    );
+    let export = format!(
+        "reads/reporting/export?report=budget_vs_actual&format=csv&budget_id={budget}&to_period=1"
+    );
+    let (status, headers, csv) = w.send(&w.token, "GET", &export, None).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&csv));
+    assert!(headers["content-disposition"]
+        .to_str()
+        .unwrap()
+        .contains("budget-against-actual_plan-revision-1_"));
+    assert!(String::from_utf8(csv).unwrap().contains(
+        "\"\",\"Net income\",\"700.0000\",\"535.0000\",\"-165.0000\",\"-23.57\",\"Unfavourable\""
+    ));
+
+    // What a budget cannot hold.
+    let extra = |first: Value| json!([first, w.line("rent", 1)]);
+    let mut short = w.line("sales", 1);
+    short["amounts"].as_array_mut().unwrap().pop();
+    let mut fine = w.line("sales", 1);
+    fine["amounts"][0] = json!("1.00001");
+    let many: Vec<Value> = (0..101)
+        .map(|_| json!({"account_id": Uuid::new_v4(), "amounts": []}))
+        .collect();
+    for (lines, expected) in [
+        (json!([]), "budget_needs_a_line"),
+        (
+            extra(w.line("bank", 1)),
+            "budget_account_not_income_or_expense",
+        ),
+        (extra(w.line("rent", 1)), "budget_account_twice"),
+        (extra(short), "budget_needs_one_amount_per_period"),
+        (json!(many), "budget_too_many_accounts:max:100"),
+    ] {
+        let mut payload = plan(lines);
+        payload["name"] = json!("Another");
+        let reason = w.refused(CREATE, payload).await;
+        assert!(reason.contains(expected), "{expected}: {reason}");
+    }
+    let (status, _) = w.try_run(&w.token, CREATE, plan(extra(fine))).await;
+    assert!(status.is_client_error());
+    let mut twin = plan(lines.clone());
+    twin["name"] = json!(" PLAN ");
+    assert_eq!(w.refused(CREATE, twin).await, "budget_name_taken");
+    let clerk = w.member("DATA_ENTRY").await;
+    let (status, _) = w.try_run(&clerk, CREATE, plan(lines.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Another company's budget is not found, by any read or command.
+    let foreign = Uuid::new_v4();
+    w.exec(&format!(
+        "INSERT INTO gl_budgets (budget_id, entity_id, book_id, fiscal_year_id, name, \
+         created_command_id, created_by_kind, created_by_id) \
+         SELECT '{foreign}','{other}','{other_book}',id,'Theirs','{foreign}','USER','{0}' \
+           FROM fiscal_years WHERE book_id = '{other_book}'; \
+         INSERT INTO gl_budget_revisions (budget_id, revision, lines_digest, \
+         created_command_id, created_by_kind, created_by_id) \
+         VALUES ('{foreign}',1,repeat('a',64),'{foreign}','USER','{0}'); \
+         INSERT INTO gl_budget_status_events (budget_id, status, command_id, set_by_kind, set_by_id) \
+         VALUES ('{foreign}','DRAFT','{foreign}','USER','{0}');",
+        w.owner
+    ))
+    .await;
+    for read in ["get_budget", "budget_vs_actual"] {
+        let path = format!("reads/reporting/{read}?budget_id={foreign}");
+        let (status, _, _) = w.send(&w.token, "GET", &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{read}");
+    }
+    let take = json!({"budget_id": foreign, "expected_revision": 1, "status": "ACTIVE"});
+    let (status, _) = w.try_run(&w.token, SET_STATUS, take).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let listed = w.read("list_budgets").await["items"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    // The first year has nothing before it; the next is drafted from it.
+    let (status, _, bytes) = w
+        .send(
+            &w.token,
+            "GET",
+            &format!("reads/reporting/budget_prefill?fiscal_year_id={year}"),
+            None,
+        )
+        .await;
+    assert!(status.is_client_error());
+    assert!(String::from_utf8_lossy(&bytes).contains("no_prior_fiscal_year"));
+    let next = w.periods[w.periods.len() - 1].1.succ_opt().unwrap();
+    w.run(
+        "close.fiscal_year.open",
+        json!({"expected_start_date": next}),
+    )
+    .await;
+    let next_year = id(&w
+        .sql(&format!(
+            "SELECT id FROM fiscal_years WHERE book_id = '{}' AND start_date = '{next}'",
+            w.book
+        ))
+        .await[0]["id"]);
+    let draft = w
+        .read(&format!(
+            "budget_prefill?fiscal_year_id={next_year}&uplift=10"
+        ))
+        .await;
+    assert_eq!(draft["lines"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        draft["totals"]["revenue"]["amounts"][0], "962.5000",
+        "{draft}"
+    );
+    assert_eq!(draft["totals"]["net"]["amounts"][0], "588.5000");
+    assert_eq!(draft["totals"]["net"]["amounts"][1], "-1.1000");
+
+    // A file comes back classified, and what is good can be saved as it is.
+    let heads: Vec<String> = w
+        .periods
+        .iter()
+        .map(|(start, _)| start.format("%b %Y").to_string())
+        .collect();
+    let zeros = vec!["5"; heads.len()].join(",");
+    let csv = format!(
+        "Account number,{}\r\n4991,{zeros}\r\n1991,{zeros}\r\n",
+        heads.join(",")
+    );
+    let (_, body) = w
+        .ask(
+            "preview_budget_import",
+            json!({"fiscal_year_id": year, "csv": csv}),
+        )
+        .await;
+    let preview = &body["data"];
+    assert_eq!(preview["counts"], json!({"add": 1, "invalid": 1}), "{body}");
+    let mut imported = plan(preview["lines"].clone());
+    imported["name"] = json!("From a file");
+    let imported = w.run(CREATE, imported).await;
+    assert_eq!(imported["revenue_total"], money(5 * w.periods.len() as i64));
+    w.finish().await;
+}
+
+impl World {
+    async fn count_budgets(&self) -> usize {
+        self.sql("SELECT budget_id FROM gl_budgets").await.len()
+    }
+
+    /// `(amount of the first period, digest)` of a revision as it reads now.
+    async fn revision(&self, budget: &str, revision: usize) -> (Value, Value) {
+        let read = self
+            .read(&format!(
+                "get_budget?budget_id={budget}&revision={revision}"
+            ))
+            .await;
+        assert_eq!(read["revision"], json!(revision));
+        let digest = read["revisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["revision"] == json!(revision))
+            .unwrap()["lines_digest"]
+            .clone();
+        (read["lines"][0]["amounts"][0].clone(), digest)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    /// Revise, having seen a revision this far from the latest.
+    Revise(i64, i64),
+    Status(&'static str),
+}
+
+/// Property 21: for any run of revisions and status changes, stale ones
+/// included, every earlier revision reads back with the same lines and digest, a
+/// stale revision is refused and changes nothing, and the status only moves from
+/// draft to active to retired.
+///
+/// Validates: Requirements 11.2
+#[test]
+fn property_21_a_budgets_history_never_changes() {
+    let step = prop_oneof![
+        3 => (prop_oneof![3 => Just(0i64), 1 => Just(-1), 1 => Just(1)], 1i64..1_000_000)
+            .prop_map(|(off, amount)| Step::Revise(off, amount)),
+        2 => prop::sample::select(vec!["ACTIVE", "RETIRED"]).prop_map(Step::Status),
+    ];
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let Some(w) = runtime.block_on(world()) else {
+        return;
+    };
+    let year = runtime.block_on(w.year());
+    let mut runner = TestRunner::new(Config {
+        cases: CASES,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let result = runner.run(&prop::collection::vec(step, 1..7), |steps| {
+        runtime.block_on(async {
+            let name = format!("Budget {}", w.next());
+            let made = w
+                .run(
+                    CREATE,
+                    json!({"name": name, "fiscal_year_id": year, "lines": [w.line("rent", 7)]}),
+                )
+                .await;
+            let budget = made["budget_id"].as_str().unwrap().to_string();
+            let mut history = vec![w.revision(&budget, 1).await];
+            assert_eq!(history[0].0, money(7));
+            let mut status = "DRAFT";
+            for step in steps {
+                let latest = history.len() as i64;
+                match step {
+                    Step::Revise(off, amount) => {
+                        let payload = json!({"budget_id": budget, "expected_revision": latest + off,
+                                             "lines": [w.line("rent", amount)]});
+                        let (code, body) = w.try_run(&w.token, REVISE, payload).await;
+                        if off != 0 {
+                            assert_eq!(code, StatusCode::CONFLICT, "{body}");
+                        } else if status == "RETIRED" {
+                            assert_eq!(body["error"]["reason"], "budget_retired");
+                        } else {
+                            assert_eq!(code, StatusCode::OK, "{body}");
+                            history.push(w.revision(&budget, history.len() + 1).await);
+                            assert_eq!(history[history.len() - 1].0, money(amount));
+                        }
+                    }
+                    Step::Status(to) => {
+                        let payload = json!({"budget_id": budget, "expected_revision": latest,
+                                             "status": to});
+                        let (code, body) = w.try_run(&w.token, SET_STATUS, payload).await;
+                        if (status, to) == ("DRAFT", "ACTIVE")
+                            || (status, to) == ("ACTIVE", "RETIRED")
+                        {
+                            assert_eq!(code, StatusCode::OK, "{body}");
+                            status = to;
+                        } else {
+                            assert_eq!(body["error"]["reason"], format!("budget_is:{status}"));
+                        }
+                    }
+                }
+                let now = w.read(&format!("get_budget?budget_id={budget}")).await;
+                assert_eq!(now["status"], status);
+                assert_eq!(now["latest_revision"], json!(history.len()));
+            }
+            for (at, seen) in history.iter().enumerate() {
+                assert_eq!(&w.revision(&budget, at + 1).await, seen);
+            }
+        });
+        Ok(())
+    });
+    runtime.block_on(w.finish());
+    result.unwrap_or_else(|e| panic!("{e}"));
 }

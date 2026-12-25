@@ -35,6 +35,7 @@ fn table() -> impl Strategy<Value = ReportTable> {
                 .map(|money| HeadColumn {
                     label: "Head".into(),
                     money: *money,
+                    right: *money,
                 })
                 .collect(),
             rows: rows

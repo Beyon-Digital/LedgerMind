@@ -153,6 +153,15 @@ export type ReportFileRequest =
   | {
       report: "balance_sheet" | "ar_aging" | "ap_aging" | "control_tie_out";
       as_of: string;
+    }
+  | {
+      report: "budget_vs_actual";
+      budget_id: UuidString;
+      /** The latest unless given. */
+      revision?: string;
+      /** Places in the year, from 1. */
+      from_period?: string;
+      to_period?: string;
     };
 
 export interface ReportFile {
@@ -161,6 +170,7 @@ export interface ReportFile {
   blob: Blob;
 }
 
+/** One of the reads under `reads/reporting/`. */
 export async function readReport<T>(
   name: string,
   params: Record<string, string | undefined>,
@@ -220,7 +230,9 @@ export const reports = {
     format: ReportFormat,
     options: CallOptions = {},
   ): Promise<ReportFile> => {
-    const query = new URLSearchParams({ ...request, format });
+    const query = new URLSearchParams();
+    for (const [name, value] of Object.entries({ ...request, format }))
+      if (value !== undefined) query.set(name, value);
     const response = await rawRequest(
       `/api/v2/finance/reads/reporting/export?${query.toString()}`,
       {},
