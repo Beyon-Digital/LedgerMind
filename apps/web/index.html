@@ -29,6 +29,9 @@
           system-ui,
           sans-serif;
       }
+      [data-page="document"] .lm-startup {
+        visibility: hidden;
+      }
       [data-theme="dark"] .lm-startup {
         background: #1a1917;
         color: #f2f0eb;
@@ -44,6 +47,11 @@
         } catch (_) {
           document.documentElement.dataset.theme = "light";
         }
+        // A customer's document is not the workspace: no app title or greeting.
+        if (location.pathname.indexOf("/d/") === 0) {
+          document.documentElement.dataset.page = "document";
+          document.title = "Document";
+        }
       })();
     </script>
   </head>
@@ -55,6 +63,6 @@
         <noscript>Enable JavaScript to use LedgerMind.</noscript>
       </div>
     </div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

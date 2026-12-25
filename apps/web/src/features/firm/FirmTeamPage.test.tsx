@@ -6,7 +6,7 @@ import { toast } from "@finops/ui/primitives";
 
 import { clearWorkspace } from "../../lib/active-workspace";
 import { FirmTeamPage } from "./FirmTeamPage";
-import { emptyWorld, member, mount, onPhone, serve, writes, type World } from "./testServer";
+import { emptyWorld, link, member, mount, onPhone, serve, writes, type World } from "./testServer";
 
 const MEMBERS = "/api/v2/firm/firms/f1/members";
 let world: World;
@@ -203,6 +203,45 @@ describe("FirmTeamPage", () => {
     expect(await screen.findByText("You are not in a firm yet.")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Clients" }));
     expect(window.location.pathname).toBe("/app/firm");
+  });
+
+  it("lists the invites still open, and withdraws one", async () => {
+    const user = userEvent.setup();
+    seed();
+    world.links.f1 = [
+      link({ id: "l1", note: "Dev Shah", firm_role: "MANAGER" }),
+      link({ id: "l2", kind: "CLIENT", note: "Acme" }),
+    ];
+    show();
+    const open = await screen.findByRole("region", { name: "Open links" });
+    expect(open).toHaveTextContent("Dev Shah");
+    expect(open).toHaveTextContent("Manager · Made Dec 24");
+    // A client link is not a person's invite.
+    expect(open).not.toHaveTextContent("Acme");
+    await user.click(within(open).getByRole("button", { name: "Withdraw Dev Shah" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Open links" })).toBeNull());
+    expect(writes(world)).toEqual([
+      { method: "DELETE", path: "/api/v2/firm/firms/f1/links/l1", body: null },
+    ]);
+  });
+
+  it("says a link was used meanwhile, and drops it", async () => {
+    const user = userEvent.setup();
+    seed();
+    world.links.f1 = [link({ id: "l1", note: "Dev Shah" })];
+    show();
+    const withdraw = await screen.findByRole("button", { name: "Withdraw Dev Shah" });
+    world.links.f1 = [];
+    await user.click(withdraw);
+    expect(await screen.findByRole("alert")).toHaveTextContent("That link is no longer open.");
+    await waitFor(() => expect(screen.queryByText("Dev Shah")).toBeNull());
+  });
+
+  it("does not ask for links as staff, who may not see them", async () => {
+    seed("STAFF");
+    show();
+    await screen.findByRole("table", { name: "Rao & Co team" });
+    expect(world.calls.some((call) => call.path.endsWith("/links"))).toBe(false);
   });
 
   it("keeps the firm role beside the name on a phone", async () => {

@@ -124,6 +124,29 @@ describe("FirmAttachPage", () => {
     expect(screen.getByRole("combobox", { name: "Workspace" })).toBeVisible();
   });
 
+  it.each([
+    ["NOT_WORKSPACE_OWNER", "You don’t own that workspace. Choose another."],
+    ["FIRM_LINK_NOT_USABLE", "This link has already been used, has expired or was withdrawn."],
+    ["FIRM_LINK_WRONG_KIND", "This link invites a person to join a firm."],
+  ])("says which thing went wrong when the server names it: %s", async (code, words) => {
+    const user = userEvent.setup();
+    world.failures[`POST ${ACCEPT}`] = { status: 403, code };
+    mount(<FirmAttachPage />, PATH);
+    await user.click(await screen.findByRole("button", { name: "Attach" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+  });
+
+  it("takes an invite opened here to the page that joins, with its token", async () => {
+    const user = userEvent.setup();
+    world.failures["GET /api/v2/firm/client-links/lmf_c1"] = {
+      status: 403,
+      code: "FIRM_LINK_WRONG_KIND",
+    };
+    mount(<FirmAttachPage />, PATH);
+    await user.click(await screen.findByRole("button", { name: "Join the firm" }));
+    expect(window.location.pathname + window.location.search).toBe("/app/firm/join?token=lmf_c1");
+  });
+
   it("tells someone who owns no workspace that there is nothing to attach", async () => {
     world.tenants = [{ tenant_id: "tenant-open", name: "Open books", role: "DATA_ENTRY" }];
     mount(<FirmAttachPage />, PATH);

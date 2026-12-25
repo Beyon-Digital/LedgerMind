@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, FIRM_CLIENT_ROLES, firmApi } from "@finops/api-client";
+import { FIRM_CLIENT_ROLES, firmApi } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
@@ -30,11 +30,21 @@ import { navigate, replace } from "../../lib/router";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { workspaceLabel } from "../../lib/workspace-order";
 import { initialsOf, roleIcon, roleLabel } from "../settings/team-roles";
-import { DEAD_LINK, GENERIC_ERROR, firmErrorMessage, firmKeys } from "./api";
+import {
+  DEAD_LINK,
+  GENERIC_ERROR,
+  firmErrorMessage,
+  firmKeys,
+  isForbidden,
+  linkFailure,
+  namedLinkFailure,
+  type LinkFailure,
+} from "./api";
 
 const TITLE = "Attach a firm";
 const PAGE = "mx-auto flex w-full max-w-md flex-col gap-4 py-6";
 const HOME = "/app/home";
+const JOIN_LINK = "This link invites a person to join a firm.";
 const ROLES = FIRM_CLIENT_ROLES.map((value) => ({
   value: value as string,
   label: roleLabel(value),
@@ -45,7 +55,7 @@ type Link =
   | { kind: "missing" }
   | { kind: "loading" }
   | { kind: "ready"; firm: { id: string; name: string } }
-  | { kind: "failed"; status: number | null };
+  | { kind: "failed"; why: LinkFailure };
 
 function GoHome(): React.JSX.Element {
   return (
@@ -57,13 +67,21 @@ function GoHome(): React.JSX.Element {
   );
 }
 
-/** A refused Attach. The server answers 403 both for a link that can no longer
- * be used and for a workspace the caller does not own. */
+/** A refused Attach: the link, or the workspace that was chosen. */
 function attachRefusal(error: unknown): string {
-  if (error instanceof ApiError && error.status === 403) {
-    return "We couldn’t attach the firm. The link may have been used or expired, or that workspace is not yours.";
+  switch (namedLinkFailure(error)) {
+    case "not_owner":
+      return "You don’t own that workspace. Choose another.";
+    case "wrong_kind":
+      return JOIN_LINK;
+    case "dead":
+      return DEAD_LINK;
+    default:
+      // No reason given: it may be either of them.
+      return isForbidden(error)
+        ? "We couldn’t attach the firm. The link may have been used or expired, or that workspace is not yours."
+        : firmErrorMessage(error, "attach");
   }
-  return firmErrorMessage(error, "attach");
 }
 
 function AttachForm({
@@ -194,7 +212,7 @@ export function FirmAttachPage(): React.JSX.Element {
       .then((firm) => setLink({ kind: "ready", firm }))
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setLink({ kind: "failed", status: error instanceof ApiError ? error.status : null });
+        setLink({ kind: "failed", why: linkFailure(error) });
       });
     return () => controller.abort();
   }, [token, attempt]);
@@ -231,7 +249,20 @@ export function FirmAttachPage(): React.JSX.Element {
           action={<GoHome />}
         />
       ) : link.kind === "failed" ? (
-        link.status === 403 || link.status === 404 ? (
+        link.why === "wrong_kind" ? (
+          <EmptyState
+            icon="link"
+            message={JOIN_LINK}
+            action={
+              <Button
+                variant="primary"
+                onClick={() => replace(`/app/firm/join?token=${encodeURIComponent(token ?? "")}`)}
+              >
+                Join the firm
+              </Button>
+            }
+          />
+        ) : link.why !== null ? (
           <>
             <InlineError message={DEAD_LINK} />
             <GoHome />

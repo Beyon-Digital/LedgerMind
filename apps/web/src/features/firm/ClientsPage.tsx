@@ -31,7 +31,7 @@ import {
   type FirmClientSummary,
 } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
-import { Building2, Check, ChevronDown, Plus, Star, Users } from "@finops/ui/icons";
+import { Building2, Check, ChevronDown, Files, Inbox, Plus, Star, Users } from "@finops/ui/icons";
 import {
   Badge,
   Button,
@@ -62,7 +62,7 @@ import {
   type TableSort,
 } from "@finops/ui/primitives";
 
-import { HeaderAction } from "../../app/HeaderAction";
+import { HeaderAction, HeaderOverflow } from "../../app/HeaderAction";
 import { useViewport } from "../../app/viewport";
 import { accountingApi } from "../../lib/accounting-api";
 import { selectWorkspace } from "../../lib/active-workspace";
@@ -87,6 +87,7 @@ import {
   firmKeys,
   useFirmContext,
 } from "./api";
+import { OpenLinks } from "./OpenLinks";
 import { OneTimeLink } from "./parts";
 
 const TITLE = "Clients";
@@ -114,13 +115,12 @@ interface Sort {
 export const clientPeopleHref = (tenantId: string): string =>
   `/app/firm/clients/${encodeURIComponent(tenantId)}`;
 
-/** How far the client's books are closed, in words. The server sends a date
- * for "closed to", or a state name. */
+/** How far the client's books are closed, in words. The server sends
+ * `CLOSED_TO:<date>`, or a state name. */
 function booksWords(state: string | null): string | null {
   if (!state) return null;
-  const closedTo = /^\d{4}-\d{2}-\d{2}$/.test(state)
-    ? formatDate(state, { dateStyle: "medium" })
-    : null;
+  const day = /^(?:CLOSED_TO:)?(\d{4}-\d{2}-\d{2})$/.exec(state)?.[1];
+  const closedTo = day ? formatDate(day, { dateStyle: "medium" }) : null;
   if (closedTo) return `Closed to ${closedTo}`;
   const words = state.toLowerCase().replace(/_/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : null;
@@ -137,22 +137,32 @@ function None(): React.JSX.Element {
   );
 }
 
-/** An overdue total with how many records make it up. Exact money text. */
+/** What is overdue on one side, a total for each currency (never added
+ * together) and how many records make them up. Exact money text. */
 function Overdue({
-  count,
-  total,
-  currency,
-  noun,
+  summary,
+  side,
 }: {
-  count: number;
-  total: string;
-  currency: string | null;
-  noun: string;
+  summary: FirmClientSummary;
+  side: "receivables" | "payables";
 }): React.JSX.Element {
+  const count = summary[`${side}_overdue_count`];
   if (count <= 0) return <None />;
+  const noun = side === "receivables" ? "invoice" : "bill";
+  const totals = (summary.by_currency ?? [])
+    .filter((entry) => entry[`${side}_overdue_count`] > 0)
+    .map((entry) => ({ currency: entry.currency, total: entry[`${side}_overdue_total`] }));
+  // A summary read before the server split them has the one total.
+  const shown = totals.length
+    ? totals
+    : [{ currency: summary.currency, total: summary[`${side}_overdue_total`] }];
   return (
     <>
-      <span className="block">{formatAmount(total, currency)}</span>
+      {shown.map(({ currency, total }) => (
+        <span key={currency ?? ""} className="block">
+          {formatAmount(total, currency)}
+        </span>
+      ))}
       <span className="block text-xs text-text-3">{`${count} ${noun}${count === 1 ? "" : "s"}`}</span>
     </>
   );
@@ -246,12 +256,23 @@ function NoFirm(): React.JSX.Element {
 // ---------------------------------------------------------------------------
 
 function ClientLinkForm({ firm }: { firm: Firm }): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const [client, setClient] = useState("");
   const [ttl, setTtl] = useState("72");
   // The one-time address. Component state only; gone when the dialog closes.
   const [url, setUrl] = useState<string | null>(null);
   const create = useMutation({
-    mutationFn: () => firmApi.createLink(firm.id, { kind: "CLIENT", ttl_hours: Number(ttl) }),
-    onSuccess: ({ token }) => setUrl(clientLinkUrl(token)),
+    mutationFn: () =>
+      firmApi.createLink(firm.id, {
+        kind: "CLIENT",
+        ttl_hours: Number(ttl),
+        // The open links are told apart by it.
+        ...(client.trim() ? { note: client.trim() } : {}),
+      }),
+    onSuccess: ({ token }) => {
+      setUrl(clientLinkUrl(token));
+      void queryClient.invalidateQueries({ queryKey: firmKeys.links(firm.id) });
+    },
   });
   if (url) return <OneTimeLink label="Client link" url={url} />;
   return (
@@ -262,6 +283,21 @@ function ClientLinkForm({ firm }: { firm: Firm }): React.JSX.Element {
         if (!create.isPending) create.mutate();
       }}
     >
+      <Field label="Client">
+        {({ id, invalid, ...aria }) => (
+          <Input
+            {...aria}
+            id={id}
+            invalid={invalid}
+            value={client}
+            maxLength={200}
+            placeholder="Optional"
+            autoComplete="off"
+            disabled={create.isPending}
+            onChange={(event) => setClient(event.target.value)}
+          />
+        )}
+      </Field>
       <Field label="Link expires">
         {({ id, ...aria }) => (
           <Select
@@ -369,16 +405,20 @@ function AddClient({
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [tenants.data, clients]);
 
-  if (own.length === 0) return <ClientLinkForm firm={firm} />;
+  const link = (
+    <div className="flex flex-col gap-6">
+      <ClientLinkForm firm={firm} />
+      <OpenLinks firm={firm} kind="CLIENT" />
+    </div>
+  );
+  if (own.length === 0) return link;
   return (
     <Tabs defaultValue="link" className="flex flex-col gap-4">
       <TabsList aria-label="How to add">
         <TabsTrigger value="link">Link</TabsTrigger>
         <TabsTrigger value="own">Your workspace</TabsTrigger>
       </TabsList>
-      <TabsContent value="link">
-        <ClientLinkForm firm={firm} />
-      </TabsContent>
+      <TabsContent value="link">{link}</TabsContent>
       <TabsContent value="own">
         <OwnWorkspaceForm firm={firm} workspaces={own} onAttached={onDone} />
       </TabsContent>
@@ -535,20 +575,10 @@ function ClientRow({
             {summary.bank_lines_to_review}
           </TableCell>
           <TableCell numeric>
-            <Overdue
-              count={summary.receivables_overdue_count}
-              total={summary.receivables_overdue_total}
-              currency={summary.currency}
-              noun="invoice"
-            />
+            <Overdue summary={summary} side="receivables" />
           </TableCell>
           <TableCell numeric>
-            <Overdue
-              count={summary.payables_overdue_count}
-              total={summary.payables_overdue_total}
-              currency={summary.currency}
-              noun="bill"
-            />
+            <Overdue summary={summary} side="payables" />
           </TableCell>
           <TableCell>{booksWords(summary.close_state) ?? <None />}</TableCell>
         </>
@@ -633,9 +663,15 @@ function FirmClients({ firms, firm }: { firms: readonly Firm[]; firm: Firm }): R
   const actions = (
     <>
       {firms.length > 1 ? <FirmSwitch firms={firms} firm={firm} /> : null}
-      {firm.firm_role === "PARTNER" ? (
-        <HeaderAction icon={Users} label="Team" href="/app/firm/team" />
-      ) : null}
+      <HeaderAction icon={Inbox} label="Firm inbox" href="/app/firm/inbox" />
+      <HeaderOverflow
+        actions={[
+          { icon: Files, label: "Templates", href: "/app/firm/templates" },
+          ...(firm.firm_role === "PARTNER"
+            ? [{ icon: Users, label: "Team", href: "/app/firm/team" }]
+            : []),
+        ]}
+      />
       {canManage ? <HeaderAction icon={Plus} label="Add client" primary onClick={add} /> : null}
     </>
   );

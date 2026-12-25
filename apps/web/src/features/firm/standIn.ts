@@ -8,6 +8,8 @@ import type {
   FirmAssignment,
   FirmClient,
   FirmClientSummary,
+  FirmInboxItem,
+  FirmLink,
   FirmMember,
   TenantMapping,
   WorkspaceFirm,
@@ -26,6 +28,10 @@ export interface World {
   /** By firm id. */
   clients: Record<string, FirmClient[]>;
   members: Record<string, FirmMember[]>;
+  /** Links that can still be used, by firm id. */
+  links: Record<string, FirmLink[]>;
+  /** What waits across the firm's clients, by firm id, newest first. */
+  inbox: Record<string, FirmInboxItem[]>;
   /** By `firm/tenant`. */
   assignments: Record<string, FirmAssignment[]>;
   /** By workspace id. */
@@ -37,7 +43,7 @@ export interface World {
   memberLinks: Record<string, { id: string; name: string; firm_role: string }>;
   /** A status and body to answer instead, by `METHOD path`. Used once unless
    * `sticky`. */
-  failures: Record<string, { status: number; message?: string; sticky?: boolean }>;
+  failures: Record<string, { status: number; message?: string; code?: string; sticky?: boolean }>;
   calls: Call[];
 }
 
@@ -52,8 +58,8 @@ const CODES: Record<number, string> = {
   500: "INTERNAL_ERROR",
 };
 
-export const refusal = (status: number, message = "refused"): Response =>
-  json({ error: { code: CODES[status] ?? "ERROR", message } }, status);
+export const refusal = (status: number, message = "refused", code?: string): Response =>
+  json({ error: { code: code ?? CODES[status] ?? "ERROR", message } }, status);
 
 export const summary = (over: Partial<FirmClientSummary> = {}): FirmClientSummary => ({
   needs_you: 0,
@@ -87,11 +93,43 @@ export const member = (over: Partial<FirmMember> & { user_id: string }): FirmMem
   ...over,
 });
 
+export const link = (over: Partial<FirmLink> & { id: string }): FirmLink => ({
+  kind: "MEMBER",
+  firm_role: over.kind === "CLIENT" ? null : "STAFF",
+  note: null,
+  created_at: "2026-12-24T06:00:00Z",
+  expires_at: "2026-12-31T06:00:00Z",
+  ...over,
+});
+
+export const waiting = (
+  over: Partial<FirmInboxItem> & { key: string; workspace: FirmInboxItem["workspace"] },
+): FirmInboxItem => ({
+  kind: "approval",
+  id: over.key,
+  title: "Approve a bill",
+  detail: null,
+  who: "Asha Verma",
+  created_at: "2026-12-25T06:00:00Z",
+  expires_at: null,
+  amount: null,
+  currency: null,
+  readable: null,
+  rule: null,
+  waiting_reason: { code: "approval", words: "A person must approve it." },
+  decide: { kind: "none", why: "" },
+  open: null,
+  record: null,
+  ...over,
+});
+
 export function emptyWorld(): World {
   return {
     firms: [],
     clients: {},
     members: {},
+    links: {},
+    inbox: {},
     assignments: {},
     workspaceFirms: {},
     tenants: [{ tenant_id: OPEN_TENANT, name: "Open books", role: "COMPANY_OWNER" }],
@@ -104,7 +142,13 @@ export function emptyWorld(): World {
 
 const NO_CONTENT = (): Response => new Response(null, { status: 204 });
 
-function answer(world: World, method: string, path: string, body: Call["body"]): Response {
+function answer(
+  world: World,
+  method: string,
+  path: string,
+  body: Call["body"],
+  query: URLSearchParams,
+): Response {
   if (path === "/auth/tenants") {
     return json({ tenant_mappings: world.tenants, active_tenant_context: OPEN_TENANT });
   }
@@ -220,24 +264,43 @@ function answer(world: World, method: string, path: string, body: Call["body"]):
     return NO_CONTENT();
   }
 
+  if (parts[2] === "inbox") {
+    const all = world.inbox[firm] ?? [];
+    const from = Number(query.get("cursor") ?? 0);
+    const to = from + Number(query.get("limit") ?? 50);
+    return json({
+      items: all.slice(from, to),
+      next_cursor: to < all.length ? String(to) : null,
+      count: all.length,
+    });
+  }
+
+  const links = (world.links[firm] ??= []);
+  if (parts[2] === "links" && parts.length === 3 && method === "GET") return json({ links });
   if (parts[2] === "links" && parts.length === 3) {
-    const kind = String(body?.kind);
+    const kind = body?.kind === "MEMBER" ? "MEMBER" : "CLIENT";
+    const made: FirmLink = {
+      id: `link-${links.length + 1}`,
+      kind,
+      firm_role: (body?.firm_role as FirmLink["firm_role"]) ?? null,
+      note: (body?.note as string) ?? null,
+      created_at: "2026-12-25T06:00:00Z",
+      expires_at: "2026-12-28T06:00:00Z",
+    };
+    links.unshift(made);
     return json(
       {
-        link: {
-          id: "link-1",
-          kind,
-          firm_role: body?.firm_role ?? null,
-          note: body?.note ?? null,
-          created_at: "2026-12-25T06:00:00Z",
-          expires_at: "2026-12-28T06:00:00Z",
-        },
+        link: made,
         token: kind === "MEMBER" ? "lmf_member_once" : "lmf_client_once",
       },
       201,
     );
   }
-  if (parts[2] === "links") return NO_CONTENT();
+  if (parts[2] === "links") {
+    if (!links.some((known) => known.id === parts[3])) return refusal(404, "Workspace not found");
+    world.links[firm] = links.filter((known) => known.id !== parts[3]);
+    return NO_CONTENT();
+  }
 
   return refusal(404, `no handler for ${method} ${path}`);
 }
@@ -248,7 +311,7 @@ export async function respond(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
-  const path = new URL(String(input)).pathname;
+  const { pathname: path, searchParams } = new URL(String(input));
   const method = (init.method ?? "GET").toUpperCase();
   const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
   world.calls.push({ method, path, body });
@@ -256,7 +319,7 @@ export async function respond(
   const failure = world.failures[key];
   if (failure) {
     if (!failure.sticky) delete world.failures[key];
-    return refusal(failure.status, failure.message);
+    return refusal(failure.status, failure.message, failure.code);
   }
-  return answer(world, method, path, body);
+  return answer(world, method, path, body, searchParams);
 }

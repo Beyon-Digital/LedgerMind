@@ -211,12 +211,41 @@ const ClientsPage = lazyPage(() =>
 const FirmAttachPage = lazyPage(() =>
   import("../features/firm/FirmAttachPage").then((m) => m.FirmAttachPage),
 );
+const FirmInboxPage = lazyPage(() =>
+  import("../features/firm/FirmInboxPage").then((m) => m.FirmInboxPage),
+);
 const FirmJoinPage = lazyPage(() =>
   import("../features/firm/FirmJoinPage").then((m) => m.FirmJoinPage),
 );
 const FirmTeamPage = lazyPage(() =>
   import("../features/firm/FirmTeamPage").then((m) => m.FirmTeamPage),
 );
+const SetupPage = lazyPage(() => import("../features/setup/SetupPage").then((m) => m.SetupPage));
+const ChartSetupPage = lazyPage(() =>
+  import("../features/setup/ChartSetupPage").then((m) => m.ChartSetupPage),
+);
+const OpeningPage = lazyPage(() =>
+  import("../features/setup/OpeningPage").then((m) => m.OpeningPage),
+);
+const FirmTemplatesPage = lazyPage(() =>
+  import("../features/setup/FirmTemplatesPage").then((m) => m.FirmTemplatesPage),
+);
+const RecurringPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringPage),
+);
+const RecurringNewPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringNewPage),
+);
+const RecurringDetailPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringDetailPage),
+);
+const RemindersPage = lazyPage(() =>
+  import("../features/sending/RemindersPage").then((m) => m.RemindersPage),
+);
+const SenderPage = lazyPage(() =>
+  import("../features/sending/SenderPage").then((m) => m.SenderPage),
+);
+const SendPage = lazyPage(() => import("../features/sending/SendPage").then((m) => m.SendPage));
 const JoinPage = lazyPage(() => import("../features/workspace/JoinPage").then((m) => m.JoinPage));
 const WorkspacePage = lazyPage(() =>
   import("../features/workspace/WorkspacePage").then((m) => m.WorkspacePage),
@@ -290,6 +319,10 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
     if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
     return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
   }
+  const sending = path.match(/^\/app\/money\/invoices\/([^/]+)\/send$/);
+  if (sending) return <SendPage headerId={decodeURIComponent(sending[1] ?? "")} />;
+  const recurring = path.match(/^\/app\/sales\/recurring\/(?!new$)([^/]+)$/);
+  if (recurring) return <RecurringDetailPage id={decodeURIComponent(recurring[1] ?? "")} />;
   // Quotes and credits use the invoice screens under their own addresses.
   const sibling = path.match(
     /^\/app\/(?:sales\/(?:quotes|credit-notes)|purchases\/vendor-credits)\/(?!new$)([^/]+)(?:\/(review|issued|edit))?$/,
@@ -372,12 +405,30 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <JoinPage />;
     case "/app/firm":
       return <ClientsPage />;
+    case "/app/firm/inbox":
+      return <FirmInboxPage />;
     case "/app/firm/team":
       return <FirmTeamPage />;
     case "/app/firm/attach":
       return <FirmAttachPage />;
     case "/app/firm/join":
       return <FirmJoinPage />;
+    case "/app/firm/templates":
+      return <FirmTemplatesPage />;
+    case "/app/setup":
+      return <SetupPage />;
+    case "/app/setup/chart":
+      return <ChartSetupPage />;
+    case "/app/setup/opening":
+      return <OpeningPage />;
+    case "/app/sales/recurring":
+      return <RecurringPage />;
+    case "/app/sales/recurring/new":
+      return <RecurringNewPage />;
+    case "/app/sales/reminders":
+      return <RemindersPage />;
+    case "/app/settings/sender":
+      return <SenderPage />;
     case "/app/settings":
       return <SettingsPage />;
     // ── Sales, purchases and banking ──

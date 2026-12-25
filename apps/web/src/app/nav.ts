@@ -84,10 +84,12 @@ export const SECTIONS: Section[] = [
   HOME,
   section("sales", "Sales", "money-in", [
     { label: "Invoices", href: "/app/money/incoming" },
+    { label: "Recurring invoices", href: "/app/sales/recurring" },
     { label: "Quotes", href: "/app/sales/quotes" },
     { label: "Sales orders", href: "/app/tools/sales" },
     { label: "Payments received", href: "/app/sales/payments" },
     { label: "Credit notes", href: "/app/sales/credit-notes" },
+    { label: "Reminders", href: "/app/sales/reminders", search: "Payment reminders" },
     { label: "Projects", href: "/app/tools/projects" },
   ]),
   section("purchases", "Purchases", "money-out", [
@@ -120,6 +122,7 @@ export const SECTIONS: Section[] = [
     { label: "Journal entries", href: "/app/tools/journal" },
     { label: "Close books", href: "/app/tools/close" },
     { label: "Fixed assets", href: "/app/tools/assets" },
+    { label: "Setup", href: "/app/setup" },
   ]),
   // Returns and tax setup share one screen, which has its own tabs.
   { id: "tax", label: "Tax", icon: "tax", href: "/app/tools/tax", pages: [] },
@@ -274,6 +277,7 @@ export function searchablePages(sections = SECTIONS): SearchEntry[] {
         ["AI settings", settingsHref("ai"), "Copilot model autonomy"],
         ["AI activity", settingsHref("ai", "activity"), "Copilot log"],
         ["Automations", settingsHref("ai", "automations"), "rules reminders"],
+        ["Sender details", "/app/settings/sender", "logo address bank UPI invoice"],
         ["Email-in", settingsHref("email"), "mailbox"],
         ["Appearance", settingsHref("appearance"), "theme dark light"],
         ["Audit log", settingsHref("audit"), "trail approvals"],

@@ -83,6 +83,8 @@ describe("where the firm screens sit", () => {
     for (const path of [
       "/app/firm",
       "/app/firm/team",
+      "/app/firm/inbox",
+      "/app/firm/templates",
       "/app/firm/clients/t1",
       "/app/firm/attach",
     ]) {
@@ -93,7 +95,7 @@ describe("where the firm screens sit", () => {
   });
 
   it("gives each sub screen a Back that goes to Clients, and Clients none on a wide screen", () => {
-    for (const path of ["/app/firm/team", "/app/firm/clients/t1"]) {
+    for (const path of ["/app/firm/team", "/app/firm/inbox", "/app/firm/clients/t1"]) {
       expect(showsBack(path, "", false), path).toBe(true);
       expect(showsBack(path, "", true), path).toBe(true);
       expect(parentScreen(path), path).toBe("/app/firm");
@@ -130,6 +132,11 @@ describe("the firm addresses", { timeout: 20_000 }, () => {
   it("opens Team at /app/firm/team", async () => {
     mount(<RoutePage path="/app/firm/team" />, "/app/firm/team");
     expect(await screen.findByRole("table", { name: "Rao & Co team" }, FETCHED)).toBeVisible();
+  });
+
+  it("opens the firm inbox at /app/firm/inbox", async () => {
+    mount(<RoutePage path="/app/firm/inbox" />, "/app/firm/inbox");
+    expect(await screen.findByText("Nothing waiting in any client.", {}, FETCHED)).toBeVisible();
   });
 
   it("opens the attach page at /app/firm/attach", async () => {
