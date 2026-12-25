@@ -58,7 +58,7 @@ These are catalog operations, like workspace membership: they are not finance co
 
 ## Workspace must be named (5.2)
 
-`auth.rs` keeps the oldest-membership fallback for GraphQL and `/ws/chat` (golden fixtures). The v2 finance and `/api/v1/copilot/*` handlers call a variant that answers 400 `workspace_required` when no workspace is named and the caller has more than one assignment. Callers checked first: web (`accounting-api.ts` always sends it), mobile (fixed in 5.3), the local runtime (one user, one tenant), MCP.
+`auth.rs` keeps the oldest-membership fallback for GraphQL and `/ws/chat` (golden fixtures). The v2 finance and `/api/v1/copilot/*` handlers call a variant that answers 403 `workspace_required` when no workspace is named and the caller can open more than one workspace. Callers checked first: web (`accounting-api.ts` always sends it), mobile (fixed in 5.3), the local runtime (one user, one tenant), MCP.
 
 ## Screens
 

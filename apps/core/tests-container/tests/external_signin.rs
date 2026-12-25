@@ -133,6 +133,61 @@ async fn tenants(router: &axum::Router, token: &str) -> StatusCode {
         .status()
 }
 
+/// A REST route that resolves the caller's workspace: the answer's status
+/// and body, with or without a workspace named.
+async fn preferences(
+    router: &axum::Router,
+    token: &str,
+    workspace: Option<Uuid>,
+) -> (StatusCode, String) {
+    let mut request = Request::builder()
+        .method("GET")
+        .uri("/api/v1/preferences")
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(workspace) = workspace {
+        request = request.header("x-tenant-id", workspace.to_string());
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(axum::body::Body::empty()).unwrap())
+        .await
+        .expect("responds");
+    let status = response.status();
+    let bytes = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn company(registry: &DbRegistry, owner: Uuid, issuer: &str, name: &str) -> Uuid {
+    use core_lib::finance::identity::{self, OrganizationTarget, ProvisionCompanyRequest};
+    identity::provision_company(
+        registry,
+        owner,
+        issuer,
+        &format!("signin-{}", name.replace(' ', "-")),
+        &ProvisionCompanyRequest {
+            organization: OrganizationTarget::New {
+                name: format!("{name} Group"),
+            },
+            entity_display_name: name.to_string(),
+            preferences: core_lib::workspaces::Preferences {
+                base_currency: "INR".into(),
+                country: "IN".into(),
+                fiscal_year_start_month: 4,
+                business_type: "service".into(),
+            },
+            accounting_timezone: "UTC".into(),
+            country_pack_version: None,
+        },
+    )
+    .await
+    .expect("provision")
+    .result_tenant_id
+    .expect("tenant")
+}
+
 async fn preflight(router: &axum::Router, origin: &str) -> Option<String> {
     let response = router
         .clone()
@@ -251,4 +306,35 @@ async fn first_sign_in_creates_one_account_with_the_signup_grant() {
         Some("http://127.0.0.1:8480")
     );
     assert_eq!(preflight(&router, "https://evil.example").await, None);
+
+    // a_person_in_several_workspaces_must_name_one: with one workspace the
+    // REST routes answer as before; with two, a request naming none is
+    // refused instead of being answered from the oldest membership.
+    let pat = Uuid::new_v4();
+    let pat_token = issuer.token(json!({"sub": pat}));
+    let first = company(&registry, pat, &issuer.url, "Aster Studio").await;
+    let (status, body) = preferences(&router, &pat_token, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let second = company(&registry, pat, &issuer.url, "Birch Books").await;
+    let (status, body) = preferences(&router, &pat_token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("workspace_required"), "{body}");
+    for workspace in [first, second] {
+        let (status, body) = preferences(&router, &pat_token, Some(workspace)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // The workspace list itself names none and still answers.
+    assert_eq!(tenants(&router, &pat_token).await, StatusCode::OK);
+    // A suspended workspace does not count: one open workspace is unambiguous.
+    registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.legal_entity_directory SET status = 'SUSPENDED' \
+             WHERE tenant_id = '{second}'"
+        ))
+        .await
+        .unwrap();
+    let (status, body) = preferences(&router, &pat_token, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

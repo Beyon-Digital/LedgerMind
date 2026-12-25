@@ -587,11 +587,64 @@ pub async fn ensure_account_active(
     }
 }
 
+/// The refusal a request gets when it names no workspace and its caller
+/// belongs to several. Clients match on the leading token.
+pub const WORKSPACE_REQUIRED: &str = "workspace_required: name the workspace with x-tenant-id";
+
+/// How many workspaces a person can open, counted no further than two.
+pub async fn open_workspace_count(
+    registry: &crate::db::DbRegistry,
+    user_id: Uuid,
+) -> Result<i64, AuthError> {
+    let row = registry
+        .catalog
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT count(*)::bigint AS n FROM ( \
+               SELECT 1 FROM global_catalog.tenant_assignments ta \
+               LEFT JOIN global_catalog.users u ON u.id = ta.user_id \
+               WHERE ta.user_id = $1::uuid AND COALESCE(u.is_active, TRUE) \
+                 AND NOT EXISTS (SELECT 1 FROM global_catalog.legal_entity_directory d \
+                                 WHERE d.tenant_id = ta.tenant_id AND d.status = 'SUSPENDED') \
+               LIMIT 2) open",
+            vec![user_id.to_string().into()],
+        ))
+        .await
+        .map_err(|_| unauthorized("Invalid or expired token"))?;
+    row.map(|row| row.try_get::<i64>("", "n"))
+        .transpose()
+        .map_err(|_| unauthorized("Invalid or expired token"))
+        .map(|n| n.unwrap_or(0))
+}
+
+/// [`resolve_external_tenant_context`] for the REST routes: a request that
+/// names no workspace is refused when its caller belongs to several, instead
+/// of being answered from the oldest membership. A person in one workspace is
+/// served as before. GraphQL keeps the fallback (its contract is frozen).
+pub async fn resolve_external_tenant_context_named(
+    verifier: &ExternalVerifier,
+    registry: &crate::db::DbRegistry,
+    token: &str,
+    requested_tenant: Option<&str>,
+) -> Result<TenantContext, AuthError> {
+    resolve_external(verifier, registry, token, requested_tenant, true).await
+}
+
 pub async fn resolve_external_tenant_context(
     verifier: &ExternalVerifier,
     registry: &crate::db::DbRegistry,
     token: &str,
     requested_tenant: Option<&str>,
+) -> Result<TenantContext, AuthError> {
+    resolve_external(verifier, registry, token, requested_tenant, false).await
+}
+
+async fn resolve_external(
+    verifier: &ExternalVerifier,
+    registry: &crate::db::DbRegistry,
+    token: &str,
+    requested_tenant: Option<&str>,
+    must_name_workspace: bool,
 ) -> Result<TenantContext, AuthError> {
     let user = verifier
         .verify(token)
@@ -600,6 +653,10 @@ pub async fn resolve_external_tenant_context(
     ensure_not_revoked(registry, &user).await?;
     let user_id = Uuid::parse_str(user.central_identity_id())
         .map_err(|_| unauthorized("Malformed token claims"))?;
+    let named = requested_tenant.is_some_and(|value| !value.trim().is_empty());
+    if must_name_workspace && !named && open_workspace_count(registry, user_id).await? > 1 {
+        return Err(AuthError::Forbidden(WORKSPACE_REQUIRED));
+    }
 
     let (sql, values) = match requested_tenant.filter(|value| !value.trim().is_empty()) {
         Some(tenant_id) => (

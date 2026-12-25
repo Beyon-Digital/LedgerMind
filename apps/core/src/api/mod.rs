@@ -55,8 +55,13 @@ pub(crate) async fn tenant_context(
                 .and_then(|v| v.to_str().ok());
             let token =
                 bearer_token(headers).ok_or(AuthError::Unauthorized("missing bearer token"))?;
-            auth::resolve_external_tenant_context(verifier, registry, &token, requested_tenant)
-                .await
+            auth::resolve_external_tenant_context_named(
+                verifier,
+                registry,
+                &token,
+                requested_tenant,
+            )
+            .await
         }
         (Some(_), None) => Err(AuthError::ServerMisconfiguration(
             "auth data plane is not configured",
