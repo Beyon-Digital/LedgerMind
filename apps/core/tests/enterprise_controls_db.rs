@@ -527,6 +527,7 @@ async fn a_workspace_is_exported_whole_and_without_secrets() {
     });
     let ctx = context(&world, world.owner).await;
     world.party("Quoted \"Name\", Ltd", "CUSTOMER").await;
+    world.party("=1+1", "CUSTOMER").await;
     world.journal("1000", "3000", "750.0000").await;
     // Two documents: one is there, one has lost its file.
     let (kept, lost) = (Uuid::from_u128(1), Uuid::from_u128(2));
@@ -600,6 +601,8 @@ async fn a_workspace_is_exported_whole_and_without_secrets() {
             .1
     };
     assert!(csv("data/parties.csv").contains("\"Quoted \"\"Name\"\", Ltd\""));
+    let parties = csv("data/parties.csv");
+    assert!(parties.contains("'=1+1") && !parties.contains(",=1+1"));
     assert!(csv("data/book_journal_lines.csv").contains("750.0000"));
     assert!(!books
         .iter()
@@ -616,6 +619,7 @@ async fn a_workspace_is_exported_whole_and_without_secrets() {
     );
     let manifest: Value = serde_json::from_slice(&file("manifest.json").await.unwrap()).unwrap();
     assert_eq!(manifest["contents"]["documents"], 1);
+    assert!(manifest["format"].as_str().unwrap().contains("formula"));
     assert_eq!(
         manifest["contents"]["documents_left_out"][0]["id"],
         json!(lost)

@@ -41,12 +41,13 @@ and on `core-worker`. The worker does one step a pass: tables, then documents
 about 48 MB at a time, then `manifest.json`. Files are under
 `exports/<workspace>/<export>/` and are deleted after 7 days.
 
-Inside: a CSV per table, every value as stored; `access_log.csv` (people, roles
+Inside: a CSV per table; `access_log.csv` (people, roles
 and keys), `members.csv` and `custom_roles.csv`; the documents. Left out, and
 named in the manifest: sealed bank account numbers, sealed AI records (export
 those from the AI activity log), signing secrets, tokens, and redacted or missing
-documents. Text that starts like a formula is not changed, so open the files as
-data.
+documents. Text a spreadsheet would run as a formula, or that starts with `'`, has
+one `'` added in front, and the manifest says so: take one leading `'` off when
+reading the files back, and every value is as stored. Amounts are never changed.
 
 A table that is long goes on in `name-2.csv`. An export that fails five times in
 a row ends as `failed`; the log line is `an export step failed`.
