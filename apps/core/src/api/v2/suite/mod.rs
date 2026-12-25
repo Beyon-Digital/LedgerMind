@@ -8,6 +8,7 @@
 
 pub mod bank_rules;
 pub mod members;
+pub mod payment_runs;
 pub mod reads;
 
 use axum::body::Bytes;
@@ -34,6 +35,13 @@ pub static OPS: &[&str] = &[
     crate::finance::banking::rules::OP_ARCHIVE,
     crate::finance::banking::rules::OP_REORDER,
     crate::finance::banking::rules::OP_APPLY,
+    crate::finance::payment_runs::OP_CREATE,
+    crate::finance::payment_runs::OP_REMOVE_LINE,
+    crate::finance::payment_runs::OP_CANCEL,
+    crate::finance::payment_runs::OP_EXPORT,
+    crate::finance::payment_runs::OP_DOWNLOAD,
+    crate::finance::payment_runs::OP_MARK_RETURNED,
+    crate::finance::payment_runs::OP_STORE_DETAILS,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -301,9 +309,11 @@ async fn categorize_bank_line(
     use crate::finance::quick_entry::{categorize_line, CategorizeSpec, OP_CATEGORIZE};
     wire::command(state, headers, body, OP_CATEGORIZE, |c| {
         Box::pin(async move {
-            // Matching a recorded entry needs neither an account nor a memo.
+            // Matching a recorded entry, or confirming an exported payment,
+            // needs neither an account nor a memo.
             let match_journal_id = c.opt_uuid("match_journal_id")?;
-            let (account_id, memo) = match match_journal_id {
+            let payment_run_line_id = c.opt_uuid("payment_run_line_id")?;
+            let (account_id, memo) = match match_journal_id.or(payment_run_line_id) {
                 Some(_) => (
                     c.opt_uuid("account_id")?,
                     c.opt_string("memo")?.unwrap_or_default(),
@@ -321,6 +331,7 @@ async fn categorize_bank_line(
                 match_journal_id,
                 confirm_separate_entry: wire::opt_bool_field(c.payload, "confirm_separate_entry")?
                     .unwrap_or(false),
+                payment_run_line_id,
             };
             Ok(categorize_line(c.registry, c.ctx, c.key(), spec).await?)
         })
@@ -364,6 +375,7 @@ pub fn router() -> Router<AppState> {
         .merge(reads::router())
         .merge(members::router())
         .merge(bank_rules::router())
+        .merge(payment_runs::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",
             post(store_bank_detail),

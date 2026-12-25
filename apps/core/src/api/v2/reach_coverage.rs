@@ -514,6 +514,10 @@ fn offered_services_never_spawn_tasks() {
         ),
         (
             "banking.line.categorize",
+            include_str!("../../finance/payment_runs/confirm.rs"),
+        ),
+        (
+            "banking.line.categorize",
             include_str!("../../finance/reconciliation/service/categorized.rs"),
         ),
         (

@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A subset of the ISO 20022 message schema pain.001.001.03, written out by hand.
+  It is NOT the official file. Its element order, cardinality and facets were
+  compared on 25 December 2026 with the copy of the ISO schema that the
+  open-source package python-sepaxml publishes, and agree with it.
+
+  It holds the element order, cardinality and simple types of every element the
+  LedgerMind writer uses. Optional elements the writer never writes are left
+  out, which only makes this schema stricter: a document valid here has every
+  mandatory element of the full schema, in its order. Before a bank relies on
+  these files, check one against the official XSD from iso20022.org.
+-->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03"
+           targetNamespace="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03"
+           elementFormDefault="qualified">
+  <xs:element name="Document" type="Document"/>
+  <xs:complexType name="Document">
+    <xs:sequence><xs:element name="CstmrCdtTrfInitn" type="CustomerCreditTransferInitiationV03"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="CustomerCreditTransferInitiationV03">
+    <xs:sequence>
+      <xs:element name="GrpHdr" type="GroupHeader32"/>
+      <xs:element name="PmtInf" type="PaymentInstructionInformation3" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="GroupHeader32">
+    <xs:sequence>
+      <xs:element name="MsgId" type="Max35Text"/>
+      <xs:element name="CreDtTm" type="ISODateTime"/>
+      <xs:element name="NbOfTxs" type="Max15NumericText"/>
+      <xs:element name="CtrlSum" type="DecimalNumber" minOccurs="0"/>
+      <xs:element name="InitgPty" type="PartyIdentification32"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="PaymentInstructionInformation3">
+    <xs:sequence>
+      <xs:element name="PmtInfId" type="Max35Text"/>
+      <xs:element name="PmtMtd" type="PaymentMethod3Code"/>
+      <xs:element name="BtchBookg" type="BatchBookingIndicator" minOccurs="0"/>
+      <xs:element name="NbOfTxs" type="Max15NumericText" minOccurs="0"/>
+      <xs:element name="CtrlSum" type="DecimalNumber" minOccurs="0"/>
+      <xs:element name="PmtTpInf" type="PaymentTypeInformation19" minOccurs="0"/>
+      <xs:element name="ReqdExctnDt" type="ISODate"/>
+      <xs:element name="Dbtr" type="PartyIdentification32"/>
+      <xs:element name="DbtrAcct" type="CashAccount16"/>
+      <xs:element name="DbtrAgt" type="BranchAndFinancialInstitutionIdentification4"/>
+      <xs:element name="ChrgBr" type="ChargeBearerType1Code" minOccurs="0"/>
+      <xs:element name="CdtTrfTxInf" type="CreditTransferTransactionInformation10" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="CreditTransferTransactionInformation10">
+    <xs:sequence>
+      <xs:element name="PmtId" type="PaymentIdentification1"/>
+      <xs:element name="Amt" type="AmountType3Choice"/>
+      <xs:element name="CdtrAgt" type="BranchAndFinancialInstitutionIdentification4" minOccurs="0"/>
+      <xs:element name="Cdtr" type="PartyIdentification32" minOccurs="0"/>
+      <xs:element name="CdtrAcct" type="CashAccount16" minOccurs="0"/>
+      <xs:element name="RmtInf" type="RemittanceInformation5" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="PaymentIdentification1">
+    <xs:sequence>
+      <xs:element name="InstrId" type="Max35Text" minOccurs="0"/>
+      <xs:element name="EndToEndId" type="Max35Text"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="PaymentTypeInformation19">
+    <xs:sequence>
+      <xs:element name="InstrPrty" type="Priority2Code" minOccurs="0"/>
+      <xs:element name="SvcLvl" type="ServiceLevel8Choice" minOccurs="0"/>
+      <xs:element name="LclInstrm" type="LocalInstrument2Choice" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ServiceLevel8Choice">
+    <xs:choice>
+      <xs:element name="Cd" type="ExternalServiceLevel1Code"/>
+      <xs:element name="Prtry" type="Max35Text"/>
+    </xs:choice>
+  </xs:complexType>
+  <xs:complexType name="LocalInstrument2Choice">
+    <xs:choice>
+      <xs:element name="Cd" type="ExternalLocalInstrument1Code"/>
+      <xs:element name="Prtry" type="Max35Text"/>
+    </xs:choice>
+  </xs:complexType>
+  <xs:complexType name="AmountType3Choice">
+    <xs:choice><xs:element name="InstdAmt" type="ActiveOrHistoricCurrencyAndAmount"/></xs:choice>
+  </xs:complexType>
+  <xs:complexType name="ActiveOrHistoricCurrencyAndAmount">
+    <xs:simpleContent>
+      <xs:extension base="ActiveOrHistoricCurrencyAndAmount_SimpleType">
+        <xs:attribute name="Ccy" type="ActiveOrHistoricCurrencyCode" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="PartyIdentification32">
+    <xs:sequence><xs:element name="Nm" type="Max140Text" minOccurs="0"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="CashAccount16">
+    <xs:sequence><xs:element name="Id" type="AccountIdentification4Choice"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="AccountIdentification4Choice">
+    <xs:choice>
+      <xs:element name="IBAN" type="IBAN2007Identifier"/>
+      <xs:element name="Othr" type="GenericAccountIdentification1"/>
+    </xs:choice>
+  </xs:complexType>
+  <xs:complexType name="GenericAccountIdentification1">
+    <xs:sequence><xs:element name="Id" type="Max34Text"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="BranchAndFinancialInstitutionIdentification4">
+    <xs:sequence><xs:element name="FinInstnId" type="FinancialInstitutionIdentification7"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="FinancialInstitutionIdentification7">
+    <xs:sequence>
+      <xs:element name="BIC" type="BICIdentifier" minOccurs="0"/>
+      <xs:element name="ClrSysMmbId" type="ClearingSystemMemberIdentification2" minOccurs="0"/>
+      <xs:element name="Othr" type="GenericFinancialIdentification1" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ClearingSystemMemberIdentification2">
+    <xs:sequence>
+      <xs:element name="ClrSysId" type="ClearingSystemIdentification2Choice" minOccurs="0"/>
+      <xs:element name="MmbId" type="Max35Text"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ClearingSystemIdentification2Choice">
+    <xs:choice>
+      <xs:element name="Cd" type="ExternalClearingSystemIdentification1Code"/>
+      <xs:element name="Prtry" type="Max35Text"/>
+    </xs:choice>
+  </xs:complexType>
+  <xs:complexType name="GenericFinancialIdentification1">
+    <xs:sequence><xs:element name="Id" type="Max35Text"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="RemittanceInformation5">
+    <xs:sequence><xs:element name="Ustrd" type="Max140Text" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>
+  </xs:complexType>
+
+  <xs:simpleType name="Max34Text"><xs:restriction base="xs:string"><xs:minLength value="1"/><xs:maxLength value="34"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Max35Text"><xs:restriction base="xs:string"><xs:minLength value="1"/><xs:maxLength value="35"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Max140Text"><xs:restriction base="xs:string"><xs:minLength value="1"/><xs:maxLength value="140"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Max15NumericText"><xs:restriction base="xs:string"><xs:pattern value="[0-9]{1,15}"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="ExternalServiceLevel1Code"><xs:restriction base="xs:string"><xs:minLength value="1"/><xs:maxLength value="4"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="ExternalLocalInstrument1Code"><xs:restriction base="xs:string"><xs:minLength value="1"/><xs:maxLength value="35"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="ExternalClearingSystemIdentification1Code"><xs:restriction base="xs:string"><xs:minLength value="1"/><xs:maxLength value="5"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="PaymentMethod3Code"><xs:restriction base="xs:string"><xs:enumeration value="CHK"/><xs:enumeration value="TRF"/><xs:enumeration value="TRA"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Priority2Code"><xs:restriction base="xs:string"><xs:enumeration value="HIGH"/><xs:enumeration value="NORM"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="ChargeBearerType1Code"><xs:restriction base="xs:string"><xs:enumeration value="DEBT"/><xs:enumeration value="CRED"/><xs:enumeration value="SHAR"/><xs:enumeration value="SLEV"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="ActiveOrHistoricCurrencyCode"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]{3,3}"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="IBAN2007Identifier"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="BICIdentifier"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]{6,6}[A-Z2-9][A-NP-Z0-9]|[A-Z]{6,6}[A-Z2-9][A-NP-Z0-9][A-Z0-9]{3,3}"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="ActiveOrHistoricCurrencyAndAmount_SimpleType"><xs:restriction base="xs:decimal"><xs:minInclusive value="0"/><xs:fractionDigits value="5"/><xs:totalDigits value="18"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="DecimalNumber"><xs:restriction base="xs:decimal"><xs:fractionDigits value="17"/><xs:totalDigits value="18"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="ISODate"><xs:restriction base="xs:date"/></xs:simpleType>
+  <xs:simpleType name="ISODateTime"><xs:restriction base="xs:dateTime"/></xs:simpleType>
+  <xs:simpleType name="BatchBookingIndicator"><xs:restriction base="xs:boolean"/></xs:simpleType>
+</xs:schema>

@@ -473,26 +473,17 @@ pub async fn approve(
 // release
 // ---------------------------------------------------------------------------
 
-/// `payments.release` — verify the bound approval is still exact, consume
-/// it, claim the staged effect and execute. The live connector parks at
-/// `RELEASE_DISABLED` (never a provider call); the sandbox connector
-/// executes in-tx and records the payment truthfully.
-pub async fn release(
+/// Verify that an approved intent's bound approval is still exact (digest,
+/// operation, source, payee revision, expiry) under the approval's lock, and
+/// spend it. Every way of releasing money goes through here:
+/// `payments.release`, and exporting a payment run. The caller holds the
+/// intent's row lock. Returns the approval and the staged effect.
+pub async fn verify_and_consume(
     tx: &DatabaseTransaction,
     ctx: &crate::finance::authorization::ResolvedExecutionContext,
     inv: &Invocation,
-    spec: &ReleaseSpec,
-) -> Result<IntentOutcome, SettlementError> {
-    let entity = ctx.entity_id();
-    let intent = rows::get_intent_for_update(tx, &spec.intent_id)
-        .await?
-        .ok_or_else(|| SettlementError::not_found("payment_intents", spec.intent_id))?;
-    if intent.entity_id != entity {
-        return Err(SettlementError::not_found(
-            "payment_intents",
-            spec.intent_id,
-        ));
-    }
+    intent: &PaymentIntent,
+) -> Result<(Uuid, Uuid), SettlementError> {
     if intent.lifecycle != IntentLifecycle::Approved {
         return Err(SettlementError::forbidden(format!(
             "lifecycle:{}",
@@ -524,7 +515,7 @@ pub async fn release(
             .await
             .map_err(SettlementError::from)?;
     if approval_row.operation != command::RELEASE
-        || approval_row.source_id.as_deref() != Some(spec.intent_id.to_string().as_str())
+        || approval_row.source_id.as_deref() != Some(intent.intent_id.to_string().as_str())
     {
         return Err(SettlementError::approval_stale("approval_binding_mismatch"));
     }
@@ -544,6 +535,39 @@ pub async fn release(
     approval::consume_binding(tx, ctx, inv, &approval_row)
         .await
         .map_err(SettlementError::from)?;
+    Ok((approval_id, effect_id))
+}
+
+/// `payments.release` — verify the bound approval is still exact, consume
+/// it, claim the staged effect and execute. The live connector parks at
+/// `RELEASE_DISABLED` (never a provider call); the sandbox connector
+/// executes in-tx and records the payment truthfully.
+pub async fn release(
+    tx: &DatabaseTransaction,
+    ctx: &crate::finance::authorization::ResolvedExecutionContext,
+    inv: &Invocation,
+    spec: &ReleaseSpec,
+) -> Result<IntentOutcome, SettlementError> {
+    let entity = ctx.entity_id();
+    let intent = rows::get_intent_for_update(tx, &spec.intent_id)
+        .await?
+        .ok_or_else(|| SettlementError::not_found("payment_intents", spec.intent_id))?;
+    if intent.entity_id != entity {
+        return Err(SettlementError::not_found(
+            "payment_intents",
+            spec.intent_id,
+        ));
+    }
+    // An intent in an open run is released by exporting the run.
+    if let Some(run_id) = crate::finance::payment_runs::guard::open_run_of(tx, intent.intent_id)
+        .await
+        .map_err(SettlementError::storage)?
+    {
+        return Err(SettlementError::forbidden(format!(
+            "in_payment_run:{run_id}"
+        )));
+    }
+    let (approval_id, effect_id) = verify_and_consume(tx, ctx, inv, &intent).await?;
 
     let effect = effects::get(tx, effect_id)
         .await

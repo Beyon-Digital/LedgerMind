@@ -230,6 +230,21 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/banking/preview_rules",
     ),
     (
+        "payments",
+        "run_candidates",
+        "/api/v2/finance/reads/payments/run_candidates",
+    ),
+    (
+        "payments",
+        "list_runs",
+        "/api/v2/finance/reads/payments/list_runs",
+    ),
+    (
+        "payments",
+        "get_run",
+        "/api/v2/finance/reads/payments/get_run",
+    ),
+    (
         "commercial",
         "list_with_status",
         "/api/v2/finance/reads/commercial/list_with_status",
@@ -2132,6 +2147,7 @@ SELECT bank_account_id::text AS bank_account_id, party_id::text AS party_id,
        external_ref_masked, connector, posting_role,
        ledger_account_id::text AS ledger_account_id,
        clearing_account_id::text AS clearing_account_id,
+       (secret_ref IS NOT NULL) AS bank_details_stored,
        status, opened_at, closed_at, row_version
 FROM bank_accounts
 "#;
@@ -3302,7 +3318,8 @@ async fn account_summaries(
 }
 
 /// `banking/review_queue` — lines awaiting review, newest first. Each carries
-/// `rule_suggestion`: the bank rule that wins it, or null.
+/// `rule_suggestion` (the bank rule that wins it, or null) and
+/// `payment_suggestions` (the exported payments it could confirm, best first).
 async fn review_queue(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3327,6 +3344,7 @@ async fn review_queue(
             let mut page = finish(items, limit, &["booking_date", "bank_line_id"]);
             if let Some(items) = page["items"].as_array_mut() {
                 crate::finance::banking::rules::store::suggest(tx, r.entity(), items).await?;
+                crate::finance::payment_runs::confirm::suggest(tx, r.entity(), items).await?;
             }
             Ok(page)
         })
@@ -3389,6 +3407,91 @@ async fn preview_rules(
             crate::api::v2::suite::bank_rules::preview(tx, r.entity(), rule, candidate, &mut page)
                 .await?;
             Ok(page)
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// payment runs
+// ---------------------------------------------------------------------------
+
+const PAYMENT_RUN_READ: &[&str] = &[
+    cap::PAYMENT_PREPARE,
+    cap::PAYMENT_APPROVE,
+    cap::PAYMENT_RELEASE,
+    cap::PAYMENT_RECORD,
+    cap::AUDIT_READ,
+];
+
+/// `payments/run_candidates` — approved payments in no run, grouped by pay
+/// date, bank account and currency, with totals per vendor and the reason
+/// beside each payment that cannot go in a file.
+async fn run_candidates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let items = rows(
+                tx,
+                crate::finance::payment_runs::store::CANDIDATES,
+                crate::finance::payment_runs::store::CANDIDATES_ORDER,
+                vec![
+                    s(r.entity().to_string()),
+                    opt(None),
+                    DbValue::BigInt(Some(crate::finance::payment_runs::store::MAX_CANDIDATES)),
+                ],
+            )
+            .await?;
+            let groups = crate::finance::payment_runs::store::grouped(items)?;
+            Ok(json!({ "groups": groups }))
+        })
+    })
+    .await
+}
+
+/// `payments/list_runs` — payment runs, newest first.
+async fn list_runs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["DRAFT", "EXPORTED", "CLOSED", "CANCELLED"],
+            )?;
+            let items = rows(
+                tx,
+                crate::finance::payment_runs::store::RUNS,
+                crate::finance::payment_runs::store::RUNS_ORDER,
+                vec![s(r.entity().to_string()), opt(status), opt(None)],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `payments/get_run` — one run with its lines and totals per vendor. Account
+/// numbers are the masked displays only.
+async fn get_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let id = r.q_uuid_req("run_id")?;
+            Ok(crate::finance::payment_runs::store::shown(tx, r.entity(), id).await?)
         })
     })
     .await
@@ -3720,6 +3823,21 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             crate::finance::banking::rules::store::list_sql(),
             crate::finance::banking::rules::store::LIST_ORDER,
         ),
+        (
+            "run_candidates",
+            crate::finance::payment_runs::store::CANDIDATES.to_string(),
+            crate::finance::payment_runs::store::CANDIDATES_ORDER,
+        ),
+        (
+            "list_runs",
+            crate::finance::payment_runs::store::RUNS.to_string(),
+            crate::finance::payment_runs::store::RUNS_ORDER,
+        ),
+        (
+            "get_run_lines",
+            crate::finance::payment_runs::store::LINES.to_string(),
+            crate::finance::payment_runs::store::LINES_ORDER,
+        ),
         ("status_totals", status_totals_sql(), "currency, bucket"),
         (
             "search_records_documents",
@@ -3883,6 +4001,12 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/banking/preview_rules",
             get(preview_rules),
         )
+        .route(
+            "/api/v2/finance/reads/payments/run_candidates",
+            get(run_candidates),
+        )
+        .route("/api/v2/finance/reads/payments/list_runs", get(list_runs))
+        .route("/api/v2/finance/reads/payments/get_run", get(get_run))
         .route(
             "/api/v2/finance/reads/commercial/list_with_status",
             get(list_with_status),

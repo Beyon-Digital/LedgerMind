@@ -123,6 +123,7 @@ fn every_person_only_entrypoint_guards_first() {
     let suggestions = include_str!("../../copilot/suggestions.rs");
     let autonomy = include_str!("../workflow/autonomy.rs");
     let inbox = include_str!("../workflow/inbox.rs");
+    let payment_runs = include_str!("../payment_runs/service.rs");
     for (source, name) in [
         (activity, "undo"),
         (activity, "acknowledge"),
@@ -130,6 +131,12 @@ fn every_person_only_entrypoint_guards_first() {
         (suggestions, "reject"),
         (autonomy, "apply_preset"),
         (inbox, "mark_seen"),
+        (payment_runs, "download"),
+        (payment_runs, "mark_returned"),
+        (payment_runs, "store_account_details"),
+        // Not in the list: exporting is a floor operation, which the gate
+        // refuses by its own rule, but a service principal must not pass here.
+        (payment_runs, "export"),
     ] {
         let body = function_body(source, name);
         let open = body.find("{\n").expect("body opens") + 2;
@@ -145,14 +152,17 @@ fn every_person_only_entrypoint_guards_first() {
 /// The entrypoints above are the whole list: a new person-only operation is a
 /// new row here and a new guard test.
 #[test]
-fn the_person_only_list_names_the_six_guarded_commands() {
+fn the_person_only_list_names_the_guarded_commands() {
     assert_eq!(
         PERSON_ONLY_OPS,
         &[
             "agent.activity.acknowledge",
             "agent.activity.undo",
             "agent.suggestion.reject",
+            "banking.account.store_details",
             "journal.reverse",
+            "payments.run.download",
+            "payments.run.mark_returned",
             "workflow.inbox.mark_seen",
             "workflow.policy.apply_preset"
         ]

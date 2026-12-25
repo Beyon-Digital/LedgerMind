@@ -185,6 +185,21 @@ pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
         reason: "what a person has seen is that person's own",
         in_words: "Mark your notifications as seen",
     },
+    Excluded {
+        covers: Covers::Exactly("payments.run.download"),
+        reason: "a payment file holds full account numbers; a person downloads it",
+        in_words: "Download a payment file",
+    },
+    Excluded {
+        covers: Covers::Exactly("payments.run.mark_returned"),
+        reason: "saying that the bank returned a payment needs a person",
+        in_words: "Say that the bank did not make a payment",
+    },
+    Excluded {
+        covers: Covers::Exactly("banking.account.store_details"),
+        reason: "bank account numbers are entered by a person",
+        in_words: "Enter or change your own bank account numbers",
+    },
 ];
 
 /// Operations an AI-originated call may never perform, whatever any policy set
@@ -201,9 +216,10 @@ pub fn excluded_reason(operation: &str) -> Option<&'static str> {
 pub const FLOOR_EXAMPLES: &[&str] = &["payments.release", "tax.return.gst.mark_filed"];
 
 /// Operations whose outcome can never be ALLOW (ADR-0011 floor rules):
-/// releasing a payment and marking a tax return as filed.
+/// releasing a payment (one at a time, or by exporting a payment file) and
+/// marking a tax return as filed.
 pub fn is_floor_operation(operation: &str) -> bool {
-    operation == "payments.release"
+    matches!(operation, "payments.release" | "payments.run.export")
         || (operation.starts_with("tax.return.")
             && (operation.ends_with(".file")
                 || operation.ends_with(".filed")
@@ -1793,6 +1809,7 @@ mod tests {
         ) {
             for op in [
                 "payments.release".to_string(),
+                "payments.run.export".to_string(),
                 format!("tax.return.{suffix}.mark_filed"),
                 format!("tax.return.{suffix}.file"),
             ] {
