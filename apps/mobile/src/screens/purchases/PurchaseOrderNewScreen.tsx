@@ -37,10 +37,11 @@ import {
   type OrderForm,
   type OrderLineDraft,
 } from "../../lib/purchase-orders";
-import { CURRENCIES, isRefusal, useAttemptKey } from "../../lib/purchases";
+import { CURRENCIES, isRefusal } from "../../lib/purchases";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { Field, Loading } from "./shared";
+import { useEntryKey } from "../../lib/attempt-key";
 
 const KINDS = [
   { value: "GOODS", label: "Goods" },
@@ -75,7 +76,7 @@ export function PurchaseOrderNewScreen(): React.JSX.Element {
     lines: [blankOrderLine(0)],
   }));
   const [submitted, setSubmitted] = useState(false);
-  const attempt = useAttemptKey("po-create");
+  const attempt = useEntryKey("po-create");
 
   const currency = values.currency ?? preferences.data?.base_currency ?? null;
   const form: OrderForm = { ...values, currency };
@@ -90,13 +91,13 @@ export function PurchaseOrderNewScreen(): React.JSX.Element {
   const save = useMutation({
     meta: { success: "Purchase order created" },
     mutationFn: () =>
-      createPurchaseOrder(form, bookId as string, attempt.for(form)),
+      createPurchaseOrder(form, bookId as string, attempt.key()),
     onSuccess: async (poId) => {
-      attempt.settled();
+      attempt.settle();
       await client.invalidateQueries({ queryKey: orderKeys.root(tenant) });
       router.replace(`/purchases/orders/${poId}` as never);
     },
-    onError: (error) => attempt.settled(error),
+    onError: (error) => attempt.settle(error),
   });
 
   const title = "New purchase order";

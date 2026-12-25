@@ -29,12 +29,11 @@ import {
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
-import { attemptKey } from "../../lib/attempt-key";
+import { answered, attemptKey } from "../../lib/attempt-key";
 import { usePrimaryBook } from "../../lib/finance";
 import { fetchMatch, matchNeedsDecision } from "../../lib/payments";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import {
-  CommandRefused,
   acceptRule,
   confirmSuggestedMatch,
   matchRecordedEntry,
@@ -97,7 +96,7 @@ function LineCard({
         invalidateLedgerWrites(client, tenant),
       ]),
     onError: (error) => {
-      if (error instanceof CommandRefused) key.current = null;
+      if (answered(error)) key.current = null;
     },
   });
 
@@ -121,7 +120,7 @@ function LineCard({
         invalidateLedgerWrites(client, tenant),
       ]),
     onError: (error) => {
-      if (error instanceof CommandRefused) matchKey.current = null;
+      if (answered(error)) matchKey.current = null;
       if (oneStepRefusal(error) === "unmatchable")
         void client.invalidateQueries({
           queryKey: workspaceKeys.banking(tenant),
@@ -143,7 +142,7 @@ function LineCard({
         invalidateLedgerWrites(client, tenant),
       ]),
     onError: (error) => {
-      if (error instanceof CommandRefused) ruleKey.current = null;
+      if (answered(error)) ruleKey.current = null;
     },
   });
   const busy = confirm.isPending || match.isPending || accept.isPending;

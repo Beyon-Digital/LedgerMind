@@ -94,7 +94,11 @@ export function PaymentSentScreen(): React.JSX.Element {
             <SectionTitle
               icon="payments"
               title={settled ? "Recorded" : "Waiting"}
-              aside={<Badge tone={settled ? "success" : "info"}>{intent.lifecycle}</Badge>}
+              aside={
+                <Badge tone={settled ? "success" : "info"}>
+                  {intent.lifecycle}
+                </Badge>
+              }
             />
             <View style={{ marginTop: 10 }}>
               {intent.total_amount ? (

@@ -29,9 +29,9 @@ export interface ExpenseDraft {
     media?: MediaObject;
     evidenceId?: string;
   } | null;
-  /** The last try and its key. A try whose answer was lost may have been
-   * recorded, so sending the same expense again must carry the same key. */
-  attempt: { payload: string; key: string } | null;
+  /** The key of a try whose answer was lost: it may have been recorded, so
+   * sending the expense again must carry the same key. */
+  attempt: { key: string } | null;
 }
 
 export interface InvoiceDraft {
@@ -41,6 +41,8 @@ export interface InvoiceDraft {
   dueDate: string;
   memo: string;
   lines: { description: string; quantity: string; unit_price: string }[];
+  /** The key of a try whose answer was lost, as on an expense. */
+  attempt?: string | null;
 }
 
 export type DraftValues = ExpenseDraft | InvoiceDraft;
@@ -217,6 +219,8 @@ export function forgetDeviceDrafts(): Promise<void> {
 export function unreachable(error: unknown): boolean {
   if (!error) return false;
   if (error instanceof ApiError)
-    return error.kind === "network" || error.status >= 500;
+    return (
+      error.kind === "network" || !(error.status < 500 || error.status === 501)
+    );
   return error instanceof TypeError;
 }

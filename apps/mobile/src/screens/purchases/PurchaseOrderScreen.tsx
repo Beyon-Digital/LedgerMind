@@ -48,7 +48,6 @@ import {
   type PoLineRow,
   type ReceiptRow,
 } from "../../lib/purchase-orders";
-import { useAttemptKey } from "../../lib/purchases";
 import { stale, workspaceKeys } from "../../lib/query";
 import { fmtDate, fmtDateTime } from "../../lib/workbench";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -58,6 +57,7 @@ import {
   RejectOrderSheet,
 } from "./OrderSheets";
 import { confirm, Loading } from "./shared";
+import { useEntryKey } from "../../lib/attempt-key";
 
 interface Part<T> {
   data?: T[];
@@ -150,17 +150,17 @@ export function PurchaseOrderScreen(): React.JSX.Element {
   });
   const [open, setOpen] = useState<Open>(null);
   const [done, setDone] = useState<string | null>(null);
-  const attempt = useAttemptKey("po-command");
+  const attempt = useEntryKey("po-command");
 
   const command = useMutation({
     mutationFn: (what: "submit" | "approve" | "cancel") => {
-      const attemptFor = attempt.for([what, id]);
+      const attemptFor = attempt.key(what);
       if (what === "submit") return submitPurchaseOrder(id, attemptFor);
       if (what === "cancel") return cancelPurchaseOrder(id, attemptFor);
       return decidePurchaseOrder(id, "APPROVE", null, attemptFor);
     },
     onSuccess: async (_result, what) => {
-      attempt.settled();
+      attempt.settle(undefined, what);
       setDone(
         what === "submit"
           ? "Order submitted for approval."
@@ -172,7 +172,7 @@ export function PurchaseOrderScreen(): React.JSX.Element {
         queryKey: workspaceKeys.tenant(tenant),
       });
     },
-    onError: (error) => attempt.settled(error),
+    onError: (error, what) => attempt.settle(error, what),
   });
 
   const refresh = () => {

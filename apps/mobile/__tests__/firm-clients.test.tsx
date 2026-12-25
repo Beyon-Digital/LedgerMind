@@ -8,15 +8,25 @@ import {
   type FirmClientSummary,
 } from "@finops/api-client";
 
-import { asOf, clientMatches, clientStatus, closeWords } from "../src/lib/firm";
+import {
+  asOf,
+  clientMatches,
+  clientStatus,
+  closeWords,
+  overdueFigures,
+} from "../src/lib/firm";
 import { selectWorkspace } from "../src/lib/workspace";
 import { ClientsScreen } from "../src/screens/firm/ClientsScreen";
+import { FirmInboxScreen } from "../src/screens/firm/FirmInboxScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
+import { needItem } from "../test-support/surface-fixtures";
 
 const mockReplace = jest.fn();
+const mockPush = jest.fn();
 jest.mock("expo-router", () => ({
+  useLocalSearchParams: () => ({}),
   useRouter: () => ({
-    push: jest.fn(),
+    push: mockPush,
     replace: mockReplace,
     canGoBack: () => true,
   }),
@@ -106,7 +116,7 @@ const CLIENTS: FirmClient[] = [
       receivables_overdue_total: "120000.5000",
       payables_overdue_count: 2,
       payables_overdue_total: "45000.0000",
-      close_state: "2026-11-30",
+      close_state: "CLOSED_TO:2026-11-30",
     }),
   }),
   client("c3", "Mehta Steel"),
@@ -162,15 +172,91 @@ describe("a client's status, in words", () => {
   it("words the close state and the summary's age", () => {
     // The date is written the way the phone writes dates.
     const closed = /^Closed to (30 Nov|Nov 30,) 2026$/;
-    expect(closeWords("2026-11-30")).toMatch(closed);
-    expect(closeWords("CLOSED:2026-11-30")).toMatch(closed);
+    expect(closeWords("CLOSED_TO:2026-11-30")).toMatch(closed);
     expect(closeWords("OPEN")).toBe("Books open");
-    expect(closeWords("IN_PROGRESS")).toBe("Close in progress");
     expect(closeWords(null)).toBeNull();
+    // Nothing is claimed from a state this app does not know.
+    for (const odd of ["CLOSED", "2026-11-30", "CLOSED_TO:", "SOON"])
+      expect(closeWords(odd)).toBeNull();
     expect(
       asOf("2026-12-24T09:30:00Z", new Date("2026-12-26T10:00:00Z")),
     ).toMatch(/^As of (24 Dec|Dec 24)$/);
     expect(asOf("not a date")).toBe("");
+  });
+});
+
+describe("overdue money", () => {
+  it("is one figure for each currency, never added together", () => {
+    const rupees = {
+      currency: "INR",
+      receivables_overdue_count: 1,
+      receivables_overdue_total: "500.0000",
+      payables_overdue_count: 0,
+      payables_overdue_total: "0.0000",
+    };
+    const figures = overdueFigures(
+      summary({
+        receivables_overdue_count: 3,
+        receivables_overdue_total: "500.0000",
+        by_currency: [
+          rupees,
+          {
+            ...rupees,
+            currency: "USD",
+            receivables_overdue_count: 2,
+            receivables_overdue_total: "70.0000",
+            payables_overdue_count: 1,
+            payables_overdue_total: "9.0000",
+          },
+        ],
+      }),
+    );
+    expect(figures.map((f) => [f.label, f.total, f.currency])).toEqual([
+      ["Receivables overdue (1)", "500.0000", "INR"],
+      ["Receivables overdue (2)", "70.0000", "USD"],
+      ["Payables overdue (1)", "9.0000", "USD"],
+    ]);
+  });
+});
+
+describe("the firm inbox", () => {
+  const waiting = (tenant_id: string, name: string, patch = {}) => ({
+    ...needItem({ key: "approval:a1", title: "Approve a bill", ...patch }),
+    workspace: { tenant_id, name },
+  });
+  it("names each row's client, and opens the record in that client's books", async () => {
+    jest.spyOn(firmApi, "inbox").mockResolvedValue({
+      items: [
+        waiting("c1", "Arora Foods", {
+          open: { href_kind: "bill", id: "b1" },
+        }),
+        // The same key in another workspace is another thing.
+        waiting("c2", "Blue Kite Studio", { open: null }),
+      ],
+      next_cursor: null,
+      count: 2,
+    });
+    mountScreen(<FirmInboxScreen />);
+    fireEvent.press(
+      await screen.findByLabelText("Approve a bill, Arora Foods"),
+    );
+    expect(selectWorkspace).toHaveBeenLastCalledWith("c1");
+    expect(mockPush).toHaveBeenLastCalledWith("/money/bills/b1");
+    fireEvent.press(screen.getByLabelText("Approve a bill, Blue Kite Studio"));
+    expect(selectWorkspace).toHaveBeenLastCalledWith("c2");
+    // With no record of its own it is decided in that workspace's Inbox.
+    expect(mockPush).toHaveBeenLastCalledWith("/tasks");
+    expect(screen.getByText("2 waiting")).toBeTruthy();
+  });
+
+  it("says when nothing waits", async () => {
+    jest
+      .spyOn(firmApi, "inbox")
+      .mockResolvedValue({ items: [], next_cursor: null, count: 0 });
+    mountScreen(<FirmInboxScreen />);
+    expect(
+      await screen.findByText("Nothing waiting in any client"),
+    ).toBeTruthy();
   });
 });
 

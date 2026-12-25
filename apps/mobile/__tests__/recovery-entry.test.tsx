@@ -137,7 +137,7 @@ describe("the way to the recovery screens", () => {
     fireEvent.press(screen.getByRole("button", { name: "Request" }));
     await waitFor(() => expect(mockPush).toHaveBeenCalled());
     expect(mockPush.mock.calls[0]![0]).toContain(
-      "/recovery/unknown?op=procurement.requisition.create&key=req-",
+      "/recovery/unknown?op=procurement.requisition.create&key=requisition-",
     );
   });
 

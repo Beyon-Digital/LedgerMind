@@ -24,13 +24,13 @@ import {
   createVendorCredit,
   listCreditableBills,
   purchaseKeys,
-  useAttemptKey,
 } from "../../lib/purchases";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader } from "../money/api";
 import { todayIsoDate } from "../money/model";
 import { confirm, Field, Loading } from "./shared";
+import { useEntryKey } from "../../lib/attempt-key";
 
 const REASON_MAX = 255;
 
@@ -43,7 +43,7 @@ export function VendorCreditNewScreen(): React.JSX.Element {
   const [billId, setBillId] = useState("");
   const [reason, setReason] = useState("");
   const [date, setDate] = useState(() => todayIsoDate());
-  const attempt = useAttemptKey("vendor-credit");
+  const attempt = useEntryKey("vendor-credit");
 
   const scope = useQuery({
     queryKey: workspaceKeys.capabilities(tenant),
@@ -77,10 +77,10 @@ export function VendorCreditNewScreen(): React.JSX.Element {
         reason: reason.trim(),
         accountingDate: date,
       };
-      return createVendorCredit(input, attempt.for(input));
+      return createVendorCredit(input, attempt.key());
     },
     onSuccess: async () => {
-      attempt.settled();
+      attempt.settle();
       await Promise.all([
         client.invalidateQueries({
           queryKey: purchaseKeys.moneyOut(tenant),
@@ -93,7 +93,7 @@ export function VendorCreditNewScreen(): React.JSX.Element {
       router.replace("/purchases/vendor-credits" as never);
     },
     onError: (error) => {
-      attempt.settled(error);
+      attempt.settle(error);
       void header.refetch();
     },
   });

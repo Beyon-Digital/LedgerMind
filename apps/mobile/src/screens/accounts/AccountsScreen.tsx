@@ -15,10 +15,10 @@ import {
   TileGrid,
 } from "@finops/ui-native";
 
-import { accountingApi } from "../../lib/api";
 import {
   listBookAccounts,
   postJournalEntry,
+  upsertAccount,
   usePrimaryBook,
 } from "../../lib/finance";
 import { activeTenantId } from "../../lib/workspace";
@@ -29,6 +29,7 @@ import { Sheet } from "../../components/sheet";
 import { accountTypeIcon } from "../../lib/row-icons";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { formatMoney } from "@finops/api-client";
+import { useEntryKey } from "../../lib/attempt-key";
 
 const ACCOUNT_TYPES = [
   { value: "ASSET", label: "Asset" },
@@ -55,14 +56,18 @@ function NewAccountSheet({
   const [type, setType] = useState<AccountType>("ASSET");
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
+  const entry = useEntryKey("account");
   const save = useMutation({
     mutationFn: (spec: {
       account_number: string;
       account_name: string;
       account_type: string;
-    }) => accountingApi.upsertAccount(spec),
-    onSuccess: () =>
-      invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
+    }) => upsertAccount(spec, entry.key()),
+    onSuccess: () => {
+      entry.settle();
+      return invalidateLedgerWrites(queryClient, activeTenantId() ?? "default");
+    },
+    onError: (reason) => entry.settle(reason),
   });
   const submit = async () => {
     setError("");
@@ -165,17 +170,18 @@ function JournalEntrySheet({
   ]);
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
+  const entry = useEntryKey("journal.post");
   const post = useMutation({
-    // journal.post through the v2 command path — the idempotency key is
-    // derived from the canonical payload, so a retry of THIS entry always
-    // replays the receipt instead of double-posting.
     mutationFn: (spec: {
       description: string;
       accounting_date: string;
       lines: { account_number: string; debit: string; credit: string }[];
-    }) => postJournalEntry(activeTenantId() ?? "default", bookId, spec),
-    onSuccess: () =>
-      invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
+    }) => postJournalEntry(bookId, spec, entry.key()),
+    onSuccess: () => {
+      entry.settle();
+      return invalidateLedgerWrites(queryClient, activeTenantId() ?? "default");
+    },
+    onError: (reason) => entry.settle(reason),
   });
   const updateLine = (index: number, patch: Partial<EntryLine>) =>
     setLines((current) =>

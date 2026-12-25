@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,10 +14,11 @@ import {
   TextField,
   useTheme,
 } from "@finops/ui-native";
-import { ApiError, formatAmount, formatMoney } from "@finops/api-client";
+import { formatAmount, formatMoney } from "@finops/api-client";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { useCan } from "../../lib/items";
+import { orderRefusal } from "../../lib/purchase-orders";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { recoveryRoute } from "../../lib/settings";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -36,6 +37,8 @@ import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import { OrdersList } from "../purchases/OrdersList";
+import { useEntryKey } from "../../lib/attempt-key";
+import { recorded } from "../../lib/finance";
 
 const isUuid = (v: string) =>
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
@@ -57,7 +60,7 @@ function RequestSheet({
   const router = useRouter();
   const tenant = useActiveTenant();
   const queryClient = useQueryClient();
-  const attemptKey = useRef("");
+  const entry = useEntryKey("requisition");
   const [currency, setCurrency] = useState("INR");
   const [description, setDescription] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -68,29 +71,30 @@ function RequestSheet({
 
   const submit = useMutation({
     mutationFn: async () => {
-      const idempotencyKey = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      attemptKey.current = idempotencyKey;
-      return createRequisition(
-        {
-          book_id: bookId,
-          currency: currency.trim(),
-          needed_by: neededBy.trim() || null,
-          justification: justification.trim() || null,
-          lines: [
-            {
-              line_kind: "GOODS",
-              description: description.trim(),
-              quantity: quantity.trim(),
-              estimated_unit_price: unitPrice.trim() || "0.0000",
-            },
-          ],
-        },
-        idempotencyKey,
-        // The command claim binds the book through the `x-book-id` header.
-        { headers: { "x-book-id": bookId } },
+      return recorded(
+        await createRequisition(
+          {
+            book_id: bookId,
+            currency: currency.trim(),
+            needed_by: neededBy.trim() || null,
+            justification: justification.trim() || null,
+            lines: [
+              {
+                line_kind: "GOODS",
+                description: description.trim(),
+                quantity: quantity.trim(),
+                estimated_unit_price: unitPrice.trim() || "0.0000",
+              },
+            ],
+          },
+          entry.key(),
+          // The command claim binds the book through the `x-book-id` header.
+          { headers: { "x-book-id": bookId } },
+        ),
       );
     },
     onSuccess: (result) => {
+      entry.settle();
       const receipt = result.receipt;
       const ids = [
         ((receipt?.business_ids ?? {}) as Record<string, unknown>)
@@ -108,16 +112,13 @@ function RequestSheet({
       void invalidateLedgerWrites(queryClient, tenant);
     },
     onError: (e) => {
-      setError(
-        e instanceof ApiError
-          ? `${e.code ?? "error"}: ${e.message}`
-          : queryError(e),
-      );
+      setError(orderRefusal(e, "The request was not sent."));
       const recovery = recoveryRoute(e, {
         operation: "procurement.requisition.create",
-        idempotencyKey: attemptKey.current,
+        idempotencyKey: entry.held() ?? "",
         back: "/procurement",
       });
+      entry.settle(e);
       if (recovery) {
         // The sheet is a modal: it would stay over the recovery screen.
         onClose();

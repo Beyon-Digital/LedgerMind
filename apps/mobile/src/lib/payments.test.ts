@@ -38,8 +38,7 @@ describe("payments.approve payload", () => {
   });
 });
 
-describe("intentStage", () => {
-});
+describe("intentStage", () => {});
 
 describe("parseTargets / isPaymentApproval / extractUuid", () => {
   it("keeps only well-shaped targets", () => {

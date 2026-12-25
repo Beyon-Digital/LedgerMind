@@ -6,7 +6,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   blankGstDraft,
   blankGstRecord,
-  commandIdempotencyKey,
   gstApi,
   gstReviewPackage,
   parseGstRecords,
@@ -38,6 +37,7 @@ import {
   GstAdvanceNative,
   GstAdvanceSummaryNative,
 } from "./GstAdvanceNative";
+import { answered, attemptKey } from "../../lib/attempt-key";
 const STEPS = ["Add records", "Check questions", "Review totals", "Export"];
 const STEP_ICONS = ["plus", "search", "accounting", "send"] as const;
 const KIND_ICONS = {
@@ -134,16 +134,21 @@ function Editor({
   async function save() {
     pending.current ??= {
       input: JSON.parse(JSON.stringify(input)) as GstDraftInput,
-      key: commandIdempotencyKey(`gst-draft:${tenant}`, input),
+      key: attemptKey("gst-draft"),
     };
-    const result = await gstApi.save(
-      pending.current.input,
-      pending.current.key,
-    );
-    if (result.receipt.state !== "SUCCEEDED")
+    const result = await gstApi
+      .save(pending.current.input, pending.current.key)
+      .catch((error: unknown) => {
+        // A refusal is final for its key; a lost answer goes again with it.
+        if (answered(error)) pending.current = null;
+        throw error;
+      });
+    if (result.receipt.state !== "SUCCEEDED") {
+      pending.current = null;
       throw new Error(
         "Draft was not saved. Check access and reload the latest revision.",
       );
+    }
     const draft = await gstApi.draft(period);
     if (!draft)
       throw new Error(

@@ -11,6 +11,7 @@ import {
   type JsonRecord,
   type JsonValue,
 } from "@finops/api-client";
+import { Refused } from "./attempt-key";
 
 // ---------------------------------------------------------------------------
 // Wire rows
@@ -301,7 +302,7 @@ export async function runCommand(
 }
 
 /** A recorded refusal: the next try is a new attempt with a new key. */
-export class CommandRefused extends Error {}
+export class CommandRefused extends Refused {}
 
 /** The longest memo either one-step entry takes. */
 export const MEMO_MAX = 255;

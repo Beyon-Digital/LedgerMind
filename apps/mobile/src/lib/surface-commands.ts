@@ -12,10 +12,10 @@ import {
   type JsonRecord,
 } from "@finops/api-client";
 
-import { attemptKey } from "./attempt-key";
+import { Refused, attemptKey } from "./attempt-key";
 
 /** A command that answered but did not succeed, with the reason the server gave. */
-export class CommandRefused extends Error {
+export class CommandRefused extends Refused {
   constructor(readonly reason: string) {
     super(reason);
     this.name = "CommandRefused";

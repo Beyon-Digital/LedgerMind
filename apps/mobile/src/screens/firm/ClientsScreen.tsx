@@ -48,6 +48,7 @@ import {
   clientStatus,
   closeWords,
   firmKeys,
+  overdueFigures,
   useFirms,
   type ClientFilter,
   type ClientStatus,
@@ -186,24 +187,13 @@ function ClientCard({
               value={String(summary.bank_lines_to_review)}
             />
           ) : null}
-          {summary.receivables_overdue_count > 0 ? (
+          {overdueFigures(summary).map((figure) => (
             <Figure
-              label={`Receivables overdue (${summary.receivables_overdue_count})`}
-              value={formatMoney(
-                summary.receivables_overdue_total,
-                summary.currency,
-              )}
+              key={figure.key}
+              label={figure.label}
+              value={formatMoney(figure.total, figure.currency)}
             />
-          ) : null}
-          {summary.payables_overdue_count > 0 ? (
-            <Figure
-              label={`Payables overdue (${summary.payables_overdue_count})`}
-              value={formatMoney(
-                summary.payables_overdue_total,
-                summary.currency,
-              )}
-            />
-          ) : null}
+          ))}
           {footer ? (
             <NText variant="caption" color={colors.textTertiary}>
               {footer}
@@ -299,17 +289,29 @@ export function ClientsScreen(): React.JSX.Element {
       route="/firm"
       measure="list"
       title="Clients"
-      headerActions={
-        list.length > 1
+      headerActions={[
+        ...(list.length > 1
           ? [
               {
-                icon: "group",
+                icon: "group" as const,
                 label: "Switch firm",
                 onPress: () => setChoosing(true),
               },
             ]
-          : undefined
-      }
+          : []),
+        ...(all.length > 0
+          ? [
+              {
+                icon: "inbox" as const,
+                label: "Firm inbox",
+                onPress: () =>
+                  router.push(
+                    `/firm/inbox?firm=${encodeURIComponent(firmId)}` as never,
+                  ),
+              },
+            ]
+          : []),
+      ]}
       scrollProps={{
         refreshControl: (
           <RefreshControl

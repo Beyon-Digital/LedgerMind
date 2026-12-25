@@ -22,7 +22,6 @@ import { usePrimaryBook } from "../../lib/finance";
 import {
   moneyOutReads,
   registerClaim,
-  submissionKey,
   submitClaim,
   type ClaimLineInput,
   type ClaimReceiptInput,
@@ -31,6 +30,8 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { expenseCategoryIcon } from "../../lib/row-icons";
+import { useEntryKey } from "../../lib/attempt-key";
+import { recorded } from "../../lib/finance";
 
 const CATEGORIES = ["TRAVEL", "MEALS", "SUPPLIES", "SOFTWARE", "OTHER"];
 
@@ -121,6 +122,8 @@ export function ExpenseScreen(): React.JSX.Element {
     setReceiptName(picked.name);
   };
 
+  const entry = useEntryKey("expense-claim");
+  const saved = React.useRef<{ content: string; claimId: string } | null>(null);
   const submit = async () => {
     if (!book.data) return;
     setBusy(true);
@@ -144,32 +147,45 @@ export function ExpenseScreen(): React.JSX.Element {
         paid_by: line.paid_by,
         amount: line.amount,
       }));
-      const registered = await registerClaim(
-        {
-          employee_party_id: employeePartyId.trim(),
-          book_id: book.data,
-          claim_reference: claimReference.trim(),
-          report_date: reportDate,
-          currency,
-          memo: memo || null,
-          lines: claimLines,
-          receipts,
-        },
-        submissionKey("expenses.claim.register", { ref: claimReference }),
+      const spec = {
+        employee_party_id: employeePartyId.trim(),
+        book_id: book.data,
+        claim_reference: claimReference.trim(),
+        report_date: reportDate,
+        currency,
+        memo: memo || null,
+        lines: claimLines,
+        receipts,
+      };
+      // Registered but not submitted yet: only the second step is left.
+      const content = JSON.stringify({ ...spec, receipts: receiptName });
+      if (saved.current?.content !== content) {
+        const registered = recorded(
+          await registerClaim(spec, entry.key("register")),
+        );
+        entry.settle(undefined, "register");
+        const claimId = (
+          registered.receipt.result as { claim?: { claim_id?: string } } | null
+        )?.claim?.claim_id;
+        if (!claimId)
+          throw new Error("The claim was saved. Find it in Expenses.");
+        saved.current = { content, claimId };
+      }
+      const { claimId } = saved.current!;
+      recorded(
+        await submitClaim(
+          claimId,
+          policy.data?.name ?? "DEFAULT",
+          reportDate,
+          entry.key("submit"),
+        ),
       );
-      const claim =
-        (registered.receipt.result as { claim?: { claim_id?: string } })
-          ?.claim ?? {};
-      const claimId = claim.claim_id ?? "";
-      if (!claimId) throw new Error("Claim registered without an id");
-      await submitClaim(
-        claimId,
-        policy.data?.name ?? "DEFAULT",
-        reportDate,
-        submissionKey("expenses.claim.submit", { claimId }),
-      );
-      router.push(`/tools/expense/${claimId}/submitted` as never);
+      entry.settle(undefined, "submit");
+      saved.current = null;
+      router.replace(`/tools/expense/${claimId}/submitted` as never);
     } catch (reason) {
+      entry.settle(reason, "register");
+      entry.settle(reason, "submit");
       setNotice(reason instanceof Error ? reason.message : "Submit failed.");
     } finally {
       setBusy(false);

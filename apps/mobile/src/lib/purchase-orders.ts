@@ -12,6 +12,7 @@ import {
   runPurchaseCommand,
 } from "./purchases";
 import { workspaceKeys } from "./query";
+import { CHANGED_AFTER_RECORDING, changedAfterRecording } from "./attempt-key";
 
 // ---------------------------------------------------------------------------
 // exact decimals (the server's rounding: money to four places, halves to even)
@@ -885,6 +886,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
 /** The sentence for a refused order or receipt command. The server's machine
  * reason is never shown. */
 export function orderRefusal(error: unknown, fallback: string): string {
+  if (changedAfterRecording(error)) return CHANGED_AFTER_RECORDING;
   const text = error instanceof Error ? error.message : "";
   const rule = RULES.find(([pattern]) => pattern.test(text));
   if (rule) return rule[1];
