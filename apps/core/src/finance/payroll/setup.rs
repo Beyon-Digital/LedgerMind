@@ -7,7 +7,8 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{access, done, lock, parsed};
+use super::liabilities::{self, Authority};
+use super::{access, done, lock, parsed, pay};
 use crate::accounting::service::{insert_chart_account, AccountSpec};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{capability as cap, ResolvedExecutionContext};
@@ -219,6 +220,50 @@ async fn resolve(
     }
 }
 
+/// An account that still holds what is owed stays: paying it from another would
+/// leave both wrong for good.
+async fn settled(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    new: &BTreeMap<&str, String>,
+) -> Result<(), CommandError> {
+    let Some(before) = row(tx, CURRENT, vec![id(&entity_id)]).await? else {
+        return Ok(());
+    };
+    let moved = |role: Role| {
+        text(&before["account_map"], role.as_str())
+            .is_some_and(|account| new.get(role.as_str()).map(String::as_str) != Some(account))
+    };
+    let mut owing = Vec::new();
+    if moved(Role::SalaryPayable) {
+        pay::lock_owed(tx, entity_id).await?;
+        let all = pay::owed(tx, entity_id).await?;
+        if all.iter().any(|o| !o.outstanding.is_zero()) {
+            owing.push(Role::SalaryPayable);
+        }
+    }
+    let authorities: Vec<Authority> = Authority::ALL
+        .into_iter()
+        .filter(|a| moved(a.role()))
+        .collect();
+    if !authorities.is_empty() {
+        liabilities::lock_paid(tx, entity_id).await?;
+        for authority in authorities {
+            if liabilities::owes(tx, entity_id, authority).await? {
+                owing.push(authority.role());
+            }
+        }
+    }
+    match owing.first() {
+        None => Ok(()),
+        Some(role) => Err(CommandError::new(
+            "FORBIDDEN",
+            format!("account_still_owed_from:{}", role.as_str()),
+            "pay what is owed from the present account first",
+        )),
+    }
+}
+
 /// `payroll.settings.save`.
 pub async fn save(
     registry: &DbRegistry,
@@ -280,6 +325,7 @@ pub async fn save(
                 let account_id = resolve(tx, &inv.context, *role, choice).await?;
                 map.insert(role.as_str(), account_id.to_string());
             }
+            settled(tx, entity_id, &map).await?;
             // What employees are owed has an account of its own: the balance of it
             // is what is still to be paid (requirement 7.5).
             let payable = map.get(Role::SalaryPayable.as_str());

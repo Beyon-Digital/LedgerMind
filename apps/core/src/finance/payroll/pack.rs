@@ -146,6 +146,7 @@ pub struct Reviewed {
 fn stored(version: String, rows: &[ConfigRow]) -> Result<Reviewed, CommandError> {
     let rules = rows
         .iter()
+        .filter(|row| row.reviewed_by.is_some())
         .map(|row| {
             Ok(Dated {
                 key: row.row_key.clone(),
@@ -157,6 +158,9 @@ fn stored(version: String, rows: &[ConfigRow]) -> Result<Reviewed, CommandError>
             })
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
+    if overlap(&rules).is_some() {
+        return Err(CommandError::dependency("payroll_rules_overlap"));
+    }
     Ok(Reviewed { version, rules })
 }
 
@@ -207,6 +211,11 @@ pub async fn review(
             let day = today(tx, entity_id).await?;
             install::install_reviewed_pack_tx(tx, entity_id, &manifest(bundle), &reviewer, day)
                 .await?;
+            // Installing leaves a suspended version suspended: say so.
+            let used = in_use(tx, entity_id).await?.map(|r| r.version);
+            if used.as_ref() != Some(&bundle.version) {
+                return Err(CommandError::forbidden("payroll_rules_suspended"));
+            }
             Ok(done(
                 "extension_packs",
                 "PAYROLL_RULES",

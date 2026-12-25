@@ -293,6 +293,9 @@ This section overrides the rest of this document where they differ.
 
 - **Income-tax schedules are in payroll's own pack** (`payroll.in-statutory.in`, rows `salary.<regime>.<tax-year>`), not in `tax.in-tds.in`. No withholding pack is bundled: the pages that state the section rates refused us, so there is nothing to add rows to, and a pack with salary rows and no sections would show every workspace a withholding pack that withholds nothing. The rows have the shape of requirement 1.8 and can move when that pack exists. Preparing a run therefore does not ask for a withholding registration (requirement 1.2).
 - **Figures are off until a person reviews them.** `payroll.rules.review` installs the bundled version through the extension registry with that person as the reviewer. Nothing is seeded (this replaces requirement 1.3 and Property 4). `payroll/rules` shows each figure with its source, marked approximate.
+- **Only payroll changes payroll's figures.** The general extension commands, which ask for `policy:manage`, refuse a pack whose id starts with `payroll.`, and a row nobody reviewed is not read.
+- **An account that still holds what is owed cannot be changed** in the settings, or a payment would leave the old one and the new one both wrong.
+- **Anything that would change a line after approval sends the run back**, a warning included: adding somebody's bank details after approval is refused at posting with `run_basis_moved`.
 - **A run follows the figures in use when it is prepared or computed again**, and is posted with the version it is pinned to.
 - **A state we have no figures for is a warning** (`pt_figures_missing`), not "no tax": no official list of states without professional tax was found. The category `EXEMPT` is for a person the state exempts.
 - **The PF administrative charge is left out** and every line of a PF member says so (`pf_admin_charge_left_out`), until an official figure is found.

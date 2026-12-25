@@ -52,7 +52,7 @@ impl Authority {
         Authority::ALL.into_iter().find(|a| a.as_str() == raw)
     }
 
-    fn role(self) -> Role {
+    pub(super) fn role(self) -> Role {
         match self {
             Authority::Pf => Role::PfPayable,
             Authority::Esi => Role::EsiPayable,
@@ -130,6 +130,21 @@ pub(super) async fn standing(
     }
 }
 
+/// Whether anything is outstanding, or paid in excess, for any month.
+pub(super) async fn owes(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    authority: Authority,
+) -> Result<bool, CommandError> {
+    for found in rows(tx, LIABILITIES, vec![id(&entity_id)]).await? {
+        let left: Decimal = parsed(&found, "outstanding")?;
+        if found["authority"] == authority.as_str() && !left.is_zero() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `payroll/liabilities` — by month, each with the day it is due where the
 /// figures in use say one.
 pub(super) async fn show(
@@ -148,6 +163,11 @@ pub(super) async fn show(
         });
         item["due_date"] = json!(due_date);
     }
+    // Soonest first; those without a known day after them, by month.
+    items.sort_by_key(|i| {
+        let of = |key: &str| i[key].as_str().unwrap_or("9999").to_string();
+        (of("due_date"), of("period_month"))
+    });
     let payments = rows(tx, PAYMENTS, vec![id(&entity_id), most.into()]).await?;
     Ok(json!({"items": items, "payments": payments}))
 }

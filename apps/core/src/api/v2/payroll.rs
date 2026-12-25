@@ -548,12 +548,18 @@ fn amounts(v: &Value, field: &str) -> Result<BTreeMap<String, rust_decimal::Deci
     let Some(found) = v.get(field).filter(|f| !f.is_null()) else {
         return Ok(BTreeMap::new());
     };
-    found
+    let mut out = BTreeMap::new();
+    for code in found
         .as_object()
         .ok_or_else(|| ApiErr::invalid_field(field, "expected_object"))?
         .keys()
-        .map(|code| Ok((code.to_uppercase(), wire::money_field(found, code)?)))
-        .collect()
+    {
+        let amount = wire::money_field(found, code)?;
+        if out.insert(code.to_uppercase(), amount).is_some() {
+            return Err(ApiErr::invalid_field(field, "component_named_twice"));
+        }
+    }
+    Ok(out)
 }
 
 async fn assign(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -598,7 +604,8 @@ async fn declare(State(state): State<AppState>, headers: HeaderMap, body: Bytes)
 /// `inputs`, at most `wire::MAX_BATCH_ITEMS`, each `{employee_id, lop_days,
 /// one_offs}`.
 fn inputs(c: &wire::Cmd<'_>) -> Result<BTreeMap<uuid::Uuid, Inputs>, ApiErr> {
-    Ok(c.list("inputs", |v| {
+    let mut out = BTreeMap::new();
+    for (employee, given) in c.list("inputs", |v| {
         Ok((
             wire::uuid_field(v, "employee_id")?,
             Inputs {
@@ -606,9 +613,12 @@ fn inputs(c: &wire::Cmd<'_>) -> Result<BTreeMap<uuid::Uuid, Inputs>, ApiErr> {
                 one_offs: amounts(v, "one_offs")?,
             },
         ))
-    })?
-    .into_iter()
-    .collect())
+    })? {
+        if out.insert(employee, given).is_some() {
+            return Err(ApiErr::invalid_field("inputs", "employee_named_twice"));
+        }
+    }
+    Ok(out)
 }
 
 async fn prepare_run(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {

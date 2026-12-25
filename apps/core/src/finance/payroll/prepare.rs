@@ -203,8 +203,7 @@ fn check_inputs(first: NaiveDate, inputs: &BTreeMap<Uuid, Inputs>) -> Result<(),
         if lop < Decimal::ZERO || lop > days || lop.normalize().scale() > 1 {
             return Err(CommandError::forbidden("lop_days_invalid"));
         }
-        let fine = |a: &Decimal| *a >= Decimal::ZERO && a.normalize().scale() <= 2;
-        if !given.one_offs.values().all(fine) {
+        if !given.one_offs.values().all(|a| structure::plain(*a)) {
             return Err(CommandError::forbidden("amount_invalid"));
         }
     }
@@ -378,7 +377,7 @@ pub async fn adjust(
     let mut lines = Vec::with_capacity(changes.len());
     for (employee_id, mut pay) in changes {
         pay.net = pay.gross - pay.deductions();
-        if pay.amounts().iter().any(|a| a.normalize().scale() > 2) || pay == Pay::default() {
+        if pay.amounts().iter().any(|a| !structure::plain(a.abs())) || pay == Pay::default() {
             return Err(CommandError::forbidden("amount_invalid"));
         }
         if lines.iter().any(|l: &Line| l.employee_id == employee_id) {

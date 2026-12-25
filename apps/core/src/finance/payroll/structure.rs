@@ -28,6 +28,8 @@ pub const OP_DECLARE: &str = "payroll.declaration.revise";
 
 /// Most components one structure holds.
 const MAX_ENTRIES: usize = 40;
+/// Most steps from a share to the fixed amount it rests on.
+const MAX_STEPS: usize = 4;
 
 /// One kind of earning or deduction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +104,16 @@ pub fn check(entries: &[Entry], known: &BTreeMap<String, bool>) -> Result<(), St
         }
         if at.percent_of.is_some() {
             return Err(format!("percent_of_circle:{}", entry.code));
+        }
+        let mut at = entry;
+        for _ in 0..MAX_STEPS {
+            match &at.percent_of {
+                None => break,
+                Some(of) => at = entries.iter().find(|e| e.code == *of).unwrap_or(at),
+            }
+        }
+        if at.percent_of.is_some() {
+            return Err(format!("percent_of_too_deep:{}", entry.code));
         }
     }
     Ok(())
@@ -356,9 +368,12 @@ async fn check_employee(
     .ok_or_else(|| CommandError::not_found("payroll_employees", "unknown"))
 }
 
-/// An amount of rupees and paise, not below zero.
-fn plain(amount: Decimal) -> bool {
-    amount >= Decimal::ZERO && amount.normalize().scale() <= 2
+/// An amount of rupees and paise, not below zero, and no larger than a salary
+/// could be: shares of shares of it still fit a decimal.
+pub(super) fn plain(amount: Decimal) -> bool {
+    amount >= Decimal::ZERO
+        && amount <= Decimal::from(1_000_000_000_i64)
+        && amount.normalize().scale() <= 2
 }
 
 /// `payroll.assignment.revise` input.
@@ -572,6 +587,11 @@ mod tests {
             ("HRA", true),
             ("LTA", true),
             ("LOAN", false),
+            ("A1", true),
+            ("A2", true),
+            ("A3", true),
+            ("A4", true),
+            ("A5", true),
         ]
         .into_iter()
         .map(|(c, e)| (c.to_string(), e))
@@ -603,6 +623,17 @@ mod tests {
                 "percent_of_circle:HRA",
             ),
             (vec![part("HRA", "HRA", 40)], "percent_of_circle:HRA"),
+            (
+                vec![
+                    part("A5", "A4", 10),
+                    part("A4", "A3", 10),
+                    part("A3", "A2", 10),
+                    part("A2", "A1", 10),
+                    part("A1", "BASIC", 10),
+                    fixed("BASIC"),
+                ],
+                "percent_of_too_deep:A5",
+            ),
         ] {
             assert_eq!(of(&entries), Err(why.to_string()));
         }

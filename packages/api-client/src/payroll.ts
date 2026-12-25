@@ -958,6 +958,11 @@ const REASONS: Readonly<Record<string, string>> = {
     "Something changed since this was approved. Withdraw it, compute it again and send it again.",
   statutory_already_paid:
     "An authority was paid for this month. Reverse that payment first.",
+  adjustment_posted_since:
+    "A correction was posted after this. Reverse that first.",
+  account_still_owed_from:
+    "Money is still owed from the present account. Pay it before changing the account.",
+  payroll_rules_suspended: "These figures were switched off.",
   amounts_do_not_match_structure:
     "Give an amount for each fixed part of the salary.",
   account_number_taken: "That account number is in use. Choose another.",

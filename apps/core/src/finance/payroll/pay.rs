@@ -37,6 +37,8 @@ pub struct Owed {
     pub outstanding: Decimal,
     /// Of it, what is already in a payment run that is not finished.
     pub in_payment_run: Decimal,
+    /// Everything recorded as paid and not reversed.
+    pub paid: Decimal,
     pub beneficiary_id: Option<Uuid>,
     pub beneficiary_revision: Option<i64>,
     /// Why a payment run cannot pay them, `None` when it can.
@@ -55,6 +57,7 @@ pub const OWED: &str = "SELECT e.employee_id::text AS employee_id, e.employee_co
         e.party_id::text AS party_id, p.display_name AS employee_name, \
         (COALESCE(n.net, 0) - COALESCE(s.paid, 0))::numeric(28,4)::text AS outstanding, \
         COALESCE(h.held, 0)::numeric(28,4)::text AS in_payment_run, \
+        COALESCE(s.paid, 0)::numeric(28,4)::text AS paid, \
         r.beneficiary_id::text AS beneficiary_id, b.current_revision AS beneficiary_revision, \
         b.account_display AS bank_account, \
         CASE WHEN r.beneficiary_id IS NULL THEN 'no_bank_details' \
@@ -99,6 +102,7 @@ pub async fn owed(tx: &DatabaseTransaction, entity_id: Uuid) -> Result<Vec<Owed>
                 party_id: parsed(r, "party_id")?,
                 outstanding: parsed(r, "outstanding")?,
                 in_payment_run: parsed(r, "in_payment_run")?,
+                paid: parsed(r, "paid")?,
                 beneficiary_id: text(r, "beneficiary_id").and_then(|b| b.parse().ok()),
                 beneficiary_revision: r["beneficiary_revision"].as_i64(),
                 bank_problem: text(r, "bank_problem").map(str::to_string),
@@ -524,6 +528,7 @@ mod tests {
             party_id: Uuid::from_u128(n + 100),
             outstanding: Decimal::new(outstanding, 0),
             in_payment_run: Decimal::new(held, 0),
+            paid: Decimal::ZERO,
             beneficiary_id: None,
             beneficiary_revision: None,
             bank_problem: None,

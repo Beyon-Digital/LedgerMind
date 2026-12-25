@@ -701,6 +701,13 @@ fn property_29_a_register_becomes_the_months_journal() {
                 assert_eq!(*outstanding, Decimal::new(expected, 2));
                 assert_eq!(*held, Decimal::ZERO);
             }
+            // What is owed keeps its account.
+            let mut settings =
+                json!({"expected_revision": w.read("payroll/settings").await["revision"]});
+            settings["accounts"] =
+                json!([{"role": "SALARY_PAYABLE", "account_id": w.account("2802").await}]);
+            let why = w.refused("payroll.settings.save", settings).await;
+            assert_eq!(why, "account_still_owed_from:SALARY_PAYABLE");
             w.reverse(&run).await;
             assert!(w.balances().await.values().all(|b| b.is_zero()));
             assert!(w.outstanding().await.iter().all(|(o, _)| o.is_zero()));
@@ -1384,6 +1391,15 @@ async fn a_month_computed_here_posts_as_it_was_approved() {
         "off until a person has checked them"
     );
     assert_eq!(rules["approximate"], true);
+    // Whoever manages other packs does not reach these.
+    let other = w
+        .refused(
+            "extensions.packs.suspend",
+            json!({"pack_id": "payroll.in-statutory.in", "pack_version": rules["version"],
+                   "reason": "x"}),
+        )
+        .await;
+    assert_eq!(other, "pack_belongs_to_payroll");
     w.run("payroll.rules.review", json!({"version": rules["version"]}))
         .await;
     assert_eq!(
@@ -1504,6 +1520,12 @@ async fn a_month_computed_here_posts_as_it_was_approved() {
         .await;
     let before = w.outstanding().await[0].0;
     w.posted(&run["run_id"]).await;
+    let mut undo = at(&w.run_now(&posted["run_id"]).await);
+    undo["reason"] = json!("Wrong");
+    assert_eq!(
+        w.refused("payroll.run.reverse", undo).await,
+        "adjustment_posted_since"
+    );
     let after = w.outstanding().await[0].0;
     assert_eq!(before - after, Decimal::new(4_000, 0));
     w.finish().await;

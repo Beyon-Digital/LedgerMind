@@ -594,6 +594,8 @@ pub async fn post(
             approval::consume_binding(tx, &inv.context, &inv, &bound).await?;
 
             let sum = lines.iter().fold(Pay::default(), |sum, l| sum.plus(&l.pay));
+            // The accounts stay the ones chosen until this has posted to them.
+            super::lock(tx, "settings", entity_id).await?;
             let settings = setup::current(tx, entity_id)
                 .await?
                 .ok_or_else(|| CommandError::forbidden("payroll_accounts_missing"))?;
@@ -658,6 +660,24 @@ async fn pins(tx: &DatabaseTransaction, run_id: Uuid) -> Result<Value, CommandEr
     .unwrap_or(Value::Null))
 }
 
+/// Why a run cannot be undone: money has gone out on it, or, when none has, a
+/// later correction took some of it back.
+fn cannot_reverse(paid: &str, spent: bool) -> CommandError {
+    if spent {
+        CommandError::new(
+            "FORBIDDEN",
+            paid,
+            "reverse those payments first, or correct the month with an adjustment",
+        )
+    } else {
+        CommandError::new(
+            "FORBIDDEN",
+            "adjustment_posted_since",
+            "reverse the adjustment first",
+        )
+    }
+}
+
 /// `payroll.run.reverse` — the exact opposite of the month's journal. Refused
 /// while anybody has been paid from it, or is about to be.
 pub async fn reverse(
@@ -687,15 +707,11 @@ pub async fn reverse(
                 .map(|o| (o.employee_id, o))
                 .collect();
             for line in lines(tx, run_id).await? {
-                let left = owed
-                    .get(&line.employee_id)
-                    .map_or(Decimal::ZERO, |o| o.outstanding - o.in_payment_run);
+                let now = owed.get(&line.employee_id);
+                let left = now.map_or(Decimal::ZERO, pay::Owed::free);
                 if line.pay.net > Decimal::ZERO && left < line.pay.net {
-                    return Err(CommandError::new(
-                        "FORBIDDEN",
-                        "salary_already_paid",
-                        "reverse the salary payments first, or correct the month in the next one",
-                    ));
+                    let spent = now.is_some_and(|o| o.paid + o.in_payment_run > Decimal::ZERO);
+                    return Err(cannot_reverse("salary_already_paid", spent));
                 }
             }
             // Nor may an authority be left paid more than it is due.
@@ -713,11 +729,8 @@ pub async fn reverse(
                 let (due, paid) =
                     liabilities::standing(tx, entity_id, authority, run.month).await?;
                 if part > Decimal::ZERO && paid > due - part {
-                    return Err(CommandError::new(
-                        "FORBIDDEN",
-                        "statutory_already_paid",
-                        "reverse the payment to the authority first",
-                    ));
+                    let spent = paid > Decimal::ZERO;
+                    return Err(cannot_reverse("statutory_already_paid", spent));
                 }
             }
             let end = month_end(run.month);
