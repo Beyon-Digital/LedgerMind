@@ -132,7 +132,7 @@ fn trigger_row(trigger: Trigger, name: &str, daily_cap: i64, max_runs: i32) -> N
         worker_principal_id: None,
         book_id: None,
         schedule_kind: trigger.schedule_kind(),
-        schedule: if trigger == Trigger::DailySweep {
+        schedule: if trigger.schedule_kind() == ScheduleKind::Daily {
             json!({"hour_utc": 3})
         } else {
             json!({})

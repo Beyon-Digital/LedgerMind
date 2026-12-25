@@ -90,7 +90,7 @@ Rules that span slices:
 
 ## Slice 10 (5f-1): Operator rows, read-only precheck and gated preparation (requirements 10.1 to 10.3a, 10.5, 10.7, 11.1 to 11.3)
 
-- [ ] 10.0 Confirm 2c-2, 2c-3, 2c-4, 2c-7 and 2c-8 are on `main`; re-read their final code and adjust names; confirm a run can park a proposal staged by code (not a model turn) and that a User run-as may bind a declared profile; record the result here.
+- [ ] 10.0 Confirm 2c-2, 2c-3, 2c-4, 2c-7 and 2c-8 are on `main`; re-read their final code and adjust names; confirm a run can park a proposal staged by code (not a model turn) and that a User run-as may bind a declared profile; record the result here. (Checked 25 December 2026: see "slices 9 to 11" in the log.)
 - [ ] 10.1 Migration M6 (trigger-kind CHECK widened behind the name guard).
 - [ ] 10.2 `TriggerKind::TaxReturnPrep`; `validate_action` vocabulary; activation gates (User, `policy:manage`, `entity:manage`).
 - [ ] 10.3 Profile `agent.tax_preparer` and reach grant `tax_returns`; `tax/returns/reach.rs` reach tool (`Review::Policy`, no money, facts include the fingerprint); `tax.return.prepare` decision `Planned` to `Offer`; `validate_profiles` and reach coverage green.
@@ -215,3 +215,33 @@ The design, its decisions and its slices are in `several-gstins-and-late-credit.
 - **Late credit.** `returns/late_credit.rs`. Property 23 (unit), `a_waiting_bill_follows_the_review_and_an_invoice_is_claimed_once` (unit) and `late_credit_is_claimed_once` (DB). `BUILDER_VERSION = 6`. No migration.
 - Statements may be imported for a filed month, so 7.2 above no longer holds for them.
 - No task is ticked: no Rust was compiled or run here.
+
+### 25 December 2026: slices 9 to 11, server side, written, awaiting CI
+
+**10.0, the prerequisites.** Read in the code of `feat/firms-stage-1`:
+
+- 2c-2 (runs a trigger starts), 2c-3 (automation rows and their gates), 2c-4 (the worker lane) and 2c-7 (the daily sweep) are there: `copilot/conversations/{types,dispatch,lane,sweep,store,runner}.rs`, `finance/copilot/enterprise/{agent_triggers,schedules,profiles,service,types}.rs`, migrations `000162` to `000164`.
+- 2c-8, server side, is there: a person's decision on a trigger's proposal runs through `resolve_proposal` and queues a continuation. Its screen was not looked at.
+- **A run could not park a proposal staged by code.** Only the model loop did. `RunnerEngine::own_write` was added for it. A trigger run also always waited for a person, even under an ALLOW; `own_write` executes under one, as requirement 10.3 asks. The document trigger is unchanged.
+- **A User run-as may bind a declared profile.** The binding of a run comes from the profile on its row (`ReachBinding::from_run`) and does not look at `principal_kinds`; the new profile declares `User` all the same.
+
+**What was built.**
+
+- **9.1** `reminder` and `ready` in `tax/returns/operator.rs`. The filing already resolved them (7.3).
+- **10.1** `m20261225_000476_tax_return_trigger`. It stops if the check it replaces is not there.
+- **10.2** `TAX_RETURN_PREP`, daily, `daily_cap` 1 to 10, `reminder_days` (at most four of 1 to 15; 7, 3 and 1 when left out). Turning it on needs a person with `policy:manage` and `entity:manage`.
+- **10.3** Profile `agent.tax_preparer`, group `tax_returns`, tool `tax.prepare_return` (`finance/copilot/reach/tools/tax_return.rs`, beside the other reach tools and not in `tax/returns/`), decision `Offer`.
+- **10.4** `operator.rs`. The daily job makes no run: it raises the reminders and queues one `agent.run` job per return. Each of those is an ordinary first job with its own run, lease and crash rules; the run makes its one gated write and then, if a version was made, the model explains it.
+- **11.1** `get_tax_calendar`, `get_tax_return`, `get_gstr2b_reconciliation` (50 rows a read, 16 KB shown to the model).
+- **11.2** The briefing, and `trigger_model_permits`, which gives the operator's model no reach tool.
+- **Tests.** Properties 16 and 17 (`operator.rs`), 18 (`dispatch.rs`), 19 extended, 22 (its source half in `tax/returns/copilot.rs`; the rest is `p22_the_operator_prepares_under_the_policy`, DB: held and approved, allowed, refused, stale, rejected, no model, the cap, a filing, the daily job). Property 4.1a now covers the activation gate; the lane's own suites cover a suspended row and a person who left.
+
+**Decisions where the spec was silent.**
+
+- A submission counts for a return whatever automation made it, and the same books are never submitted twice: a refused or rejected preparation is not asked again until they change.
+- A reminder is raised for the nearest named day that is not past, so a pass that did not run loses no reminder. The overdue notice may be raised up to 7 days after the due date. The operator looks 4 months back.
+- A preparation that is refused, rejected, lapsed or out of date ends its run with one fixed sentence and no model.
+- A chat may not name the profile `agent.tax_preparer` (`run_shape`). It has a reach grant, so without this a person's chat could have been offered the preparation and recorded it as the automation's.
+- `policy` on a version (`GET reads/tax/return`) names the decision and the policy revision that allowed it, and is empty when a person approved it.
+
+**Open.** 9.2, 9.3 and 10.5 (web and mobile). The three cases of 11.3 in `copilot_evals.rs` were not written: what the model is offered and the missing model are in the DB case, but nothing yet proves that an instruction inside a party's name stays data. No task is ticked: no Rust was compiled or run here.

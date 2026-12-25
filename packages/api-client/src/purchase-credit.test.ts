@@ -64,6 +64,20 @@ describe("purchase credit client", () => {
       url: "/banking/preview_line",
       body: { bank_line_id: "l", hsn_sac: "998314" },
     });
+    const line = {
+      party_id: "p",
+      report_date: "2026-06-15",
+      currency: "INR",
+      amount: "1180.0000",
+      tax_code: "GST18",
+      hsn_sac: "996411",
+    };
+    await purchaseCredit.previewClaimLine(line);
+    expect(sent()).toEqual({
+      url: "/expenses/preview_claim_line",
+      method: "POST",
+      body: line,
+    });
   });
 
   it("reads an issued bill's credit and an advance's tax", async () => {

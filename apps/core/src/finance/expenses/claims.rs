@@ -26,19 +26,23 @@ use crate::finance::commercial::documents::determine::TaxCarry;
 use crate::finance::commercial::documents::digest as doc_digest;
 use crate::finance::commercial::documents::draft_tax::{HeaderTax, TaxDoc};
 use crate::finance::commercial::documents::drafts;
+use crate::finance::commercial::documents::input_credit;
 use crate::finance::commercial::documents::issue;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::{
     DocumentHeader, DocumentKind, DocumentStatus, DraftLineSpec, DraftSpec, IssueSpec,
     LineTaxIntent,
 };
+use crate::finance::commercial::documents::unsaved;
 use crate::finance::commercial::master_data::types::{PartyRoleKind, PartyStatus};
 use crate::finance::commercial::master_data::{beneficiaries, parties};
 use crate::finance::context::AccountingDate;
+use crate::finance::quick_entry::{describe, ensure_total, PurchaseFacts};
 use crate::finance::workflow::types::{
     ApprovalState, ApprovalStepDecision, NewApproval, NewWorkItem, ObservedFacts, PolicyInput,
 };
 use crate::finance::workflow::{approval, policy as p10_policy, workitem};
+use crate::tax::types::TaxMode;
 
 use super::digest;
 use super::error::ExpenseError;
@@ -131,14 +135,15 @@ fn parse_money(raw: &str, field: &str) -> Result<Decimal, ExpenseError> {
 
 fn doc_line(claim_reference: &str, line: &ClaimLine) -> DraftLineSpec {
     DraftLineSpec {
-        catalog_item_id: None,
+        catalog_item_id: line.purchase.catalog_item_id,
         description: format!("{}: {}", line.category, line.description),
         quantity: "1.00000000".to_string(),
         unit_price: crate::render::format_money(&line.amount),
         uom_code: None,
         discount_percent: None,
         tax_code: line.tax_code.clone(),
-        tax_mode: None,
+        // The amount on a receipt includes its tax.
+        tax_mode: line.tax_code.as_ref().map(|_| TaxMode::Inclusive),
         account_id: line.account_id,
         dimension_set_id: None,
         source_line_ref: Some(line.line_id.to_string()),
@@ -149,6 +154,8 @@ fn doc_line(claim_reference: &str, line: &ClaimLine) -> DraftLineSpec {
             carry: Some(TaxCarry::Attested {
                 label: format!("From expense claim {claim_reference}"),
             }),
+            itc_override: line.purchase.itc_override.clone(),
+            hsn_sac: line.purchase.hsn_sac.clone(),
             ..Default::default()
         },
     }
@@ -192,6 +199,91 @@ fn card_draft(claim: &ExpenseClaim, lines: &[ClaimLine], card_party: Uuid) -> Dr
         claim.claim_reference, claim.claim_id
     );
     spec
+}
+
+/// A bill made of a claim owes exactly what was claimed: that is what the
+/// approver sees and what is reimbursed.
+fn ensure_claimed(claimed: &Decimal, gross: Decimal) -> Result<(), ExpenseError> {
+    ensure_total(*claimed, gross).map_err(|e| ExpenseError::forbidden(e.reason()))
+}
+
+/// The gross of a draft's lines.
+async fn draft_gross(
+    tx: &DatabaseTransaction,
+    header: &DocumentHeader,
+) -> Result<Decimal, ExpenseError> {
+    let lines = doc_rows::list_lines(tx, &header.header_id)
+        .await
+        .map_err(ExpenseError::from)?;
+    Ok(lines.iter().map(|l| l.gross_amount).sum())
+}
+
+/// Refuse now what the bill would refuse later, naming the line.
+async fn check_purchase(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    purchase: &PurchaseFacts,
+    tax_code: Option<&str>,
+    ordinal: i32,
+) -> Result<(), ExpenseError> {
+    input_credit::check_code(purchase.catalog_item_id, purchase.hsn_sac.as_deref())
+        .map_err(|why| ExpenseError::forbidden(format!("{why}:{ordinal}")))?;
+    purchase.check(tx, entity_id, tax_code).await.map_err(|e| {
+        ExpenseError::new(
+            e.code(),
+            format!("{}:{ordinal}", e.reason()),
+            e.next_action(),
+        )
+    })
+}
+
+/// What a line would claim and send to cost once its claim posts, worked out by
+/// the line builder, the settlement and the credit rule the bill itself uses.
+pub async fn preview_line(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    spec: &LinePreviewSpec,
+) -> Result<serde_json::Value, ExpenseError> {
+    if spec.amount <= Decimal::ZERO {
+        return Err(ExpenseError::forbidden("line_amount_positive_required"));
+    }
+    let entity_id = ctx.entity_id();
+    let party = parties::get(tx, spec.party_id)
+        .await
+        .map_err(ExpenseError::from)?
+        .filter(|p| p.entity_id == entity_id)
+        .ok_or_else(|| ExpenseError::not_found("parties", spec.party_id))?;
+    check_purchase(tx, entity_id, &spec.purchase, spec.tax_code.as_deref(), 1).await?;
+    let line = ClaimLine {
+        line_id: Uuid::nil(),
+        entity_id,
+        claim_id: Uuid::nil(),
+        ordinal: 1,
+        description: String::new(),
+        expense_date: spec.report_date,
+        category: String::new(),
+        paid_by: PaidBy::Personal,
+        amount: spec.amount,
+        quantity: None,
+        rate_id: None,
+        account_id: None,
+        tax_code: spec.tax_code.clone(),
+        purchase: spec.purchase.clone(),
+        row_version: 1,
+    };
+    let kind = DocumentKind::Bill;
+    let made = unsaved::line(
+        tx,
+        ctx,
+        kind,
+        party.party_id,
+        &spec.report_date,
+        &doc_line("", &line),
+    )
+    .await
+    .map_err(|e| ExpenseError::new(e.code(), e.reason(), e.next_action()))?;
+    ensure_claimed(&spec.amount, made.calc.gross)?;
+    Ok(describe(kind, &spec.currency, &spec.amount, made))
 }
 
 /// A bound draft's deterministic header id — claim-derived so a
@@ -460,6 +552,7 @@ pub async fn register(
         if amount <= Decimal::ZERO {
             return Err(ExpenseError::forbidden("line_amount_positive_required"));
         }
+        check_purchase(tx, entity_id, &ls.purchase, ls.tax_code.as_deref(), ordinal).await?;
         match ls.paid_by {
             PaidBy::Personal => personal_total += amount,
             PaidBy::CompanyCard => card_total += amount,
@@ -482,9 +575,22 @@ pub async fn register(
             rate_id,
             account_id: ls.account_id,
             tax_code: ls.tax_code.clone(),
+            purchase: ls.purchase.clone(),
             row_version: 1,
         });
     }
+    // An answer on credit is a person's, with a reason, from the start.
+    let stated: Vec<DraftLineSpec> = lines
+        .iter()
+        .map(|l| doc_line(&claim_reference, l))
+        .collect();
+    input_credit::check_overrides(
+        &inv.command_id,
+        DocumentKind::Bill,
+        &stated,
+        ctx.principal().kind_str(),
+    )
+    .map_err(|e| ExpenseError::new(e.code(), e.reason(), e.next_action()))?;
 
     // Dedupe on (employee, ref_norm): identical facts → dedupe onto the
     // anchor; different facts → a required conflict WorkItem, no row. A
@@ -972,6 +1078,14 @@ pub async fn submit(
     } else {
         None
     };
+    for (header, claimed) in [
+        (&employee_header, &claim.personal_total),
+        (&card_header, &claim.card_total),
+    ] {
+        if let Some(header) = header {
+            ensure_claimed(claimed, draft_gross(tx, header).await?)?;
+        }
+    }
     let employee_header_id = employee_header.as_ref().map(|h| h.header_id);
     let card_header_id = card_header.as_ref().map(|h| h.header_id);
     let bound_header_version = employee_header
@@ -1470,6 +1584,7 @@ pub async fn post(
         )
         .await
         .map_err(ExpenseError::from)?;
+        ensure_claimed(&claim.personal_total, out.gross_total)?;
         employee_open_item_id = Some(crate::finance::payables::digest::open_item_identity(
             &entity_id, &header_id,
         ));
@@ -1512,6 +1627,7 @@ pub async fn post(
         )
         .await
         .map_err(ExpenseError::from)?;
+        ensure_claimed(&claim.card_total, out.gross_total)?;
         card_open_item_id = Some(crate::finance::payables::digest::open_item_identity(
             &entity_id, &header_id,
         ));

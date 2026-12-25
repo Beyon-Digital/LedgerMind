@@ -321,13 +321,16 @@ pub enum Trigger {
     BankImportCommitted,
     /// The daily sweep of overdue and upcoming work.
     DailySweep,
+    /// The daily pass over the GST returns that are due.
+    TaxReturnPrep,
 }
 
 impl Trigger {
-    pub const ALL: [Trigger; 3] = [
+    pub const ALL: [Trigger; 4] = [
         Trigger::DocumentRegistered,
         Trigger::BankImportCommitted,
         Trigger::DailySweep,
+        Trigger::TaxReturnPrep,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -335,6 +338,7 @@ impl Trigger {
             Self::DocumentRegistered => "DOCUMENT_REGISTERED",
             Self::BankImportCommitted => "BANK_IMPORT_COMMITTED",
             Self::DailySweep => "DAILY_SWEEP",
+            Self::TaxReturnPrep => "TAX_RETURN_PREP",
         }
     }
 
@@ -343,15 +347,16 @@ impl Trigger {
             "DOCUMENT_REGISTERED" => Some(Self::DocumentRegistered),
             "BANK_IMPORT_COMMITTED" => Some(Self::BankImportCommitted),
             "DAILY_SWEEP" => Some(Self::DailySweep),
+            "TAX_RETURN_PREP" => Some(Self::TaxReturnPrep),
             _ => None,
         }
     }
 
     /// The schedule an automation of this trigger must carry: the clock
-    /// starts the sweep, everything else is started by an event.
+    /// starts the two daily passes, everything else is started by an event.
     pub fn schedule_kind(&self) -> ScheduleKind {
         match self {
-            Self::DailySweep => ScheduleKind::Daily,
+            Self::DailySweep | Self::TaxReturnPrep => ScheduleKind::Daily,
             Self::DocumentRegistered | Self::BankImportCommitted => ScheduleKind::Event,
         }
     }

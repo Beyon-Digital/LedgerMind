@@ -239,6 +239,16 @@ impl LineCredit {
     }
 }
 
+/// Whether a line is what somebody else's paper says (an expense claim): the
+/// document's party is who is owed the money, not who supplied it.
+fn is_attested(line: &DocumentLine) -> bool {
+    line.tax_determination
+        .as_ref()
+        .and_then(|record| record.get("outcome"))
+        .and_then(Value::as_str)
+        == Some("attested")
+}
+
 /// The override a saved line holds in its `detail`.
 pub fn stored_override(line: &DocumentLine) -> Option<ItcOverrideSpec> {
     let stored = line.detail.get("itc_override")?;
@@ -305,7 +315,7 @@ pub(super) fn check_codes(
 /// Check the overrides a draft's lines state (requirement 5.4) and note them in
 /// the command's audit row. Each is on a purchase, comes from a person and has
 /// a reason of at least ten characters.
-pub(super) fn check_overrides(
+pub(crate) fn check_overrides(
     header_id: &Uuid,
     kind: DocumentKind,
     specs: &[DraftLineSpec],
@@ -482,7 +492,12 @@ async fn decide(
                             &ItcFacts {
                                 item_category: stamp.tax_category.as_deref(),
                                 hsn_sac: stamp.hsn_sac.as_deref(),
-                                party_treatment: party.treatment.as_deref(),
+                                // Who supplied an attested line is not
+                                // known here.
+                                party_treatment: party
+                                    .treatment
+                                    .as_deref()
+                                    .filter(|_| !is_attested(line)),
                             },
                         )
                         .into()

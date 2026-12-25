@@ -369,7 +369,7 @@ tax.registration.set_default	EXCLUDE
 tax.registration.set_scheme	EXCLUDE
 tax.registration.upgrade	EXCLUDE
 tax.return.mark_filed	FLOOR
-tax.return.prepare	PLANNED
+tax.return.prepare	OFFER
 tax.return.review	EXCLUDE
 tax.return.settle	EXCLUDE
 tax.return.settlement.reverse	EXCLUDE

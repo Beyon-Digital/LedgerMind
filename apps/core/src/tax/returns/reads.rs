@@ -20,7 +20,7 @@ use super::rules::due_date;
 use super::settle::{self, Settlement};
 use super::statement;
 use super::values::{DocKind, Severity};
-use super::{registration, Frequency, Registration, ReturnForm, TaxPeriod};
+use super::{col, registration, stmt, Frequency, Registration, ReturnForm, TaxPeriod};
 use crate::finance::commands::CommandError;
 use crate::media::backend::sha256_hex;
 use crate::tax::gst::valid_gstin;
@@ -273,6 +273,48 @@ fn review_json(review: &Review) -> Value {
     json!({ "version": review.version, "decisions": review.decisions })
 }
 
+/// The policy decision a version was prepared under without a person: which one,
+/// and the revision of the policy set that allowed it. A person who approved a
+/// held preparation leaves none.
+async fn allowed_by(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
+    form: ReturnForm,
+    period: &TaxPeriod,
+    version: i32,
+) -> Result<Value, CommandError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT pd.decision_id::text AS decision_id, pd.policy_revision \
+             FROM tax_return_versions v \
+             JOIN approvals a ON a.consumed_command_id = v.command_id \
+                  AND a.entity_id = v.entity_id AND a.approver_spec->>'decider' = 'policy' \
+             JOIN policy_decisions pd ON pd.entity_id = a.entity_id \
+                  AND pd.decision_id::text = a.policy_versions->>'policy_decision_id' \
+                  AND pd.outcome = 'ALLOW' \
+             WHERE v.entity_id = $1::uuid AND v.registration_id = $2::uuid AND v.form = $3 \
+               AND v.period_start = $4 AND v.period_months = $5::smallint AND v.version = $6",
+            vec![
+                entity_id.to_string().into(),
+                registration_id.to_string().into(),
+                form.as_str().into(),
+                period.start_text().into(),
+                i32::try_from(period.months()).unwrap_or_default().into(),
+                version.into(),
+            ],
+        ))
+        .await
+        .map_err(CommandError::storage)?;
+    match row {
+        None => Ok(Value::Null),
+        Some(row) => Ok(json!({
+            "decision_id": col::<String>(&row, "decision_id")?,
+            "revision": col::<Option<String>>(&row, "policy_revision")?,
+        })),
+    }
+}
+
 /// One return: the version asked for (the latest when none is), whether the
 /// books moved since, what a person decided, and what still stops the export.
 #[allow(clippy::too_many_arguments)]
@@ -313,6 +355,7 @@ pub async fn detail(
     let v = &now.version;
     let p = &v.payload;
     let blocked_by = now.not_ready();
+    let policy = allowed_by(tx, entity_id, &own.id, form, &period, v.version).await?;
     out["version"] = json!({
         "version": v.version,
         "payload_digest": v.payload_digest,
@@ -321,6 +364,7 @@ pub async fn detail(
         "pack_version": v.pack_version,
         "preparer_kind": v.preparer_kind,
         "automation_id": v.automation_id,
+        "policy": policy,
         "prepared_by": v.created_by,
         "prepared_at": v.created_at,
     });

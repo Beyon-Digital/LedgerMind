@@ -78,13 +78,16 @@ pub enum TriggerKind {
     BankImportCommitted,
     /// The daily sweep of overdue and aging work.
     DailySweep,
+    /// The GST return operator: the daily pass, and each return it prepares.
+    TaxReturnPrep,
 }
 
 impl TriggerKind {
-    pub const ALL: [TriggerKind; 3] = [
+    pub const ALL: [TriggerKind; 4] = [
         TriggerKind::DocumentRegistered,
         TriggerKind::BankImportCommitted,
         TriggerKind::DailySweep,
+        TriggerKind::TaxReturnPrep,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -92,6 +95,7 @@ impl TriggerKind {
             TriggerKind::DocumentRegistered => "DOCUMENT_REGISTERED",
             TriggerKind::BankImportCommitted => "BANK_IMPORT_COMMITTED",
             TriggerKind::DailySweep => "DAILY_SWEEP",
+            TriggerKind::TaxReturnPrep => "TAX_RETURN_PREP",
         }
     }
 
@@ -100,6 +104,7 @@ impl TriggerKind {
             "DOCUMENT_REGISTERED" => Some(TriggerKind::DocumentRegistered),
             "BANK_IMPORT_COMMITTED" => Some(TriggerKind::BankImportCommitted),
             "DAILY_SWEEP" => Some(TriggerKind::DailySweep),
+            "TAX_RETURN_PREP" => Some(TriggerKind::TaxReturnPrep),
             _ => None,
         }
     }

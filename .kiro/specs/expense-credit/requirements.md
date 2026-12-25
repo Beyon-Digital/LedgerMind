@@ -31,7 +31,15 @@
 5.1 A read SHALL give, for each line of an issued bill or debit note, the credit frozen on it: the outcome, the rule, the reason, a person's reason, and the amounts claimed and sent to cost.
 5.2 A read SHALL give the income tax a vendor advance would have withheld, worked out by the code that withholds it.
 
+## 6. Expense claims
+
+6.1 A line of `expenses.claim.register` SHALL accept an item or a code and `itc_override`, under requirements 1.1, 1.2, 1.4, 1.5 and 2.1. They SHALL reach the line of the bill the claim makes, and the credit SHALL be decided by the same rule and never by one of its own.
+6.2 The bill's party is the employee or the card provider, who did not supply the purchase. A rule that asks how the supplier is registered SHALL find that unknown, not read it from them.
+6.3 `expenses/preview_claim_line` SHALL say for one line what requirement 3.1 says for an expense, built and decided as the bill's line is.
+6.4 The amount of a line includes its tax. The bill SHALL owe exactly what was claimed, which is what the approver sees; a claim whose bill comes to another amount is refused.
+
 ## Correctness properties
 
 - **Property 1: Preview equals posting.** For any amount, tax code, item, code and override, the claimed and cost amounts previewed equal those on the issued bill's tax rows, and an input the preview refuses the command refuses with the same reason. Validates: Requirements 3.1, 3.2.
+- **Property 3: A claim's line is a bill's line.** Property 1 holds for a line of an expense claim, and the bill owes exactly what was claimed. Validates: Requirements 6.1 to 6.4.
 - **Property 2: Short codes decide nothing.** For any rules and any code, a prefix of the code never gives credit the whole code does not. Validates: Requirements 1.5.

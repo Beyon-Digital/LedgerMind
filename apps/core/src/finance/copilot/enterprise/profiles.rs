@@ -2,7 +2,7 @@
 //!
 //! A profile is a *restriction*, never an authority grant: every gate the
 //! profile applies is subtractive over the shared runtime's own contract
-//! (`sme::contract::TOOLS`) and the caller's resolved context. The five
+//! (`sme::contract::TOOLS`) and the caller's resolved context. The
 //! declared profiles are the whole surface — `profile(id)` is the only
 //! truth the dispatcher consults, so prompt or document content can add
 //! nothing (the A01 injection wall carried onto the profile surface).
@@ -20,6 +20,8 @@
 //!   * `agent.copilot`              — the general chat profile: the reach
 //!     tools (add a party, open a bank account, drafts, a note), each held for
 //!     a person.
+//!   * `agent.tax_preparer`         — the GST return operator: has a return
+//!     prepared under the workspace's policy, and nothing else.
 //!
 //! `validate_profiles()` mechanically proves every declared row satisfies
 //! the subset invariant — the container suite calls it, and `invoke`
@@ -43,6 +45,9 @@ pub const PROFILE_CONTROLLER_REVIEWER: &str = "agent.controller_reviewer";
 /// a desk. It exists for the reach tools (what Copilot may stage for a person's
 /// approval); it is not a command and a service principal never runs as it.
 pub const PROFILE_COPILOT: &str = "agent.copilot";
+/// The GST return operator. It may only have a return prepared, which its own
+/// code stages; the model it runs is offered reads alone.
+pub const PROFILE_TAX_PREPARER: &str = "agent.tax_preparer";
 
 /// `agent_automations` `principal_kinds` — the principal classes a
 /// profile may bind. Agent profiles run as service principals only;
@@ -140,7 +145,7 @@ macro_rules! profile {
     };
 }
 
-/// The declared profile set — five rows, each a strict subset of the
+/// The declared profile set, each row a strict subset of the
 /// shared runtime.
 pub const PROFILES: &[AgentProfile] = &[
     profile!(
@@ -250,6 +255,20 @@ pub const PROFILES: &[AgentProfile] = &[
             capability::JOURNAL_POST,
             capability::JOURNAL_ADJUST,
         ],
+        max_effect: EffectClass::Preview,
+        max_items: MAX_PAGE,
+        budget_rows: 200,
+        principal_kinds: &[PrincipalClass::User],
+    },
+    // It runs as the person who turned it on, never as a service principal.
+    AgentProfile {
+        id: PROFILE_TAX_PREPARER,
+        version: PROFILE_VERSION,
+        domain: "tax",
+        description: "GST return operator — has returns prepared and explains them",
+        tools: &[],
+        modes: &[MODE_ANALYZE, MODE_ACT],
+        capability_ceiling: &[capability::REPORT_EXPORT],
         max_effect: EffectClass::Preview,
         max_items: MAX_PAGE,
         budget_rows: 200,

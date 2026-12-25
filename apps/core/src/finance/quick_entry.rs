@@ -92,7 +92,7 @@ impl PurchaseFacts {
 
     /// Add what was stated to a payload or a result. What was not is left out,
     /// so the digest of every other request stays what it was.
-    fn insert_into(&self, out: &mut Value) {
+    pub(crate) fn insert_into(&self, out: &mut Value) {
         if let Some(id) = self.catalog_item_id {
             out["catalog_item_id"] = json!(id.to_string());
         }
@@ -105,6 +105,36 @@ impl PurchaseFacts {
                 "reason": stated.reason,
             });
         }
+    }
+
+    /// Whether a purchase may state these facts: an answer on credit needs a tax
+    /// code, and an item is one of the workspace's in use.
+    pub(crate) async fn check(
+        &self,
+        tx: &DatabaseTransaction,
+        entity_id: Uuid,
+        tax_code: Option<&str>,
+    ) -> Result<(), CommandError> {
+        if self.itc_override.is_some() && tax_code.is_none() {
+            return Err(CommandError::forbidden("itc_override_needs_a_tax_code"));
+        }
+        let Some(item) = self.catalog_item_id else {
+            return Ok(());
+        };
+        let found = tx
+            .query_one(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT 1 AS found FROM catalog_items \
+                  WHERE entity_id = $1::uuid AND catalog_item_id = $2::uuid \
+                    AND status = 'ACTIVE'",
+                [entity_id.to_string().into(), item.to_string().into()],
+            ))
+            .await
+            .map_err(CommandError::storage)?;
+        if found.is_none() {
+            return Err(CommandError::forbidden("item_not_active"));
+        }
+        Ok(())
     }
 
     /// Whether a recorded result was made with the same facts.
@@ -285,24 +315,10 @@ async fn check(
     if !entry.purchase.is_empty() && (entry.money_in || !as_document) {
         return Err(CommandError::forbidden("purchase_facts_need_a_bill"));
     }
-    if entry.purchase.itc_override.is_some() && entry.tax_code.is_none() {
-        return Err(CommandError::forbidden("itc_override_needs_a_tax_code"));
-    }
-    if let Some(item) = entry.purchase.catalog_item_id {
-        let found = tx
-            .query_one(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
-                "SELECT 1 AS found FROM catalog_items \
-                  WHERE entity_id = $1::uuid AND catalog_item_id = $2::uuid \
-                    AND status = 'ACTIVE'",
-                [ctx.entity_id().to_string().into(), item.to_string().into()],
-            ))
-            .await
-            .map_err(CommandError::storage)?;
-        if found.is_none() {
-            return Err(CommandError::forbidden("item_not_active"));
-        }
-    }
+    entry
+        .purchase
+        .check(tx, ctx.entity_id(), entry.tax_code)
+        .await?;
     Ok(Checked { party, as_document })
 }
 
@@ -342,8 +358,8 @@ fn document_kind(entry: &Entry<'_>) -> DocumentKind {
 }
 
 /// The document must come to exactly the money that moved.
-fn ensure_total(entry: &Entry<'_>, gross: Decimal) -> Result<(), CommandError> {
-    if gross != entry.amount {
+pub(crate) fn ensure_total(amount: Decimal, gross: Decimal) -> Result<(), CommandError> {
+    if gross != amount {
         return Err(CommandError::forbidden(format!(
             "tax_code_changes_total:{}",
             format_money(&gross)
@@ -560,7 +576,7 @@ async fn post_document(
             _ => e.into(),
         }
     })?;
-    ensure_total(entry, issued.gross_total)?;
+    ensure_total(entry.amount, issued.gross_total)?;
     let entity_id = ctx.entity_id();
     let open_item_id = if entry.money_in {
         receivables::digest::open_item_identity(&entity_id, &draft.header_id)
@@ -1191,11 +1207,22 @@ async fn preview(
     let kind = document_kind(entry);
     let spec = document_line(entry, entry.memo);
     let line = unsaved::line(tx, ctx, kind, party.party_id, &entry.date, &spec).await?;
-    ensure_total(entry, line.calc.gross)?;
+    ensure_total(entry.amount, line.calc.gross)?;
+    Ok(describe(kind, entry.currency, &entry.amount, line))
+}
+
+/// A line that is not saved, in the words of every preview of one: its tax, and
+/// for a purchase how much is claimed, how much goes to cost, and why.
+pub(crate) fn describe(
+    kind: DocumentKind,
+    currency: &str,
+    amount: &Decimal,
+    line: unsaved::UnsavedLine,
+) -> Value {
     let mut out = json!({
         "makes": kind.as_str(),
-        "currency": entry.currency,
-        "amount": amount,
+        "currency": currency,
+        "amount": format_money(amount),
         "net": format_money(&line.calc.net),
         "tax_code": line.calc.tax_code,
         // What the supplier charged, and what the business assesses on itself
@@ -1207,14 +1234,14 @@ async fn preview(
             "name": c.name, "rate": c.rate, "tax_amount": format_money(&c.tax_amount),
         })).collect::<Vec<_>>(),
     });
-    if !entry.money_in {
+    if kind == DocumentKind::Bill {
         out["claimed"] = json!(format_money(&line.split.claimed));
         out["to_cost"] = json!(format_money(&line.split.to_cost));
         out["cost"] = json!(format_money(&(line.calc.net + line.split.to_cost)));
         out["why"] = json!(line.split.why);
         out["input_credit"] = json!(line.credit.map(|c| c.to_json()));
     }
-    Ok(out)
+    out
 }
 
 /// `purchases/preview_expense`: what recording this expense would do.

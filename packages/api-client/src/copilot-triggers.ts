@@ -6,6 +6,7 @@ const KIND_WORDS: Record<TriggerKind, string> = {
   DOCUMENT_REGISTERED: "supplier bill uploaded",
   BANK_IMPORT_COMMITTED: "bank import",
   DAILY_SWEEP: "daily review",
+  TAX_RETURN_PREP: "GST return",
 };
 
 export function triggerKindWords(

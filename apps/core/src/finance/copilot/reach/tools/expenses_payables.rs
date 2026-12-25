@@ -452,6 +452,7 @@ fn claim_spec_from(payload: &Value, book_id: Uuid) -> Option<ClaimSpec> {
                 rate_kind: None,
                 account_id: None,
                 tax_code: None,
+                purchase: Default::default(),
             })
         })
         .collect::<Option<Vec<_>>>()?;

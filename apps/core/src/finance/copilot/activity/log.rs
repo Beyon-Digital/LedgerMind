@@ -291,6 +291,7 @@ pub fn operation_words(op: &str) -> String {
         "payments.unapplied.apply" => "Apply a payment to what is owed".to_string(),
         "commercial.party.update" => "Edit a customer or vendor".to_string(),
         "commercial.catalog.upsert" => "Edit an item or its price".to_string(),
+        "tax.return.prepare" => "Prepare a GST return".to_string(),
         other => humanize(other),
     }
 }

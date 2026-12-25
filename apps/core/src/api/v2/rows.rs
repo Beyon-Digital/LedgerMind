@@ -3469,6 +3469,12 @@ impl RowJson for crate::finance::expenses::types::ClaimLine {
             "rate_id": match self.rate_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
             "account_id": match self.account_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
             "tax_code": match self.tax_code { Some(x) => Value::String(x), None => Value::Null },
+            "catalog_item_id": wire::opt_uuid_json(&self.purchase.catalog_item_id),
+            "hsn_sac": self.purchase.hsn_sac,
+            "itc_override": self.purchase.itc_override.map(|o| json!({
+                "outcome": crate::tax::itc::outcome_token(o.outcome),
+                "reason": o.reason,
+            })),
             "row_version": Value::from(self.row_version)
         })
     }

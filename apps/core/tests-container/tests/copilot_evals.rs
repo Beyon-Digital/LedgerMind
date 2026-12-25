@@ -391,6 +391,9 @@ const REACH_COVERED: &[(&str, &str)] = &[
     ("recon.find_matches", "agent.copilot"),
     ("close.check_readiness", "agent.copilot"),
     ("payables.hold_payment", "agent.copilot"),
+    // Staged by the GST return operator's code, never by a model: held, allowed,
+    // refused, stale and rejected in `tests/support/india_gst_returns_cases.rs`.
+    ("tax.prepare_return", "agent.tax_preparer"),
     // The everyday actions: staged, held, approved and stale cases run against
     // real records in `tests/everyday_tools_db.rs`.
     ("ar.issue_invoice", "agent.copilot"),

@@ -21,6 +21,11 @@ use core_lib::finance::commercial::master_data::{
     MasterDataError,
 };
 use core_lib::finance::copilot::{act_gate, presets, reach};
+use core_lib::finance::expenses::service as expenses;
+use core_lib::finance::expenses::types::{
+    ClaimLineSpec, DecideSpec as DecideClaim, LinePreviewSpec, PaidBy, PostSpec as PostClaim,
+    RegisterSpec as RegisterClaim, SubmitSpec as SubmitClaim,
+};
 use core_lib::finance::extensions::manifest::parse_manifest;
 use core_lib::finance::extensions::service as ext;
 use core_lib::finance::extensions::types::{
@@ -3783,6 +3788,256 @@ pub async fn a_vendor_advance_previews_what_it_withholds(reg: &DbRegistry, t: &T
         Err(section),
         advance(reg, t, party, bank, cash, "C1").await.map(|_| ())
     );
+}
+
+// ---------------------------------------------------------------------------
+// Expense claims
+// ---------------------------------------------------------------------------
+
+/// One claim line paid by the employee, tax included.
+fn claimed(amount: Decimal, tax_code: Option<&str>, purchase: &PurchaseFacts) -> ClaimLineSpec {
+    ClaimLineSpec {
+        description: "Taxi and lunch".into(),
+        expense_date: base::date(base::POST_DATE),
+        category: "TRAVEL".into(),
+        paid_by: PaidBy::Personal,
+        amount: Some(core_lib::render::format_money(&amount)),
+        quantity: None,
+        rate_kind: None,
+        account_id: None,
+        tax_code: tax_code.map(str::to_string),
+        purchase: purchase.clone(),
+    }
+}
+
+/// Make the tenant's party an employee who can be reimbursed.
+async fn employ(reg: &DbRegistry, t: &Tenant) {
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "INSERT INTO party_roles (party_role_id, entity_id, party_id, role, opened_command_id) \
+             VALUES ('{}', '{}', '{}', 'PAYEE', '{}')",
+            Uuid::new_v4(),
+            t.ctx.entity_id(),
+            t.party_id,
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+}
+
+async fn preview_claim(
+    reg: &DbRegistry,
+    t: &Tenant,
+    amount: Decimal,
+    tax_code: Option<&str>,
+    purchase: &PurchaseFacts,
+) -> Result<Json, String> {
+    let (_conn, tx) = begin(reg, t).await;
+    let spec = LinePreviewSpec {
+        party_id: t.party_id,
+        report_date: base::date(base::POST_DATE),
+        currency: "INR".into(),
+        amount,
+        tax_code: tax_code.map(str::to_string),
+        purchase: purchase.clone(),
+    };
+    expenses::preview_claim_line(&tx, &t.ctx, &spec)
+        .await
+        .map_err(|e| e.reason().to_string())
+}
+
+async fn register_claim(
+    reg: &DbRegistry,
+    t: &Tenant,
+    lines: Vec<ClaimLineSpec>,
+) -> Result<Uuid, String> {
+    let spec = RegisterClaim {
+        employee_party_id: t.party_id,
+        book_id: t.book_id,
+        claim_reference: key("CLAIM"),
+        report_date: base::date(base::POST_DATE),
+        currency: "INR".into(),
+        card_party_id: None,
+        beneficiary_id: None,
+        received_channel: "API".into(),
+        memo: None,
+        lines,
+        receipts: vec![],
+    };
+    let done = base::ended(
+        expenses::register_claim(reg, &t.ctx, &key("claim"), spec).await,
+        |e| e.reason().to_string(),
+    )?;
+    Ok(id_of_text(&done["claim"]["claim_id"]))
+}
+
+fn id_of_text(v: &Json) -> Uuid {
+    v.as_str().expect("an id").parse().expect("uuid")
+}
+
+/// Submit, approve and post a claim, and return the employee's bill.
+async fn post_claim(reg: &DbRegistry, t: &Tenant, claim_id: Uuid) -> Result<Uuid, String> {
+    let why = |e: &core_lib::finance::expenses::ExpenseError| e.reason().to_string();
+    let on = base::date(base::POST_DATE);
+    let submit = SubmitClaim {
+        claim_id,
+        policy_set_name: core_lib::finance::workflow::policy::DEFAULT_SET_NAME.into(),
+        accounting_date: on,
+    };
+    let done = expenses::submit_claim(reg, &t.ctx, &key("submit"), submit).await;
+    let done = base::ended(done, why)?;
+    let header = id_of_text(&done["claim"]["employee_header_id"]);
+    let approve = DecideClaim {
+        claim_id,
+        decision: "APPROVE".into(),
+        reason: None,
+    };
+    let done = expenses::decide_claim(reg, &t.ctx, &key("approve"), approve).await;
+    base::ended(done, why)?;
+    let post = PostClaim {
+        claim_id,
+        book_id: t.book_id,
+        accounting_date: on,
+        expected_version: base::header_version(reg, t, header).await,
+    };
+    let done = expenses::post_claim(reg, &t.ctx, &key("post"), post).await;
+    base::ended(done, why)?;
+    Ok(header)
+}
+
+/// Property 3 (expense-credit): a claim's line is a bill's line. For any amount,
+/// tax code, item, code and answer, what the preview says is claimed and goes to
+/// cost is what the claim's bill posts and what the read of it says; the bill
+/// owes exactly what was claimed; and what the preview refuses, registering or
+/// submitting the claim refuses for the same reason.
+/// Validates: Requirements 6.1 to 6.4.
+pub async fn expense_credit_p3_a_claims_line_is_a_bills_line(reg: &DbRegistry, t: &Tenant) {
+    let p = paid(reg, t).await;
+    employ(reg, t).await;
+    let what = prop::sample::select(vec!["nothing", "car", "service", "8703", "998314", "9963"]);
+    let answer = prop_oneof![
+        3 => Just(None),
+        1 => Just(stated(ItcEligibility::Eligible, "Used to teach driving")),
+        1 => Just(stated(ItcEligibility::Ineligible, "Bought for staff use")),
+        1 => Just(stated(ItcEligibility::Eligible, "because")),
+    ];
+    let tax = prop::sample::select(vec![None, Some("GST5"), Some("GST18"), Some("GST40")]);
+    let p = &p;
+    check(
+        100,
+        (1i64..100_000_000, tax, what, answer),
+        |(units, tax, what, answer)| async move {
+            let amount = Decimal::new(units, 2);
+            let purchase = PurchaseFacts {
+                catalog_item_id: match what {
+                    "car" => Some(p.car),
+                    "service" => Some(p.service),
+                    _ => None,
+                },
+                hsn_sac: match what {
+                    "nothing" | "car" | "service" => None,
+                    code => Some(code.into()),
+                },
+                itc_override: answer,
+            };
+            let said = preview_claim(reg, t, amount, tax, &purchase).await;
+            let made = match register_claim(reg, t, vec![claimed(amount, tax, &purchase)]).await {
+                Ok(claim) => post_claim(reg, t, claim).await,
+                Err(refused) => Err(refused),
+            };
+            let (said, header) = match (said, made) {
+                (Ok(said), Ok(header)) => (said, header),
+                (Err(said), Err(made)) if said == made => return Ok(()),
+                (said, made) => return Err(format!("preview {said:?}, claim {made:?}")),
+            };
+            let (mut credit, mut to_cost) = (Decimal::ZERO, Decimal::ZERO);
+            for (account, debit, _, _) in posted_tax(reg, t, header).await {
+                match account.as_str() {
+                    "5000" => to_cost += debit,
+                    _ => credit += debit,
+                }
+            }
+            let money = |v: &Decimal| json!(core_lib::render::format_money(v));
+            let read = issued_credit(reg, t, header).await;
+            for (from, what) in [(&said, "preview"), (&read, "read")] {
+                if from["claimed"] != money(&credit) || from["to_cost"] != money(&to_cost) {
+                    return Err(format!("{what} {from}, posted {credit} and {to_cost}"));
+                }
+            }
+            if said["why"] != read["lines"][0]["why"] {
+                return Err(format!("preview {said}, read {read}"));
+            }
+            let owed = format!(
+                "SELECT original_amount::text AS v FROM ap_open_items \
+                 WHERE origin_header_id = '{header}'"
+            );
+            let owed: Decimal = scalar(reg, &t.schema, &owed).await.parse().expect("owed");
+            match owed == amount {
+                true => Ok(()),
+                false => Err(format!("claimed {amount} and owed {owed}")),
+            }
+        },
+    );
+}
+
+/// Requirements 6.1 to 6.3 on one claim of several lines: each line's tax is
+/// claimed or sent to cost on its own, a code is kept on the bill, and an answer
+/// is refused from anyone but a person.
+pub async fn a_claim_line_says_what_was_bought(reg: &DbRegistry, t: &Tenant) {
+    paid(reg, t).await;
+    employ(reg, t).await;
+    let amount = Decimal::from(1180);
+    let mut answered = code("8703");
+    answered.itc_override = stated(ItcEligibility::Eligible, "Used to teach driving");
+    let bought = [
+        (PurchaseFacts::default(), "UNDECIDED"),
+        (code("8703"), "RULE"),
+        (code("998314"), "NO_RULE_BLOCKS"),
+        (answered, "STATED_BY_PERSON"),
+    ];
+    let lines = bought
+        .iter()
+        .map(|(purchase, _)| claimed(amount, Some("GST18"), purchase))
+        .collect();
+    let claim = register_claim(reg, t, lines).await.expect("registered");
+    let bill = post_claim(reg, t, claim).await.expect("posted");
+    let read = issued_credit(reg, t, bill).await;
+    assert_eq!(
+        (&read["claimed"], &read["to_cost"]),
+        (&json!("360.0000"), &json!("360.0000"))
+    );
+    for (i, (purchase, why)) in bought.iter().enumerate() {
+        let line = &read["lines"][i];
+        assert_eq!(
+            (&line["why"], &line["net"]),
+            (&json!(why), &json!("1000.0000"))
+        );
+        assert_eq!(line["hsn_sac"], json!(purchase.hsn_sac));
+    }
+    for (purchase, tax, reason) in [
+        (code("87"), Some("GST18"), "invalid_hsn_sac:1"),
+        (
+            PurchaseFacts {
+                catalog_item_id: Some(Uuid::new_v4()),
+                ..PurchaseFacts::default()
+            },
+            Some("GST18"),
+            "item_not_active:1",
+        ),
+        (
+            PurchaseFacts {
+                itc_override: stated(ItcEligibility::Eligible, "Used to teach driving"),
+                ..PurchaseFacts::default()
+            },
+            None,
+            "itc_override_needs_a_tax_code:1",
+        ),
+    ] {
+        let refused = register_claim(reg, t, vec![claimed(amount, tax, &purchase)]).await;
+        assert_eq!(refused, Err(reason.to_string()));
+    }
 }
 
 // ---------------------------------------------------------------------------

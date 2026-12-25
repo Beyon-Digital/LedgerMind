@@ -391,7 +391,7 @@ pub static DECISIONS: &[Row] = &[
         reason: "upgrades a tax registration to a new pack; tax configuration is a person only",
     },
     Row { op: "tax.return.mark_filed", decision: Decision::Floor, reason: "records that a person filed a return on the portal; only that person may say so (ADR-0011 item 4)" },
-    Row { op: "tax.return.prepare", decision: Decision::Planned, reason: "works a return out from the books; it posts nothing and files nothing. Offered with the tax operator's profile" },
+    Row { op: "tax.return.prepare", decision: Decision::Offer, reason: "works a return out from the books; it posts nothing and files nothing. Staged only by the GST return operator's own code" },
     Row { op: "tax.return.review", decision: Decision::Exclude, reason: "attests that the books are complete and which credit is claimed; a person's own statement" },
     Row { op: "tax.return.settle", decision: Decision::Exclude, reason: "records a tax payment and posts its journal; only the person who paid may say so" },
     Row { op: "tax.return.settlement.reverse", decision: Decision::Exclude, reason: "takes a recorded tax payment back with a mirror journal; a person's own correction" },
