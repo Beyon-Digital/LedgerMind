@@ -125,3 +125,6 @@ Order: spec, then seventeen slices, each its own branch off `main` and its own p
 ## Progress log
 
 - 2026-12-25: Spec refreshed. S1 and S2 described SMTP; the mail gateway replaced it, so S1 shrank to pinning the message and S2 is not needed. Links replace attachments. ADR-0019 sets two decimals. The 19 decisions are listed in `design.md`.
+- 2026-12-25: S1, S3, S4, S4b, S5, S6, S7 and S10 backends and the typed client (`packages/api-client/src/documents-out.ts`) written. The owner moved Rust compiling to CI part-way, so **no Rust in these slices has been compiled, linted or tested**, and no PDF has been looked at; their boxes stay open until CI passes. The client type-checks, lints and passes its 9 tests.
+- 2026-12-25: PDF crate: `lopdf` 0.42.0 writes the file and `ttf-parser` 0.25.1 measures and subsets the font. Both were already in the lock file under `pdf-extract`, are MIT or MIT/Apache-2.0, and need no new download. `png` 0.18.1 (logos) and `hmac` 0.12.1 (links) were there too. The typeface is Inter 4.001 (OFL 1.1), as in the web app.
+- 2026-12-25: Found and fixed in S10: the worker's daily recurring scan asked for `policy:manage`, which its `DATA_ENTRY` membership never has, so no recurring invoice was drafted on its own. `projects.recurring.create` ignores the lines it is sent; the client adds them as the first version.

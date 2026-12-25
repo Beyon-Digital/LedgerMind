@@ -81,13 +81,13 @@ Constraints that bind every requirement:
 
 ## 4. Dunning schedule (F2)
 
-4.1 WHEN a person with `entity:manage` saves a dunning policy THEN a new revision SHALL be appended with: up to six stages, each an offset in days relative to the due date (negative for before due), a message tone (`FRIENDLY`, `FIRM`, `FINAL`), a minimum open amount (exact decimal, non-negative) and the local send hour. A policy SHALL start inactive; activating and deactivating are separate audited commands by a person.
+4.1 WHEN a person with `entity:manage` saves a dunning policy THEN a new revision SHALL be appended with: up to six stages, each a different offset in days relative to the due date (negative for before due; the offset is the stage's identity, so editing a policy never repeats a step), a message tone (`FRIENDLY`, `FIRM`, `FINAL`), a minimum open amount (exact decimal, non-negative) and the local send hour. A policy SHALL start inactive; activating and deactivating are separate audited commands by a person.
 
 4.2 WHEN no policy is active THEN no automatic reminder SHALL be sent.
 
-4.3 WHEN the daily dunning run evaluates an open receivable THEN it SHALL select at most one stage: the highest stage whose send date (due date plus offset) is on or before the run's accounting date and that has not already been sent or skipped for that item.
+4.3 WHEN the daily dunning run evaluates an open receivable THEN it SHALL select at most one stage: the latest stage whose send date (due date plus offset) is on or before the run's accounting date and that is later than every stage already sent or skipped for that item.
 
-4.4 WHEN an item is not `OPEN`, has an open amount at or below the minimum, is disputed, carries a promised date on or after the run date, belongs to an opted-out party family, or its party has no usable email channel THEN no email SHALL be sent for it, and a `SKIPPED` notice SHALL be recorded with the reason only when a stage was otherwise due. WHEN preparing one item's reminder fails for a domain reason (an invalid stored address, a missing snapshot) THEN that item alone SHALL be recorded `SKIPPED` with `send_failed:<reason>` and a work item, and the other items in the run SHALL proceed.
+4.4 WHEN an item is not `OPEN`, has an open amount at or below the minimum, is disputed, carries a promised date on or after the run date, belongs to an opted-out party family, or its party has no usable email channel THEN no email SHALL be sent for it, and a `SKIPPED` notice SHALL be recorded with the reason only when a stage was otherwise due. WHEN preparing one item's reminder fails for a domain reason (an invalid stored address, a missing snapshot) THEN that item alone SHALL be recorded `SKIPPED` with `send_failed:<reason>`, shown in the reminders list, and the other items in the run SHALL proceed.
 
 4.5 WHEN the run finds several stages due for one item (for example after the worker was down) THEN it SHALL send only the latest due stage and record the earlier unsent stages as `SKIPPED` (`superseded`), so a customer never receives a burst.
 
@@ -127,9 +127,11 @@ Constraints that bind every requirement:
 
 7.1 WHEN a person opens recurring invoices THEN the app SHALL list the workspace's recurring templates (customer, frequency, next period, lifecycle, amount of the current version, generated count) through a new paged read, and each template's occurrences with their state and a link to the generated draft.
 
-7.2 WHEN a person with `policy:manage` creates a recurring invoice THEN the app SHALL call `projects.recurring.create` with generation mode `DRAFT`, a customer picked by name, frequency, start and optional end or cycle count, renewal kind, and lines entered with the invoice line editor. Changing amounts later SHALL add a version effective from a chosen period (`projects.recurring.add_version`), never edit a past occurrence.
+7.2 WHEN a person with `policy:manage` creates a recurring invoice THEN the app SHALL call `projects.recurring.create` with generation mode `DRAFT`, a customer picked by name, frequency, start and optional end or cycle count, renewal kind, and lines entered with the invoice line editor. A version MAY leave out its amount: the server then works it out from the lines. Changing amounts later SHALL add a version effective from a chosen period (`projects.recurring.add_version`), never edit a past occurrence.
 
 7.3 WHEN an occurrence generates its draft THEN each template line's item, tax code, account, unit of measure and discount SHALL carry onto the draft line. Template versions stored before this change (lines without those keys) SHALL generate exactly as they do today (`projects/recurring.rs:1046-1100`).
+
+7.3a WHEN the worker runs the daily recurring scan THEN it SHALL be allowed with the capabilities it holds in production (`DATA_ENTRY`: drafting, not `policy:manage`); a person SHALL still need `policy:manage` to run it.
 
 7.4 WHEN a person suspends, resumes or cancels a template THEN the app SHALL use `projects.recurring.transition` and `projects.recurring.cancel` with a confirmation that states what stops and from which period.
 
@@ -193,9 +195,9 @@ Constraints that bind every requirement:
 
 14.1 WHEN a person with `invoice:issue` creates a link for an issued document or a statement THEN the system SHALL return an address holding a token of at least 256 unguessable bits, signed with `DOCUMENT_LINK_SECRET`, and SHALL store only the token's SHA-256. The command's stored receipt SHALL NOT contain the token. A link SHALL expire after 1 to 365 days (90 by default) and MAY be revoked at any time.
 
-14.2 WHEN a token is opened THEN `GET /api/v2/public/documents/{token}` SHALL return a read-only JSON view of that one document and `GET .../pdf` its PDF, with the printed amounts, what is still owed, the bank details and a UPI payload from the frozen facts. The view SHALL contain no internal identifier and nothing else of the workspace. The bank details and UPI payload SHALL be left out for a quote, a credit note, and an invoice that is paid or void.
+14.2 WHEN a token is opened THEN `GET /api/v2/public/documents/{token}` SHALL return a read-only JSON view of that one document and `GET .../pdf` its PDF, with the printed amounts, what is still owed, the bank details and a UPI payload from the frozen facts. The view SHALL contain no internal identifier and nothing else of the workspace. The bank details and UPI payload SHALL be left out for a quote, a credit note and a paid invoice. The PDF is the document as it was issued.
 
-14.3 WHEN a token is malformed, forged, unknown, revoked or expired THEN every public route SHALL answer the same status, headers and body.
+14.3 WHEN a token is malformed, forged, unknown, revoked or expired, or its document was voided, THEN every public route SHALL answer the same status, headers and body.
 
 14.4 Every public answer SHALL carry `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
 
