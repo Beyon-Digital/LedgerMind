@@ -10,7 +10,10 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{access, done, journal, month_end, month_words, note, parsed, pay, setup, today, Pay};
+use super::liabilities::{self, Authority};
+use super::{
+    access, done, journal, month_end, month_words, note, parsed, pay, prepare, setup, today, Pay,
+};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{capability as cap, ResolvedExecutionContext};
 use crate::finance::commands::digest::{canonical_json, sha256_hex};
@@ -120,7 +123,7 @@ pub(super) async fn locked(
 }
 
 /// The run, when it is as the person saw it and in one of these states.
-async fn seen(
+pub(super) async fn seen(
     tx: &DatabaseTransaction,
     entity_id: Uuid,
     run_id: Uuid,
@@ -338,7 +341,7 @@ async fn step(
 }
 
 /// What every run command answers: no names, no amounts, no counts.
-fn answer(run: &Run, state: &str) -> HandlerOutcome {
+pub(super) fn answer(run: &Run, state: &str) -> HandlerOutcome {
     done(
         KIND,
         EFFECT,
@@ -422,6 +425,11 @@ pub async fn submit(
                 },
             )
             .await?;
+            // Ours is new. One that was there already was asked for by somebody
+            // else, on terms of their own.
+            if request.deduplicated {
+                return Err(CommandError::forbidden("approval_not_ours"));
+            }
             let stamp = Stamp {
                 approval_id: Some(request.approval.approval_id),
                 ..Stamp::default()
@@ -573,8 +581,15 @@ pub async fn post(
             .await?;
             let lines = lines(tx, run_id).await?;
             let pins = pins(tx, run_id).await?;
+            // Before the approval is spent: a line that would come out otherwise
+            // now is not the one that was approved.
+            let lines = prepare::again(tx, entity_id, &run, &pins, lines).await?;
             if digest(run.month, &run.kind, &run.source, &pins, &lines) != run.digest {
-                return Err(CommandError::dependency("run_digest_mismatch"));
+                return Err(CommandError::new(
+                    "APPROVAL_STALE",
+                    "run_basis_moved",
+                    "withdraw the run, compute it again and send it for approval",
+                ));
             }
             approval::consume_binding(tx, &inv.context, &inv, &bound).await?;
 
@@ -680,6 +695,28 @@ pub async fn reverse(
                         "FORBIDDEN",
                         "salary_already_paid",
                         "reverse the salary payments first, or correct the month in the next one",
+                    ));
+                }
+            }
+            // Nor may an authority be left paid more than it is due.
+            liabilities::lock_paid(tx, entity_id).await?;
+            let sum = lines(tx, run_id)
+                .await?
+                .iter()
+                .fold(Pay::default(), |sum, l| sum.plus(&l.pay));
+            for (authority, part) in [
+                (Authority::Pf, sum.pf_employee + sum.pf_employer),
+                (Authority::Esi, sum.esi_employee + sum.esi_employer),
+                (Authority::Pt, sum.professional_tax),
+                (Authority::Tds, sum.income_tax),
+            ] {
+                let (due, paid) =
+                    liabilities::standing(tx, entity_id, authority, run.month).await?;
+                if part > Decimal::ZERO && paid > due - part {
+                    return Err(CommandError::new(
+                        "FORBIDDEN",
+                        "statutory_already_paid",
+                        "reverse the payment to the authority first",
                     ));
                 }
             }
