@@ -19,8 +19,7 @@
     "@finops/design-tokens": "*",
     "@fontsource-variable/inter": "5.3.0",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "@fontsource-variable/source-serif-4": "5.3.2",
-    "astro": "7.5.3"
+    "@fontsource-variable/source-serif-4": "5.3.2"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
@@ -29,6 +28,7 @@
     "@fontsource/source-serif-4": "5.3.2",
     "@typescript-eslint/eslint-plugin": "7.18.0",
     "@typescript-eslint/parser": "7.18.0",
+    "astro": "7.5.3",
     "eslint": "8.57.1",
     "eslint-plugin-astro": "1.7.0",
     "prettier": "3.3.3",

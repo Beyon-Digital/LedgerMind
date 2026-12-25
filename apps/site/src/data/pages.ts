@@ -53,7 +53,7 @@ export const pages = {
     path: "/desktop/",
     title: "Desktop app: Local books on your computer",
     description:
-      "The free LedgerMind desktop app keeps Local books entirely on your computer, for macOS, Windows and Linux.",
+      "The free LedgerMind desktop app for macOS, Windows and Linux keeps Local books on your computer. A connected Copilot sends what it needs to the AI service.",
     ogLine: "Local books, kept on your computer.",
     nav: "Desktop",
     indexable: true,
