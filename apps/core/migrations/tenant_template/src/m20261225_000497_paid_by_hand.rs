@@ -10,7 +10,7 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
-            .execute_unprepared(include_str!("m20261225_000497_hand_payments.sql"))
+            .execute_unprepared(include_str!("m20261225_000497_paid_by_hand.sql"))
             .await?;
         Ok(())
     }
