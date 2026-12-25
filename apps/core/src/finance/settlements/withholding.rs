@@ -120,6 +120,20 @@ pub async fn record(
     Ok(outcome)
 }
 
+/// What `cash` is left of once a percentage has been withheld.
+fn whole_of(cash: Decimal, rate: &str) -> Result<Decimal, SettlementError> {
+    let rate = Decimal::from_str(rate)
+        .map_err(|_| SettlementError::dependency("withholding_rate_decode"))?;
+    let left = Decimal::ONE_HUNDRED - rate;
+    if left <= Decimal::ZERO {
+        return Err(SettlementError::forbidden(
+            "withholding_rate_leaves_nothing",
+        ));
+    }
+    Ok((cash * Decimal::ONE_HUNDRED / left)
+        .round_dp_with_strategy(4, RoundingStrategy::MidpointNearestEven))
+}
+
 struct Row<'a> {
     payment_id: &'a Uuid,
     party_id: &'a Uuid,
@@ -211,18 +225,17 @@ async fn on_advance(
         lock: true,
     };
     // The rate first, from the cash, then the whole the cash is what is left of.
+    // A certificate with room for the cash but not for the whole gives way to
+    // the ordinary rate, which makes the whole larger, so it stays out.
     let first = documents::assess_base(tx, &entity_id, &subject, spec.amount).await?;
-    let rate = Decimal::from_str(&first.determination.rate)
-        .map_err(|_| SettlementError::dependency("withholding_rate_decode"))?;
-    let left = Decimal::ONE_HUNDRED - rate;
-    if left <= Decimal::ZERO {
-        return Err(SettlementError::forbidden(
-            "withholding_rate_leaves_nothing",
-        ));
+    let mut rate = first.determination.rate;
+    let mut assessed =
+        documents::assess_base(tx, &entity_id, &subject, whole_of(spec.amount, &rate)?).await?;
+    if assessed.determination.rate != rate {
+        rate = assessed.determination.rate.clone();
+        assessed =
+            documents::assess_base(tx, &entity_id, &subject, whole_of(spec.amount, &rate)?).await?;
     }
-    let whole = (spec.amount * Decimal::ONE_HUNDRED / left)
-        .round_dp_with_strategy(4, RoundingStrategy::MidpointNearestEven);
-    let assessed = documents::assess_base(tx, &entity_id, &subject, whole).await?;
     let amount = assessed.determination.amount;
     if amount.is_zero() {
         // Below the threshold nothing is withheld and nothing is frozen: the
@@ -775,6 +788,18 @@ mod tests {
             amount: Decimal::from(amount),
             base: Decimal::from(base),
         }
+    }
+
+    #[test]
+    fn the_whole_is_the_cash_and_the_tax_on_it() {
+        let whole = |cash: i64, rate: &str| whole_of(Decimal::from(cash), rate);
+        assert_eq!(whole(900, "10").unwrap(), Decimal::from(1000));
+        assert_eq!(whole(100, "0").unwrap(), Decimal::from(100));
+        assert_eq!(whole(100, "7").unwrap(), Decimal::new(1_075_269, 4));
+        assert_eq!(
+            whole(100, "100").unwrap_err().reason(),
+            "withholding_rate_leaves_nothing"
+        );
     }
 
     #[test]
