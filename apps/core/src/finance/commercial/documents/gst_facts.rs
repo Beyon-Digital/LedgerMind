@@ -535,12 +535,18 @@ mod tests {
             place_of_supply: place.map(str::to_string),
             ..LineTaxStamp::default()
         };
-        assert_eq!(place_code(&[stamp(None)]), None);
+        assert_eq!(place_code(&[stamp(None)], &Original::default()), None);
         assert_eq!(
-            place_code(&[stamp(None), stamp(Some("29"))]).as_deref(),
+            place_code(&[stamp(None), stamp(Some("29"))], &Original::default()).as_deref(),
             Some("29")
         );
-        assert_eq!(place_code(&[stamp(Some("ZZ"))]).as_deref(), Some("96"));
-        assert_eq!(place_code(&[stamp(Some("US"))]).as_deref(), Some("96"));
+        assert_eq!(
+            place_code(&[stamp(Some("ZZ"))], &Original::default()).as_deref(),
+            Some("96")
+        );
+        assert_eq!(
+            place_code(&[stamp(Some("US"))], &Original::default()).as_deref(),
+            Some("96")
+        );
     }
 }
