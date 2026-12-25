@@ -11,10 +11,16 @@ use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commands::CommandError;
 use core_lib::finance::commercial::documents::types::DocumentKind;
+use core_lib::finance::evidence::service as evidence;
+use core_lib::finance::evidence::types::{
+    EncryptionStatus, OriginChannel, RecordDocumentInput, RetentionClass,
+};
 use core_lib::finance::posting::{post_journal, JournalPosting, PostingLine};
+use core_lib::media::MediaBackend;
 use core_lib::tax::returns::prepare::{self, Payload, Prepare};
 use core_lib::tax::returns::reads::{self, Page};
 use core_lib::tax::returns::review::{self, SaveReview};
+use core_lib::tax::returns::statement;
 use core_lib::tax::returns::tieout::Side;
 use core_lib::tax::returns::values::Heads;
 use core_lib::tax::returns::{self, preferences, Frequency, ReturnForm, TaxPeriod};
@@ -1125,6 +1131,261 @@ pub async fn p15_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
 }
 
 // ---------------------------------------------------------------------------
+// GSTR-2B (slice 4)
+// ---------------------------------------------------------------------------
+
+/// A vault of its own for one case.
+fn vault() -> MediaBackend {
+    let root = std::env::temp_dir().join(format!("lm-gst-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("vault");
+    MediaBackend::Local { root }
+}
+
+/// Upload a file and register it as evidence of `kind`.
+async fn evidence_of(
+    reg: &DbRegistry,
+    t: &Tenant,
+    media: &MediaBackend,
+    kind: &str,
+    bytes: &[u8],
+) -> Uuid {
+    let object = core_lib::media::service::upload(
+        reg,
+        &t.tctx,
+        media,
+        "file.json",
+        "application/json",
+        bytes,
+    )
+    .await
+    .expect("upload");
+    let media_id = uuid(&object.id);
+    evidence::record_document(
+        reg,
+        &t.ctx,
+        &key("evidence"),
+        RecordDocumentInput {
+            document_type: kind.into(),
+            origin_channel: OriginChannel::Web,
+            received_at: None,
+            retention_class: RetentionClass::Accounting,
+            book_id: None,
+            source_media_object_id: Some(media_id),
+            source_bucket: object.bucket.clone(),
+            source_object_key: object.object_key.clone(),
+            checksum_sha256: object.checksum_sha256.clone(),
+            encryption_status: EncryptionStatus::Unencrypted,
+            detail: json!({}),
+            size_bytes: Some(object.size_bytes),
+            version_media_object_id: None,
+        },
+    )
+    .await
+    .expect("evidence");
+    uuid(
+        &base::scalar(
+            reg,
+            &t.schema,
+            &format!(
+                "SELECT evidence_id::text AS v FROM evidence_objects \
+                 WHERE source_media_object_id = '{media_id}'"
+            ),
+        )
+        .await,
+    )
+}
+
+/// A GSTR-2B file for June 2026: `(supplier number, taxable, igst)` rows from
+/// one supplier, dated as the payables intake dates its bills.
+fn june_statement(gstin: &str, supplier: &str, rows: &[(&str, &str, &str)]) -> String {
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(number, taxable, igst)| {
+            format!(
+                "{{\"inum\":\"{number}\",\"typ\":\"R\",\"dt\":\"15-06-2026\",\"val\":1,\
+                 \"txval\":{taxable},\"igst\":{igst},\"cgst\":0,\"sgst\":0,\"cess\":0,\
+                 \"pos\":\"27\",\"rev\":\"N\",\"itcavl\":\"Y\"}}"
+            )
+        })
+        .collect();
+    format!(
+        "{{\"data\":{{\"gstin\":\"{gstin}\",\"rtnprd\":\"062026\",\"docdata\":{{\"b2b\":[\
+         {{\"ctin\":\"{supplier}\",\"inv\":[{}]}}]}}}}}}",
+        rows.join(",")
+    )
+}
+
+fn attestation() -> Json {
+    json!({"itc_attestation": {"conditions": {
+        "business_use": true,
+        "goods_or_services_received": true,
+        "valid_tax_document": true,
+        "supplier_tax_paid": true,
+        "return_furnished": true,
+        "within_time_limit": true,
+        "not_blocked": true,
+        "payment_rule_satisfied": true,
+    }}})
+}
+
+/// Requirements 3.1 to 3.6 on real files and bills: a file for another GSTIN
+/// or month, of the wrong kind or unreadable stores nothing; a good one is
+/// kept once however often it is sent; a bill from the payables intake meets
+/// its row, one issued directly only after a person gives the supplier's
+/// number; and nothing is claimed before the conditions are attested.
+pub async fn purchases_meet_the_portals_statement(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let their_gstin = base::gstin_in("06");
+    let supplier = base::make_party(
+        reg,
+        t,
+        "Gurgaon Supplies",
+        Some("REGISTERED"),
+        Some(&their_gstin),
+        &[("BILLING", "IN", "Haryana")],
+    )
+    .await;
+    let june = "2026-06-15";
+    registered_bill(
+        reg,
+        t,
+        supplier,
+        &[(c.service_18, "1000.02000000")],
+        "s/1",
+        june,
+    )
+    .await;
+    let direct = issued(
+        reg,
+        t,
+        DocumentKind::Bill,
+        supplier,
+        &[(c.service_18, "500.00000000")],
+        june,
+    )
+    .await;
+
+    let media = vault();
+    let import =
+        |registration: Uuid, period: &str, evidence_id: Uuid, version: i32| statement::Import {
+            registration_id: registration,
+            period: period.into(),
+            evidence_id,
+            expected_version: version,
+        };
+    let good = june_statement(
+        base::HOME_GSTIN,
+        &their_gstin,
+        &[("S/1", "1000.02", "180.00"), ("S/2", "500", "90")],
+    );
+    let file = evidence_of(reg, t, &media, "GSTR2B_STATEMENT", good.as_bytes()).await;
+    let bill = evidence_of(reg, t, &media, "SUPPLIER_BILL", b"{}").await;
+    let broken = evidence_of(reg, t, &media, "GSTR2B_STATEMENT", b"{\"data\":").await;
+    let other = second_registration(reg, t, "07").await;
+    for (input, reason) in [
+        (import(other, "2026-06", file, 0), "gstr2b_other_gstin"),
+        (import(own, "2026-07", file, 0), "gstr2b_other_period"),
+        (import(own, "2026-06", bill, 0), "gstr2b_evidence_kind"),
+        (import(own, "2026-06", broken, 0), "gstr2b_not_json"),
+    ] {
+        let done = statement::import(reg, &t.ctx, &key("2b"), input, Some(&media)).await;
+        assert_eq!(ended(done), Err(reason.to_string()));
+    }
+    let mcp = mcp_context(reg, t).await;
+    let by_ai = statement::import(
+        reg,
+        &mcp,
+        &key("2b"),
+        import(own, "2026-06", file, 0),
+        Some(&media),
+    )
+    .await;
+    assert_eq!(ended(by_ai), Err("person_required".to_string()));
+    let kept = "SELECT count(*)::text AS v FROM gstr2b_statements";
+    assert_eq!(count(reg, &t.schema, kept).await, 0);
+
+    // Before a statement the return says so and claims nothing.
+    let payload = built(reg, t, own, ReturnForm::Gstr3b, "2026-06").await;
+    assert!(payload
+        .exceptions
+        .iter()
+        .any(|e| e.code == "gstr2b_missing" && e.is_blocking()));
+    assert!(payload.credit.expect("table 4").net().is_zero());
+
+    for (n, unchanged) in [(0, false), (1, true)] {
+        let done = statement::import(
+            reg,
+            &t.ctx,
+            &key("2b"),
+            import(own, "2026-06", file, n),
+            Some(&media),
+        )
+        .await;
+        let done = ended(done).expect("imported");
+        assert_eq!((&done["version"], &done["rows"]), (&json!(1), &json!(2)));
+        assert_eq!(done["unchanged"], unchanged);
+        assert_eq!(done["complete"], true);
+    }
+    assert_eq!(count(reg, &t.schema, kept).await, 1);
+
+    let outcome = |payload: &Payload, header: Uuid| {
+        payload
+            .reconciliation
+            .iter()
+            .find(|r| r.header_id == Some(header))
+            .map(|r| format!("{:?}", r.outcome))
+            .unwrap_or_default()
+    };
+    let payload = built(reg, t, own, ReturnForm::Gstr3b, "2026-06").await;
+    assert_eq!(
+        payload.reconciliation[0]
+            .reference
+            .as_ref()
+            .map(|r| r.number.as_str()),
+        Some("s/1")
+    );
+    assert_eq!(outcome(&payload, direct), "InBooksNotIn2b");
+    assert!(
+        payload.credit.expect("table 4").net().is_zero(),
+        "nobody attested"
+    );
+
+    reviewed(reg, t, own, "2026-06", 0, attestation())
+        .await
+        .expect("attested");
+    // The books hold 180.0036 of tax and the statement 180.00.
+    let payload = built(reg, t, own, ReturnForm::Gstr3b, "2026-06").await;
+    let igst = |payload: &Payload| payload.credit.as_ref().expect("table 4").net().igst;
+    assert_eq!(igst(&payload), Decimal::from(180));
+
+    let named = json!({"supplier_refs": {direct.to_string(): {"number": "S/2", "date": june}}});
+    reviewed(reg, t, own, "2026-06", 1, named)
+        .await
+        .expect("named");
+    let payload = built(reg, t, own, ReturnForm::Gstr3b, "2026-06").await;
+    assert_eq!(outcome(&payload, direct), "Matched");
+    assert_eq!(igst(&payload), Decimal::from(270));
+
+    let (_conn, tx) = begin(reg, t).await;
+    let entity = t.ctx.entity_id();
+    let read = reads::gstr2b(&tx, &entity, &own, day("2026-06-01"), None, ALL)
+        .await
+        .expect("read");
+    let theirs = reads::gstr2b(&tx, &entity, &other, day("2026-06-01"), None, ALL)
+        .await
+        .expect("read");
+    tx.rollback().await.ok();
+    assert_eq!(read["counts"], json!({"MATCHED": 2}));
+    assert_eq!(read["compared_with"], "books");
+    assert_eq!(read["statement"]["rows"], 2);
+    assert_eq!(read["credit"]["other"]["igst"], "270.0000");
+    assert!(theirs["statement"].is_null());
+    assert_eq!(theirs["row_count"], 0);
+}
+
+// ---------------------------------------------------------------------------
 // Append-only history
 // ---------------------------------------------------------------------------
 
@@ -1166,6 +1427,25 @@ pub async fn p13_history_is_append_only(reg: &DbRegistry, t: &Tenant) {
         .await
         .expect("prepared");
     assert_eq!(nil["nil"], true);
+    let media = vault();
+    let text = june_statement(base::HOME_GSTIN, &base::gstin_in("06"), &[]);
+    let file = evidence_of(reg, t, &media, "GSTR2B_STATEMENT", text.as_bytes()).await;
+    ended(
+        statement::import(
+            reg,
+            &t.ctx,
+            &key("2b"),
+            statement::Import {
+                registration_id: registration,
+                period: "2026-06".into(),
+                evidence_id: file,
+                expected_version: 0,
+            },
+            Some(&media),
+        )
+        .await,
+    )
+    .expect("statement");
     history_is_append_only(reg, t).await;
 }
 

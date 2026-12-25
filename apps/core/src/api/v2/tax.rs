@@ -38,6 +38,7 @@ pub static OPS: &[&str] = &[
     returns::preferences::SAVE_OPERATION,
     returns::prepare::PREPARE_OPERATION,
     returns::review::REVIEW_OPERATION,
+    returns::statement::IMPORT_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -52,6 +53,7 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     returns::preferences::SAVE_OPERATION,
     returns::prepare::PREPARE_OPERATION,
     returns::review::REVIEW_OPERATION,
+    returns::statement::IMPORT_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -132,6 +134,7 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/tax/return-preview",
     ),
     ("tax", "return", "/api/v2/finance/reads/tax/return"),
+    ("tax", "gstr2b", "/api/v2/finance/reads/tax/gstr2b"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -645,6 +648,27 @@ async fn return_detail(
     .await
 }
 
+/// A month's GSTR-2B statement (`period`, `YYYY-MM`) and what became of each
+/// purchase and each of its rows.
+async fn gstr2b(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let month = returns::parse_month("period", &r.q_string_req("period")?)?;
+            let wanted = version(r, "version")?;
+            let page = page_of(r)?;
+            let entity_id = r.ctx.entity_id();
+            Ok(returns::reads::gstr2b(tx, &entity_id, &registration, month, wanted, page).await?)
+        })
+    })
+    .await
+}
+
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
@@ -739,6 +763,25 @@ async fn save_registration_details(
                 let input: gst_details::SaveDetails = serde_json::from_value(c.payload.clone())
                     .map_err(|e| ApiErr::invalid(format!("invalid seller details: {e}")))?;
                 Ok(gst_details::save_details(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn import_gstr2b(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::statement::IMPORT_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::statement::Import =
+                    serde_json::from_value(c.payload.clone())
+                        .map_err(|e| ApiErr::invalid(format!("invalid import: {e}")))?;
+                let media = c.media.as_deref();
+                Ok(returns::statement::import(c.registry, c.ctx, c.key(), input, media).await?)
             })
         },
     )
@@ -1024,6 +1067,7 @@ pub fn router() -> Router<AppState> {
             get(return_preview),
         )
         .route("/api/v2/finance/reads/tax/return", get(return_detail))
+        .route("/api/v2/finance/reads/tax/gstr2b", get(gstr2b))
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),
@@ -1063,6 +1107,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/tax.return.review",
             post(review_return),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.gst.gstr2b.import",
+            post(import_gstr2b),
         )
         .route(
             "/api/v2/finance/commands/tax.profile.save",

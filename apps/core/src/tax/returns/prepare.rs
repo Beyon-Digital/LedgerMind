@@ -16,7 +16,9 @@ use super::books::{self, Doc, Which};
 use super::calendar::{load_preferences, period_of};
 use super::classify::{classify, nothing_is_missing, HsnRow, Reported, SectionTotal, SeriesRow};
 use super::reads::kinds_of;
+use super::reconcile::{reconcile, Compared, Credit, MonthStatement};
 use super::review::{self, digest_of, Decisions, Review};
+use super::statement;
 use super::tieout::{self, TaxLine, TieOut};
 use super::values::Exception;
 use super::{col, lock_entity, registration, stmt, Registration, ReturnForm, TaxPeriod};
@@ -31,7 +33,7 @@ pub const PREPARE_OPERATION: &str = "tax.return.prepare";
 
 /// Raised whenever [`build`] would give something else for the same inputs, so
 /// a version prepared by an older build shows as out of date.
-pub const BUILDER_VERSION: i32 = 1;
+pub const BUILDER_VERSION: i32 = 2;
 
 /// The shape of a stored payload: `gst-return/<builder version>`.
 pub fn payload_schema() -> String {
@@ -50,6 +52,8 @@ pub struct Inputs {
     /// not on the current ledger.
     pub ledger: Option<Vec<TaxLine>>,
     pub decisions: Decisions,
+    /// GSTR-2B of every month of the period; empty for a GSTR-1.
+    pub statements: Vec<MonthStatement>,
     pub preferences_version: i32,
 }
 
@@ -74,6 +78,11 @@ pub struct Payload {
     pub hsn: Vec<HsnRow>,
     pub series: Vec<SeriesRow>,
     pub tie_out: TieOut,
+    /// Purchases against GSTR-2B.
+    pub reconciliation: Vec<Compared>,
+    /// Table 4 of a GSTR-3B.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<Credit>,
     pub exceptions: Vec<Exception>,
 }
 
@@ -98,6 +107,7 @@ pub fn fingerprint(i: &Inputs) -> Result<String, CommandError> {
         "documents": serde_json::to_value(&i.docs).map_err(bad)?,
         "ledger": serde_json::to_value(&i.ledger).map_err(bad)?,
         "decisions": serde_json::to_value(i.decisions.for_fingerprint()).map_err(bad)?,
+        "statements": serde_json::to_value(&i.statements).map_err(bad)?,
         "preferences_version": i.preferences_version,
     })))
 }
@@ -117,6 +127,21 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         tieout::compare(i.form, &i.period, &i.docs, &found, i.ledger.as_deref());
     let mut exceptions = found.exceptions;
     exceptions.extend(problems);
+    let purchases = (i.form == ReturnForm::Gstr3b).then(|| {
+        reconcile(
+            &i.registration.gstin,
+            &found.documents,
+            &i.statements,
+            &i.decisions,
+        )
+    });
+    let (reconciliation, credit) = match purchases {
+        Some(r) => {
+            exceptions.extend(r.exceptions);
+            (r.rows, Some(r.credit))
+        }
+        None => (Vec::new(), None),
+    };
     exceptions.sort();
     exceptions.dedup();
     Ok(Payload {
@@ -134,6 +159,8 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         hsn: found.hsn,
         series: found.series,
         tie_out,
+        reconciliation,
+        credit,
         exceptions,
     })
 }
@@ -150,6 +177,19 @@ pub async fn load_inputs(
     let docs = books::load(tx, entity_id, own, &kinds_of(form), &Which::In(period)).await?;
     let ledger = tieout::load(tx, entity_id, own, &period, &docs).await?;
     let preferences = load_preferences(tx, entity_id, &own.id).await?;
+    let mut statements = Vec::new();
+    if form == ReturnForm::Gstr3b {
+        for month in period.month_list() {
+            let first = super::parse_month("period", &month)?;
+            let found = statement::stored(tx, entity_id, &own.id, first, None).await?;
+            statements.push(MonthStatement {
+                month,
+                version: found.as_ref().map(|s| s.version),
+                digest: found.as_ref().map(|s| s.digest.clone()),
+                statement: found.map(|s| s.statement),
+            });
+        }
+    }
     Ok(Inputs {
         form,
         registration: own.clone(),
@@ -157,6 +197,7 @@ pub async fn load_inputs(
         docs,
         ledger,
         decisions: review.decisions.clone(),
+        statements,
         preferences_version: preferences.last().map_or(0, |p| p.version),
     })
 }

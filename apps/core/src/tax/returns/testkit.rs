@@ -320,6 +320,7 @@ pub fn inputs(form: ReturnForm, period: TaxPeriod, all: &[Doc]) -> Inputs {
         docs,
         ledger: Some(ledger),
         decisions: Decisions::default(),
+        statements: Vec::new(),
         preferences_version: 0,
     }
 }

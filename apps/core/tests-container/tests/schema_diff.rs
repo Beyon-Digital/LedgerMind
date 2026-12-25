@@ -297,6 +297,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "fx_revaluation_lines",
             "fx_revaluation_runs",
             "gst_draft_revisions",
+            "gstr2b_statements",
             "ic_operations",
             "inbound_email_routes",
             "inbound_email_senders",

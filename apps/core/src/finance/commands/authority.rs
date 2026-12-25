@@ -1095,6 +1095,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("tax.gst.draft.save", p(&["entity:manage"], false, &[])),
     (
+        "tax.gst.gstr2b.import",
+        p(&["entity:manage"], false, &["GSTR2B_STATEMENT"]),
+    ),
+    (
         "tax.profile.save",
         p(&["entity:manage"], false, &["TAX_PROFILE_DRAFT"]),
     ),

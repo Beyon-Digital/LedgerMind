@@ -138,6 +138,7 @@ db_case!(p13_history_is_append_only);
 db_case!(previews_follow_issued_documents);
 db_case!(p4_the_ledger_tie_out_is_exact);
 db_case!(versions_follow_the_books);
+db_case!(purchases_meet_the_portals_statement);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

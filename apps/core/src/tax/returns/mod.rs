@@ -11,13 +11,16 @@
 pub mod books;
 pub mod calendar;
 pub mod classify;
+pub mod gstr2b;
 pub mod preferences;
 pub mod prepare;
 #[cfg(test)]
 mod props;
 pub mod reads;
+pub mod reconcile;
 pub mod review;
 pub mod rules;
+pub mod statement;
 #[cfg(test)]
 mod testkit;
 pub mod tieout;
@@ -39,6 +42,7 @@ pub const APPEND_ONLY_TABLES: &[&str] = &[
     "tax_filing_preferences",
     "tax_return_versions",
     "tax_return_reviews",
+    "gstr2b_statements",
 ];
 
 /// A return form.

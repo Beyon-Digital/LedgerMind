@@ -363,6 +363,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "simulation.scenario.run", decision: Decision::Planned, reason: "Row and time caps park a breaching run instead of running unbounded (service.rs:346-349). Isolation guard as for post." },
     Row { op: "tax.filing.preferences.save", decision: Decision::Exclude, reason: "sets how often a GST registration files; tax configuration is a person only" },
     Row { op: "tax.gst.draft.save", decision: Decision::Always, reason: "review-only: never allowed without a person" },
+    Row { op: "tax.gst.gstr2b.import", decision: Decision::Always, reason: "keeps the GSTR-2B file a person downloaded from the portal; it decides which credit can be claimed" },
     Row { op: "tax.profile.save", decision: Decision::Exclude, reason: "floor candidate or config/approval op; excluded until ADR-0011 is amended" },
     Row {
         op: "tax.registration.disable",

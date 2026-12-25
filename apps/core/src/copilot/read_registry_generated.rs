@@ -7656,6 +7656,19 @@ mod tax {
     ) -> super::PrepFut<'c> {
         seed(registry, ctx)
     }
+    // tax.gstr2b
+    pub(super) async fn read_tax_gstr2b<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let month = returns::parse_month("period", &r.q_string_req("period")?)?;
+        let wanted = version(r, "version")?;
+        let page = page_of(r)?;
+        let entity_id = r.ctx.entity_id();
+        Ok(returns::reads::gstr2b(tx, &entity_id, &registration, month, wanted, page).await?)
+    }
 }
 
 mod suite_onboarding {
@@ -11620,6 +11633,36 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "tax.gstr2b",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "period",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "offset",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "version",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "tax.hsn-search",
         params: &[
             ReadParam {
@@ -13273,6 +13316,7 @@ pub static TX_READS: &[&str] = &[
     "tax.document-withholding",
     "tax.einvoice",
     "tax.gst-draft",
+    "tax.gstr2b",
     "tax.hsn-search",
     "tax.item-classifications",
     "tax.packs",
@@ -14826,6 +14870,7 @@ pub fn in_tx<'c>(
         "tax.gst-draft" => {
             boxed(async move { tax::read_tax_gst_draft(r, tx).await.map(into_value) })
         }
+        "tax.gstr2b" => boxed(async move { tax::read_tax_gstr2b(r, tx).await.map(into_value) }),
         "tax.hsn-search" => {
             boxed(async move { tax::read_tax_hsn_search(r, tx).await.map(into_value) })
         }

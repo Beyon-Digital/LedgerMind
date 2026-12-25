@@ -145,3 +145,12 @@ Nothing below has been compiled or run by CI yet: Rust is only built there. A ta
 - **3.6** Authority rows, decisions (`prepare` `Planned`, `review` `Exclude`), catalog.
 - **3.7** Property 14 and the tie-out over generated postings (unit); Properties 4 and 15 and the version life cycle (DB); Property 13 covers the new tables.
 - **3.8** Web: not done here.
+
+### 25 December 2026: slice 4, written, awaiting CI
+
+- **4.1** The published GSTR-2B response schema v4.3 is pinned in the pack; the parser reads that version only and refuses when the pack pins another. A quarterly filer needs the statement of each month of the quarter (the portal keeps issuing them monthly).
+- **4.2** `m20261225_000471_gstr2b_statements`.
+- **4.3** `gstr2b.rs` and `tax.gst.gstr2b.import`. The file is an evidence object of type `GSTR2B_STATEMENT`, as a bank statement is, so the bytes never travel in a command. Documents the recipient rejected on the portal (`docRejdata`) give no credit and are not read.
+- **4.4** `reconcile.rs`, `BUILDER_VERSION = 2`, `GET reads/tax/gstr2b?registration_id&period&version`. Totals are compared per document at two decimals and the smaller side is claimed. Blocked credit goes to 4(B)(1), unreviewed credit is not claimed, and credit on reverse charge waits for a person.
+- **4.5** Properties 5, 6 and 7 (unit); import, refusals and matching (DB); Property 13 covers `gstr2b_statements`.
+- **4.6** Web: not done here.

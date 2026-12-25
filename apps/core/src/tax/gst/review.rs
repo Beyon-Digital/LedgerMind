@@ -35,7 +35,7 @@ pub enum ItcEligibility {
     Eligible,
     Ineligible,
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ItcConditions {
     pub business_use: bool,
@@ -48,7 +48,7 @@ pub struct ItcConditions {
     pub payment_rule_satisfied: bool,
 }
 impl ItcConditions {
-    fn confirmed(&self) -> bool {
+    pub fn confirmed(&self) -> bool {
         self.business_use
             && self.goods_or_services_received
             && self.valid_tax_document

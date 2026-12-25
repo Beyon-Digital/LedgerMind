@@ -7,11 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::NaiveDate;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::books::SupplierRef;
+use super::classify::Reported;
 use super::values::Nature;
 use super::{col, lock_entity, registration, require_person, stmt, TaxPeriod};
 use crate::db::DbRegistry;
@@ -20,9 +23,28 @@ use crate::finance::commands::digest::{canonical_json, sha256_hex};
 use crate::finance::commands::uow::{self, Invocation};
 use crate::finance::commands::{CommandError, Execution};
 use crate::tax::commands::{envelope, recorded, require_configure};
+use crate::tax::gst::{valid_gstin, ItcConditions};
 use crate::tax::profile::types::invalid;
 
 pub const REVIEW_OPERATION: &str = "tax.return.review";
+
+/// A supplier credit note, as GSTR-2B names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteLink {
+    pub ctin: String,
+    pub number: String,
+    pub date: NaiveDate,
+}
+
+/// A person's statement that the conditions for input credit are met.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Attestation {
+    pub conditions: ItcConditions,
+    /// Bills it does not cover.
+    pub excluded: BTreeMap<Uuid, bool>,
+}
 
 /// Every decision recorded for one registration and period.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -34,9 +56,44 @@ pub struct Decisions {
     pub purchases_complete: bool,
     /// Why the zero-rate lines of a document carry no tax.
     pub outward_treatments: BTreeMap<Uuid, Nature>,
+    /// Take no input credit this period, statement or not.
+    pub claim_no_credit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub itc_attestation: Option<Attestation>,
+    /// The supplier's number and date of a bill that did not come through the
+    /// payables intake.
+    pub supplier_refs: BTreeMap<Uuid, SupplierRef>,
+    /// The supplier credit note each of our debit notes answers.
+    pub note_links: BTreeMap<Uuid, NoteLink>,
+    /// Purchases on reverse charge whose tax was paid and is claimed.
+    pub reverse_charge_credit: BTreeMap<Uuid, bool>,
 }
 
 impl Decisions {
+    pub fn is_attested(&self) -> bool {
+        self.itc_attestation
+            .as_ref()
+            .is_some_and(|a| a.conditions.confirmed())
+    }
+
+    pub fn is_excluded(&self, header_id: &Uuid) -> bool {
+        self.itc_attestation
+            .as_ref()
+            .is_some_and(|a| a.excluded.get(header_id) == Some(&true))
+    }
+
+    pub fn claims_reverse_charge(&self, header_id: &Uuid) -> bool {
+        self.reverse_charge_credit.get(header_id) == Some(&true)
+    }
+
+    /// The supplier's reference of a bill: the intake's own when there is one,
+    /// which a decision never overrides.
+    pub fn supplier_ref(&self, doc: &Reported) -> Option<SupplierRef> {
+        doc.supplier_ref
+            .clone()
+            .or_else(|| self.supplier_refs.get(&doc.header_id).cloned())
+    }
+
     pub fn from_value(v: &Value) -> Result<Self, CommandError> {
         serde_json::from_value(v.clone())
             .map_err(|e| invalid("changes", &format!("not a decision: {e}")))
@@ -53,12 +110,37 @@ impl Decisions {
                 "say NIL_RATED, EXEMPT or NON_GST",
             ));
         }
+        let bad = |s: &str| s.trim().is_empty() || s.len() > 100;
+        if self.supplier_refs.values().any(|r| bad(&r.number)) {
+            return Err(invalid(
+                "supplier_refs",
+                "a supplier invoice number is 1 to 100 characters",
+            ));
+        }
+        if self
+            .note_links
+            .values()
+            .any(|l| bad(&l.number) || !valid_gstin(&l.ctin))
+        {
+            return Err(invalid(
+                "note_links",
+                "name the supplier's GSTIN and the credit note's number",
+            ));
+        }
         Ok(())
     }
 
     /// Every document the decisions name.
     fn documents(&self) -> BTreeSet<Uuid> {
-        self.outward_treatments.keys().copied().collect()
+        let excluded = self.itc_attestation.iter().flat_map(|a| a.excluded.keys());
+        self.outward_treatments
+            .keys()
+            .chain(self.supplier_refs.keys())
+            .chain(self.note_links.keys())
+            .chain(self.reverse_charge_credit.keys())
+            .chain(excluded)
+            .copied()
+            .collect()
     }
 
     /// The decisions a prepared return is worked out from.

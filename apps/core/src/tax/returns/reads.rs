@@ -11,9 +11,11 @@ use uuid::Uuid;
 use super::books::{load, Which};
 use super::calendar;
 use super::classify::{classify, Classified};
-use super::prepare::{fingerprint, load_inputs, stored, Version};
+use super::prepare::{build, fingerprint, load_inputs, stored, Version};
+use super::reconcile::counts;
 use super::review::{self, Review};
 use super::rules::due_date;
+use super::statement;
 use super::values::{DocKind, Severity};
 use super::{registration, Frequency, Registration, ReturnForm, TaxPeriod};
 use crate::finance::commands::CommandError;
@@ -278,6 +280,8 @@ pub async fn detail(
     out["hsn"] = json!(p.hsn);
     out["series"] = json!(p.series);
     out["tie_out"] = json!(p.tie_out);
+    out["credit"] = json!(p.credit);
+    out["reconciliation_counts"] = json!(counts(&p.reconciliation));
     out["document_count"] = json!(p.documents.len());
     out["documents"] = json!(page.of(&p.documents));
     out["exceptions"] = json!(page.of(&p.exceptions));
@@ -287,4 +291,60 @@ pub async fn detail(
     out["ready_to_export"] = json!(blocked_by.is_empty());
     out["not_ready"] = json!(blocked_by);
     Ok(out)
+}
+
+/// A month's GSTR-2B statement and how the purchases of its return compare
+/// with it. The comparison is the latest prepared GSTR-3B's, or worked out
+/// now when none was prepared.
+pub async fn gstr2b(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
+    month: NaiveDate,
+    version: Option<i32>,
+    page: Page,
+) -> Result<Value, CommandError> {
+    let own = registration(tx, registration_id).await?;
+    let found = statement::stored(tx, entity_id, &own.id, month, version).await?;
+    if let (None, Some(v)) = (&found, version) {
+        return Err(CommandError::not_found("gstr2b_statement", v));
+    }
+    let preferences = calendar::load_preferences(tx, entity_id, &own.id).await?;
+    let period = calendar::period_of(&preferences, month)?;
+    let form = ReturnForm::Gstr3b;
+    let prepared = stored(tx, entity_id, &own.id, form, &period, None).await?;
+    let from = if prepared.is_some() {
+        "prepared"
+    } else {
+        "books"
+    };
+    let payload = match prepared {
+        Some(v) => v.payload,
+        None => {
+            let review = review::latest(tx, entity_id, &own.id, &period).await?;
+            build(&load_inputs(tx, entity_id, &own, form, period, &review).await?)?
+        }
+    };
+    Ok(json!({
+        "registration_id": own.id.to_string(),
+        "gstin": own.gstin,
+        "month": super::month_text(month),
+        "period": period.label(),
+        "period_start": period.start_text(),
+        "period_months": period.months(),
+        "statement": found.map(|s| json!({
+            "version": s.version,
+            "evidence_id": s.evidence_id,
+            "raw_sha256": s.raw_sha256,
+            "imported_at": s.imported_at,
+            "rows": s.statement.rows.len(),
+            "complete": s.statement.complete(),
+            "unsupported_tables": s.statement.unsupported_tables,
+        })),
+        "compared_with": from,
+        "counts": counts(&payload.reconciliation),
+        "row_count": payload.reconciliation.len(),
+        "rows": page.of(&payload.reconciliation),
+        "credit": payload.credit,
+    }))
 }
