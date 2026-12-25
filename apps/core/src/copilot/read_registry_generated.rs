@@ -3123,7 +3123,7 @@ mod reporting {
     /// Rebuild the routing shim the surviving legacy computations run on — only
     /// `tenant_id` is consumed (`resolve_target` looks the tenant schema up in
     /// the catalog); user/scopes are echoed for completeness.
-    fn legacy_tenant(
+    pub(crate) fn legacy_tenant(
         ctx: &crate::finance::authorization::ResolvedExecutionContext,
     ) -> crate::auth::TenantContext {
         crate::auth::TenantContext {
@@ -3133,7 +3133,7 @@ mod reporting {
             scopes: ctx.scopes().to_vec(),
         }
     }
-    fn accounting_err(e: crate::accounting::AccountingError) -> ApiErr {
+    pub(crate) fn accounting_err(e: crate::accounting::AccountingError) -> ApiErr {
         use crate::accounting::AccountingError::*;
         match e {
             NotFound(reason) => ApiErr::new(

@@ -1,0 +1,135 @@
+{
+  "report": "income_statement",
+  "party_names": {},
+  "pages": [
+    {
+      "start": "2026-04-01",
+      "end": "2026-04-30",
+      "revenue": {
+        "name": "REVENUE",
+        "rows": [
+          {
+            "account_id": "a-4000",
+            "account_number": "4000",
+            "account_name": "=SUM(A1:A9)",
+            "account_type": "X",
+            "debit_total": "0.0000",
+            "credit_total": "0.0000",
+            "net_balance": "1200.5000"
+          }
+        ],
+        "total": "1200.5000"
+      },
+      "expenses": {
+        "name": "EXPENSES",
+        "rows": [
+          {
+            "account_id": "a-6000",
+            "account_number": "6000",
+            "account_name": "Rent, \"head office\"",
+            "account_type": "X",
+            "debit_total": "0.0000",
+            "credit_total": "0.0000",
+            "net_balance": "-20.0000"
+          },
+          {
+            "account_id": "a-6100",
+            "account_number": "6100",
+            "account_name": "-2+3",
+            "account_type": "X",
+            "debit_total": "0.0000",
+            "credit_total": "0.0000",
+            "net_balance": "7.7500"
+          }
+        ],
+        "total": "-12.2500"
+      },
+      "net_income": "1212.7500"
+    }
+  ],
+  "expected": {
+    "table": {
+      "columns": [
+        {
+          "label": "Account",
+          "money": false
+        },
+        {
+          "label": "Name",
+          "money": false
+        },
+        {
+          "label": "Amount",
+          "money": true
+        }
+      ],
+      "rows": [
+        {
+          "kind": "section",
+          "cells": [
+            "Revenue",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "4000",
+            "=SUM(A1:A9)",
+            "1200.5000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total revenue",
+            "1200.5000"
+          ]
+        },
+        {
+          "kind": "section",
+          "cells": [
+            "Expenses",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "6000",
+            "Rent, \"head office\"",
+            "-20.0000"
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "6100",
+            "-2+3",
+            "7.7500"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total expenses",
+            "-12.2500"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Net income",
+            "1212.7500"
+          ]
+        }
+      ]
+    },
+    "csv": "\"Account\",\"Name\",\"Amount\"\r\n\"Revenue\",\"\",\"\"\r\n\"4000\",\"'=SUM(A1:A9)\",\"1200.5000\"\r\n\"\",\"Total revenue\",\"1200.5000\"\r\n\"Expenses\",\"\",\"\"\r\n\"6000\",\"Rent, \"\"head office\"\"\",\"-20.0000\"\r\n\"6100\",\"'-2+3\",\"7.7500\"\r\n\"\",\"Total expenses\",\"-12.2500\"\r\n\"\",\"Net income\",\"1212.7500\"\r\n"
+  }
+}

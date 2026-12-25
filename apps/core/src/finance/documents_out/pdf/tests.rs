@@ -68,7 +68,7 @@ fn logo() -> Picture {
 }
 
 /// The text of a PDF, read back through its own character maps.
-fn read(bytes: &[u8]) -> String {
+pub(super) fn read(bytes: &[u8]) -> String {
     let doc = Document::load_mem(bytes).expect("a PDF");
     let mut out = String::new();
     for (_, page) in doc.get_pages() {

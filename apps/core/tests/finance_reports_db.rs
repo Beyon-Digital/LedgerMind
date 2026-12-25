@@ -480,3 +480,114 @@ async fn the_cash_flow_statement_reads_its_own_company_and_follows_the_classes()
     assert!(status.is_client_error(), "{status}");
     w.finish().await;
 }
+
+/// Requirements 10.1 to 10.4: a file says what the read says, in full, and only
+/// to someone who may export.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_files_say_what_the_reads_say() {
+    let Some(w) = world().await else { return };
+    let day = w.periods[0].0;
+    let range = format!("start={}&end={}", w.periods[0].0, w.periods[0].1);
+    let export = |rest: String| {
+        let w = &w;
+        async move {
+            let path = format!("reads/reporting/export?{rest}");
+            w.send(&w.token, "GET", &path, None).await
+        }
+    };
+    let reason = |bytes: &[u8]| {
+        let body: Value = serde_json::from_slice(bytes).unwrap();
+        body["error"]["reason"].as_str().unwrap().to_string()
+    };
+    let income = format!("report=income_statement&{range}");
+    w.journal(w.entity, w.book, day, &[("bank", 1_200), ("sales", -1_200)])
+        .await;
+
+    let (status, headers, csv) = export(format!("{income}&format=csv")).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&csv));
+    assert_eq!(headers["content-type"], "text/csv; charset=utf-8");
+    assert_eq!(headers["cache-control"], "no-store");
+    let name = format!(
+        "attachment; filename=\"profit-and-loss_{}_to_{}.csv\"",
+        w.periods[0].0, w.periods[0].1
+    );
+    assert_eq!(headers["content-disposition"].to_str().unwrap(), name);
+    let csv = String::from_utf8(csv).unwrap();
+    assert!(csv.starts_with("\u{feff}\"Account\",\"Name\",\"Amount\"\r\n"));
+    assert!(
+        csv.contains("\"4991\",\"Test sales\",\"1200.0000\"\r\n"),
+        "{csv}"
+    );
+    assert!(
+        csv.ends_with("\"\",\"Net income\",\"1200.0000\"\r\n"),
+        "{csv}"
+    );
+    let read = w.read(&format!("income_statement?{range}")).await;
+    let accounts = |section: &str| read[section]["rows"].as_array().unwrap().len();
+    // The headings, two for each section, and the net income.
+    let lines = accounts("revenue") + accounts("expenses") + 6;
+    assert_eq!(csv.lines().count(), lines);
+
+    for (report, scope) in [
+        ("income_statement", range.clone()),
+        ("trial_balance", range.clone()),
+        ("cash_flow", range.clone()),
+        ("balance_sheet", format!("as_of={day}")),
+    ] {
+        let (status, headers, pdf) = export(format!("report={report}&{scope}&format=pdf")).await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(headers["content-type"], "application/pdf");
+        assert!(pdf.starts_with(b"%PDF-"), "{report}");
+    }
+
+    for (rest, expected) in [
+        (
+            format!("report=ar_aging&as_of={day}&format=csv"),
+            "nothing_to_export",
+        ),
+        (
+            format!(
+                "report=customer_statement&{range}&party_id={}&format=pdf",
+                Uuid::new_v4()
+            ),
+            "nothing_to_export",
+        ),
+        (format!("{income}&format=xlsx"), "unknown_variant"),
+        (
+            format!("report=anything&{range}&format=csv"),
+            "unknown_variant",
+        ),
+        ("report=income_statement&format=csv".into(), "required"),
+    ] {
+        let (status, _, bytes) = export(rest.clone()).await;
+        assert!(status.is_client_error(), "{rest}: {status}");
+        let reason = reason(&bytes);
+        assert!(reason.contains(expected), "{rest}: {reason}");
+    }
+    // Without `ledger:read` a membership holds no right to export.
+    let clerk = w.member("DATA_ENTRY").await;
+    w.registry
+        .catalog
+        .execute_unprepared(
+            "UPDATE global_catalog.entity_memberships \
+                SET granted_scopes = ARRAY['ledger:write']::text[] WHERE role = 'DATA_ENTRY'",
+        )
+        .await
+        .unwrap();
+    let path = format!("reads/reporting/export?{income}&format=csv");
+    let (status, _, _) = w.send(&clerk, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A file never leaves rows out: past the most it holds, it is refused.
+    w.exec(
+        "INSERT INTO chart_of_accounts \
+         (id, account_number, account_name, account_type, current_balance, is_active) \
+         SELECT uuid_generate_v4(), 'X' || n, 'Extra ' || n, 'ASSET', 0, true \
+           FROM generate_series(1, 10001) n",
+    )
+    .await;
+    let (status, _, bytes) = export(format!("report=trial_balance&{range}&format=csv")).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(reason(&bytes), "export_too_large:max:10000");
+    w.finish().await;
+}

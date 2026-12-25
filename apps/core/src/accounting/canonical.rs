@@ -85,6 +85,15 @@ pub async fn scope(tx: &DatabaseTransaction) -> Result<LaneScope, sea_orm::DbErr
     Ok(LaneScope::Canonical { entity_id, book_id })
 }
 
+/// How the statements count on a lane, in the words a report file prints. Kept
+/// beside the SQL it describes.
+pub fn statement_basis(lane: &LaneScope) -> &'static str {
+    match lane {
+        LaneScope::Legacy => "By posting time, in the currency of each entry",
+        LaneScope::Canonical { .. } => "By posting time, in the currency of each entry",
+    }
+}
+
 /// `current_balance` column expression for the canonical lane: the sum of
 /// the account's posted lines on the primary book. `account_alias` is the
 /// chart alias in the outer query (or bare `chart_of_accounts`); the

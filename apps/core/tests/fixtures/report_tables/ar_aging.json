@@ -1,0 +1,230 @@
+{
+  "report": "ar_aging",
+  "party_names": {
+    "p1": "@Acme Traders"
+  },
+  "pages": [
+    {
+      "as_of": "2026-04-30",
+      "bucket_labels": [
+        "CURRENT",
+        "1-30",
+        "31-60",
+        "61-90",
+        "91+"
+      ],
+      "totals": [
+        {
+          "currency": "INR",
+          "item_count": 2,
+          "bucket_totals": [
+            "1180.0000",
+            "0.0000",
+            "0.0000",
+            "0.0000",
+            "50.5000"
+          ],
+          "total": "x"
+        },
+        {
+          "currency": "USD",
+          "item_count": 1,
+          "bucket_totals": [
+            "0.0000",
+            "12.0000",
+            "0.0000",
+            "0.0000",
+            "0.0000"
+          ],
+          "total": "x"
+        }
+      ],
+      "rows": [
+        {
+          "party_id": "p1",
+          "document_number": "INV/1",
+          "currency": "INR",
+          "residual_as_of": "1180.0000",
+          "due_date": "2026-04-05",
+          "bucket": "CURRENT"
+        },
+        {
+          "party_id": "p2",
+          "document_number": "INV/2",
+          "currency": "USD",
+          "residual_as_of": "12.0000",
+          "due_date": "2026-04-05",
+          "bucket": "1-30"
+        }
+      ],
+      "page": {
+        "has_more": true,
+        "next_cursor": "c"
+      }
+    },
+    {
+      "bucket_labels": [
+        "CURRENT",
+        "1-30",
+        "31-60",
+        "61-90",
+        "91+"
+      ],
+      "totals": [
+        {
+          "currency": "INR",
+          "item_count": 2,
+          "bucket_totals": [
+            "1180.0000",
+            "0.0000",
+            "0.0000",
+            "0.0000",
+            "50.5000"
+          ],
+          "total": "x"
+        },
+        {
+          "currency": "USD",
+          "item_count": 1,
+          "bucket_totals": [
+            "0.0000",
+            "12.0000",
+            "0.0000",
+            "0.0000",
+            "0.0000"
+          ],
+          "total": "x"
+        }
+      ],
+      "rows": [
+        {
+          "party_id": "p1",
+          "document_number": "INV/3",
+          "currency": "INR",
+          "residual_as_of": "50.5000",
+          "due_date": "2026-04-05",
+          "bucket": "somewhere else"
+        }
+      ],
+      "page": {
+        "has_more": false,
+        "next_cursor": null
+      }
+    }
+  ],
+  "expected": {
+    "table": {
+      "columns": [
+        {
+          "label": "Party",
+          "money": false
+        },
+        {
+          "label": "Document",
+          "money": false
+        },
+        {
+          "label": "Due date",
+          "money": false
+        },
+        {
+          "label": "Currency",
+          "money": false
+        },
+        {
+          "label": "Current",
+          "money": true
+        },
+        {
+          "label": "1-30",
+          "money": true
+        },
+        {
+          "label": "31-60",
+          "money": true
+        },
+        {
+          "label": "61-90",
+          "money": true
+        },
+        {
+          "label": "91+",
+          "money": true
+        }
+      ],
+      "rows": [
+        {
+          "kind": "line",
+          "cells": [
+            "@Acme Traders",
+            "INV/1",
+            "5 Apr 2026",
+            "INR",
+            "1180.0000",
+            "",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "Unknown party",
+            "INV/2",
+            "5 Apr 2026",
+            "USD",
+            "",
+            "12.0000",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "@Acme Traders",
+            "INV/3",
+            "5 Apr 2026",
+            "INR",
+            "",
+            "",
+            "",
+            "",
+            "50.5000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "Total",
+            "2 items",
+            "",
+            "INR",
+            "1180.0000",
+            "0.0000",
+            "0.0000",
+            "0.0000",
+            "50.5000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "Total",
+            "1 item",
+            "",
+            "USD",
+            "0.0000",
+            "12.0000",
+            "0.0000",
+            "0.0000",
+            "0.0000"
+          ]
+        }
+      ]
+    },
+    "csv": "\"Party\",\"Document\",\"Due date\",\"Currency\",\"Current\",\"1-30\",\"31-60\",\"61-90\",\"91+\"\r\n\"'@Acme Traders\",\"INV/1\",\"5 Apr 2026\",\"INR\",\"1180.0000\",\"\",\"\",\"\",\"\"\r\n\"Unknown party\",\"INV/2\",\"5 Apr 2026\",\"USD\",\"\",\"12.0000\",\"\",\"\",\"\"\r\n\"'@Acme Traders\",\"INV/3\",\"5 Apr 2026\",\"INR\",\"\",\"\",\"\",\"\",\"50.5000\"\r\n\"Total\",\"2 items\",\"\",\"INR\",\"1180.0000\",\"0.0000\",\"0.0000\",\"0.0000\",\"50.5000\"\r\n\"Total\",\"1 item\",\"\",\"USD\",\"0.0000\",\"12.0000\",\"0.0000\",\"0.0000\",\"0.0000\"\r\n"
+  }
+}
