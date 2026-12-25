@@ -283,6 +283,33 @@ fn statement_payload(lines: usize) -> Value {
 }
 
 #[test]
+fn a_statement_of_two_gstins_shows_each() {
+    let mut payload = statement_payload(2);
+    let seller = &mut payload["facts"]["seller"];
+    seller["tax_id"] = Value::Null;
+    seller["tax_id_label"] = Value::Null;
+    seller["tax_ids"] = json!([
+        {"label": "GSTIN", "tax_id": "27AAPFU0939F1ZV", "place": "Maharashtra"},
+        {"label": "GSTIN", "tax_id": "29AAPFU0939F1ZR", "place": "Karnataka"},
+    ]);
+    let view = StatementView::build(&payload).unwrap();
+    assert_eq!(view.seller.tax_id_label.as_deref(), Some("GSTIN"));
+    assert_eq!(
+        view.seller.tax_id.as_deref(),
+        Some("27AAPFU0939F1ZV (Maharashtra), 29AAPFU0939F1ZR (Karnataka)")
+    );
+    assert!(!statement(&view, None).unwrap().is_empty());
+    // Numbers of different taxes each keep their name.
+    payload["facts"]["seller"]["tax_ids"][1] =
+        json!({"label": "Tax ID", "tax_id": "GB123456789", "place": null});
+    let view = StatementView::build(&payload).unwrap();
+    assert_eq!(
+        view.seller.tax_id.as_deref(),
+        Some("GSTIN 27AAPFU0939F1ZV (Maharashtra), Tax ID GB123456789")
+    );
+}
+
+#[test]
 fn a_statement_runs_over_pages_and_ends_on_its_balance() {
     let view = StatementView::build(&statement_payload(80)).unwrap();
     let bytes = statement(&view, None).unwrap();

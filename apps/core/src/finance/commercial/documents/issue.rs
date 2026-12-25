@@ -26,7 +26,6 @@ use super::gst_facts;
 use super::input_credit;
 use super::issue_tax;
 use super::posting;
-use super::printed_seller;
 use super::rows;
 use super::stamp::{self, LineTaxStamp};
 use super::tax_registration;
@@ -824,14 +823,14 @@ pub async fn issue_document(
 
     // 14. Who the document is from and to, frozen beside the snapshot.
     if crate::finance::documents_out::presentation::KINDS.contains(&header.kind.as_str()) {
-        printed_seller::capture_at_issue(
+        crate::finance::documents_out::presentation::capture_at_issue(
             tx,
             &entity_id,
             &header.header_id,
             &inv.command_id,
-            registration,
         )
-        .await?;
+        .await
+        .map_err(DocumentError::storage)?;
         // A customer must never be asked for less, or more, than is due.
         if collected
             .as_ref()

@@ -60,7 +60,8 @@ pub async fn document(
         .await?
         .ok_or_else(|| CommandError::feature_unavailable("presentation_not_captured"))?;
     let (_, snapshot) = load_verified_snapshot(tx, entity_id, header_id).await?;
-    DocumentView::build(&snapshot, &facts["facts"])
+    let facts = presentation::with_own_number(tx, header_id, facts["facts"].clone()).await?;
+    DocumentView::build(&snapshot, &facts)
 }
 
 /// Refuse a document that would show its customer another amount than the one

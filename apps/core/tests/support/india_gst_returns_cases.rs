@@ -2785,6 +2785,32 @@ pub async fn several_gstins_stay_apart(reg: &DbRegistry, t: &Tenant) {
                   WHERE account_number IN ('2110-29', '2120-29') AND credit_amount = 90";
     assert_eq!(count(reg, &t.schema, posted).await, 2);
 
+    // A statement over both shows each; one over one of them shows that one,
+    // and one with only a balance brought forward still says whose it is.
+    let called = |number: String| (Some("GSTIN".to_string()), Some(number));
+    let of = |party: Uuid, days: (&'static str, &'static str)| {
+        base::statement_tax_id(reg, t, party, days)
+    };
+    let june = ("2026-06-01", "2026-06-30");
+    let both = format!(
+        "{} (Maharashtra), {karnataka} (Karnataka)",
+        base::HOME_GSTIN
+    );
+    assert_eq!(of(c.other_state, june).await, called(both.clone()));
+    let july = ("2026-07-01", "2026-07-31");
+    assert_eq!(of(c.other_state, july).await, called(both));
+    let mut only = base::tdraft(
+        t,
+        DocumentKind::Invoice,
+        c.unregistered,
+        vec![base::tline(Some(c.service_18), None)],
+    );
+    only.tax.registration = Some(stated.clone());
+    only.series_id = Some(series);
+    let (header_two, version_two) = base::draft(reg, t, only).await;
+    issue(header_two, version_two).await.expect("issued");
+    assert_eq!(of(c.unregistered, june).await, called(karnataka.clone()));
+
     // A series, and a typed code, each say whose document it is.
     let mut by_series = spec(None, None);
     by_series.series_id = Some(series);
@@ -2822,9 +2848,13 @@ pub async fn several_gstins_stay_apart(reg: &DbRegistry, t: &Tenant) {
          WHERE header_id = '{note}'"
     );
     assert_eq!(base::scalar(reg, &t.schema, &whose).await, stated);
+    assert_eq!(
+        base::scalar(reg, &t.schema, &printed(note)).await,
+        karnataka
+    );
 
     // Each return holds its own documents and agrees with its own ledger.
-    for (registration, want) in [(first, vec![sold]), (second, vec![sale, note])] {
+    for (registration, want) in [(first, vec![sold]), (second, vec![sale, header_two, note])] {
         let payload = built(reg, t, registration, ReturnForm::Gstr3b, "2026-06").await;
         let mut found: Vec<Uuid> = payload.documents.iter().map(|d| d.header_id).collect();
         let mut want = want;

@@ -6053,6 +6053,40 @@ pub async fn register_bill(
     )
 }
 
+/// Prepare a customer's statement of account for a period and return how it
+/// is headed: the name of the seller's tax number, and the number.
+pub async fn statement_tax_id(
+    reg: &DbRegistry,
+    t: &Tenant,
+    party_id: Uuid,
+    (from, to): (&str, &str),
+) -> (Option<String>, Option<String>) {
+    use core_lib::finance::documents_out::statement::{self, PrepareSpec};
+    use core_lib::finance::documents_out::view::StatementView;
+    let spec = PrepareSpec {
+        party_id,
+        from: date(from),
+        to: date(to),
+    };
+    let made = ended(
+        statement::prepare(reg, &t.ctx, &key("statement"), spec).await,
+        |e| e.reason().to_string(),
+    )
+    .expect("a statement");
+    let stored = scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT payload::text AS v FROM customer_statements WHERE statement_id = '{}'",
+            made["statement_id"].as_str().expect("statement id")
+        ),
+    )
+    .await;
+    let view = StatementView::build(&serde_json::from_str(&stored).expect("payload"));
+    let seller = view.expect("a view").seller;
+    (seller.tax_id_label, seller.tax_id)
+}
+
 /// The tax lines of a document's journal, in posting order.
 pub async fn journal_tax_lines(
     reg: &DbRegistry,

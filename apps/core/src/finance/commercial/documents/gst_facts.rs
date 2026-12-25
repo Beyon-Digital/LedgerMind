@@ -35,6 +35,13 @@ pub const OUTSIDE_INDIA_CODE: &str = "96";
 /// The sale code for a supply whose recipient pays the tax.
 const OUTWARD_REVERSE_CHARGE_CODE: &str = "RCM-OUT";
 
+/// Whether a sale's tax code says its customer pays the tax. The codes of a
+/// further registration end with its suffix.
+pub fn is_outward_reverse_charge(code: &str) -> bool {
+    code.strip_prefix(OUTWARD_REVERSE_CHARGE_CODE)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
 /// What decides a document's supply type.
 #[derive(Debug, Clone, Copy, Default)]
 struct SupplyFacts<'a> {
@@ -344,9 +351,7 @@ pub async fn write_at_issue(
         || lines
             .iter()
             .filter_map(|l| l.tax_code.as_deref())
-            .filter_map(|code| code.strip_prefix(OUTWARD_REVERSE_CHARGE_CODE))
-            // A further registration's codes end with its suffix.
-            .any(|rest| rest.is_empty() || rest.starts_with('-'));
+            .any(is_outward_reverse_charge);
     let place = place_code(stamps, &original);
     let supply = SupplyFacts {
         treatment: party.treatment.as_deref(),
