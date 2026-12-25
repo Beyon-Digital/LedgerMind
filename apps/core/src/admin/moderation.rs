@@ -414,6 +414,24 @@ pub struct SettingsBody {
     reason: String,
 }
 
+/// A check that is on needs a provider that can answer it: without one, `block`
+/// would refuse every call and `flag` would find nothing.
+async fn require_provider(registry: &DbRegistry, checks: &Checks) -> Result<(), AdminError> {
+    use super::providers::{relay_upstream, Upstream};
+    if checks.prompt == moderation::Direction::Off && checks.answer == moderation::Direction::Off {
+        return Ok(());
+    }
+    let code = &checks.provider_code;
+    let why = match relay_upstream(registry, code).await? {
+        Upstream::Row { .. } => return Ok(()),
+        Upstream::NotConfigured => "does not exist or has no key",
+        Upstream::Refused => "is turned off, or its key cannot be read",
+    };
+    Err(AdminError::invalid(format!(
+        "the AI provider {code} {why}; set it up under AI providers before turning a check on"
+    )))
+}
+
 /// `PUT /moderation/settings`: the whole value is replaced.
 pub async fn put_settings(
     State(state): State<AppState>,
@@ -428,6 +446,7 @@ pub async fn put_settings(
         body.provider_code.as_deref(),
     )?;
     let reason = validate::require_reason(&body.reason)?;
+    require_provider(registry, &checks).await?;
     let value = checks.json();
     let tx = registry.catalog.begin().await?;
     tx.execute(sql::stmt(

@@ -266,11 +266,14 @@ async fn every_call_is_recorded_and_answerable_for() {
     // --- Content checks -------------------------------------------------------
     let provider = json!({"code": "moderation", "kind": "openai", "label": "Checks", "endpoint": checker_url,
                           "api_key": "sk-check-key", "model_ids": ["checks"]});
-    fx.ok(&admin, "POST", "/api/v2/admin/ai/providers", provider).await;
     let checks = |prompt: &str, answer: &str| {
         json!({"prompt_mode": prompt, "answer_mode": answer, "thresholds": {"violence": "0.5"}, "reason": "test"})
     };
     let settings_path = "/api/v2/admin/moderation/settings";
+    // A check cannot be turned on with nobody to ask; turned off, it can wait.
+    assert_eq!(fx.send(&admin, "PUT", settings_path, checks("block", "off")).await.0, 422);
+    fx.ok(&admin, "PUT", settings_path, checks("off", "off")).await;
+    fx.ok(&admin, "POST", "/api/v2/admin/ai/providers", provider).await;
     fx.ok(&admin, "PUT", settings_path, checks("block", "block")).await;
     let (answer, refused) = fx.ask(clerk, "plan an attack", "never sent").await;
     assert_eq!((answer, refused), (None, Some(Refusal::ContentBlocked)));

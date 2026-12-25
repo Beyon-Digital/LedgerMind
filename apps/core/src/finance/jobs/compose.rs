@@ -50,6 +50,7 @@ use crate::finance::copilot::enterprise::{
 };
 use crate::finance::{banking, documents_out, intercompany, migration, projects, revenue};
 
+use super::beside::Beside;
 use super::host;
 use super::worker::{
     CtxInbox, CtxJob, InboxBook, InboxHandler, JobBook, JobHandler, Registry, StaticJob,
@@ -471,23 +472,14 @@ impl host::PerEntityLane for AiRecordsPurge {
     }
 }
 
-/// Whether the workspace has the tables a lane works on. Partly migrated
-/// schemas are served too, and a lane with nothing there has nothing to do.
-async fn has_table(
-    registry: &DbRegistry,
-    ctx: &ResolvedExecutionContext,
-    table: &'static str,
-) -> Result<bool, JobsError> {
-    crate::enterprise::in_workspace(registry, ctx, move |tx| {
-        Box::pin(async move { Ok(documents_out::table_exists(tx, table).await?) })
-    })
-    .await
-    .map_err(|e| JobsError::dependency(format!("{table}:{e}")))
+/// `workspace.exports`: prepare the export an owner asked for, step by step,
+/// beside the pass. Without a file store nothing can be prepared, and requests
+/// are refused by the API.
+struct WorkspaceExports {
+    registry: Arc<DbRegistry>,
+    media: Option<Arc<crate::media::MediaBackend>>,
+    beside: Beside,
 }
-
-/// `workspace.exports`: one step of the export the owner asked for. Without a
-/// file store nothing can be prepared, and requests are refused by the API.
-struct WorkspaceExports(Option<Arc<crate::media::MediaBackend>>);
 
 impl host::PerEntityLane for WorkspaceExports {
     fn name(&self) -> &'static str {
@@ -503,26 +495,103 @@ impl host::PerEntityLane for WorkspaceExports {
         Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            let Some(media) = &self.0 else {
+            use crate::enterprise::exports;
+            let Some(media) = self.media.clone() else {
                 return Ok(host::LaneReport::default());
             };
-            if !has_table(registry, ctx, "workspace_exports").await? {
-                return Ok(host::LaneReport::default());
-            }
-            let stepped = crate::enterprise::exports::step(registry, ctx, media)
+            let work = exports::has_work(registry, ctx)
                 .await
                 .map_err(|e| JobsError::dependency(format!("workspace_exports:{e}")))?;
-            Ok(host::LaneReport {
-                processed: usize::from(stepped),
-                completed: usize::from(stepped),
-                ..Default::default()
-            })
+            let (registry, ctx) = (self.registry.clone(), ctx.clone());
+            let started = work
+                && self.beside.start(ctx.tenant_id(), async move {
+                    loop {
+                        match exports::step(&registry, &ctx, &media).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(%error, "an export step could not be recorded");
+                                break;
+                            }
+                        }
+                    }
+                });
+            Ok(started_report(started))
         })
+    }
+    fn drain<'a>(
+        &'a self,
+        grace: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.beside.drain(grace))
     }
 }
 
-/// `webhooks.deliver`: send the events that are due.
-struct WebhookDeliveries;
+/// `setup.imports`: read the files of a client's import, and post or undo the
+/// import a person approved, beside the pass.
+struct ClientImports {
+    registry: Arc<DbRegistry>,
+    media: Option<Arc<crate::media::MediaBackend>>,
+    beside: Beside,
+}
+
+impl host::PerEntityLane for ClientImports {
+    fn name(&self) -> &'static str {
+        "setup.imports"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            use crate::finance::client_import::work;
+            let Some(media) = self.media.clone() else {
+                return Ok(host::LaneReport::default());
+            };
+            let due = work::has_work(registry, ctx)
+                .await
+                .map_err(|e| JobsError::dependency(format!("client_imports:{e}")))?;
+            let (registry, ctx) = (self.registry.clone(), ctx.clone());
+            let started = due
+                && self.beside.start(ctx.tenant_id(), async move {
+                    loop {
+                        match work::step(&registry, &ctx, &media).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(%error, "an import step could not be recorded");
+                                break;
+                            }
+                        }
+                    }
+                });
+            Ok(started_report(started))
+        })
+    }
+    fn drain<'a>(
+        &'a self,
+        grace: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.beside.drain(grace))
+    }
+}
+
+/// What a lane that works beside the pass reports: that it started something.
+fn started_report(started: bool) -> host::LaneReport {
+    host::LaneReport {
+        processed: usize::from(started),
+        completed: usize::from(started),
+        ..Default::default()
+    }
+}
+
+/// `webhooks.deliver`: send the events that are due, beside the pass.
+struct WebhookDeliveries(crate::enterprise::webhooks::Courier);
 
 impl host::PerEntityLane for WebhookDeliveries {
     fn name(&self) -> &'static str {
@@ -538,20 +607,17 @@ impl host::PerEntityLane for WebhookDeliveries {
         Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            use crate::enterprise::webhooks::{deliver_due, PublicHttps};
-            if !has_table(registry, ctx, "webhook_deliveries").await? {
-                return Ok(host::LaneReport::default());
-            }
-            let (sent, received) = deliver_due(registry, ctx, &PublicHttps)
+            let work = crate::enterprise::webhooks::has_work(registry, ctx)
                 .await
                 .map_err(|e| JobsError::dependency(format!("webhooks:{e}")))?;
-            Ok(host::LaneReport {
-                processed: sent,
-                completed: received,
-                failed: sent - received,
-                ..Default::default()
-            })
+            Ok(started_report(work && self.0.dispatch(ctx)))
         })
+    }
+    fn drain<'a>(
+        &'a self,
+        grace: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.0.drain(grace))
     }
 }
 
@@ -814,8 +880,22 @@ fn compose_host(
         .lane(Arc::new(MigrationBackfill))
         .lane(Arc::new(FirmClientSummaries))
         .lane(Arc::new(AiRecordsPurge))
-        .lane(Arc::new(WorkspaceExports(media)))
-        .lane(Arc::new(WebhookDeliveries))
+        .lane(Arc::new(WorkspaceExports {
+            registry: registry.clone(),
+            media: media.clone(),
+            beside: Beside::new("workspace.exports", 2),
+        }))
+        .lane(Arc::new(ClientImports {
+            registry: registry.clone(),
+            media,
+            beside: Beside::new("setup.imports", 2),
+        }))
+        .lane(Arc::new(WebhookDeliveries(
+            crate::enterprise::webhooks::Courier::new(
+                registry.clone(),
+                Arc::new(crate::enterprise::webhooks::PublicHttps),
+            ),
+        )))
         .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);

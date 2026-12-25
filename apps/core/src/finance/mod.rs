@@ -6,6 +6,7 @@ pub mod assets;
 pub mod authorization;
 pub mod banking;
 pub mod books;
+pub mod client_import;
 pub mod close;
 pub mod commands;
 pub mod commercial;

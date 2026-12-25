@@ -63,7 +63,10 @@ pub static OPS: &[&str] = &[
     crate::finance::payment_runs::OP_STORE_DETAILS,
 ];
 /// Worker operations: on no route, listed so a person can see they exist.
-pub static INTERNAL: &[&str] = &[crate::finance::documents_out::dunning::OP_RUN];
+pub static INTERNAL: &[&str] = &[
+    crate::finance::documents_out::dunning::OP_RUN,
+    crate::finance::client_import::post::OP_POST,
+];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
 pub static READS: &[(&str, &str, &str)] = reads::READS;

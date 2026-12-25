@@ -35,6 +35,12 @@ mod documents;
 #[cfg(feature = "ocr")]
 pub mod suggestions;
 
+/// The cells of a workbook's first sheet with any, as text, row by row.
+#[cfg(feature = "ocr")]
+pub(crate) fn first_sheet(bytes: &[u8]) -> Result<Vec<Vec<String>>, OcrError> {
+    documents::first_sheet(bytes)
+}
+
 /// Operator override for the model directory.
 pub const OCR_MODELS_DIR_ENV: &str = "LEDGERMIND_OCR_MODELS_DIR";
 
