@@ -150,15 +150,16 @@ impl Sort {
 }
 
 /// Text as a person orders it: letter case ignored, digits by value. Blank text
-/// is nothing.
+/// is nothing. Only the start of a long text counts, so that a cursor holding it
+/// stays within `wire::MAX_CURSOR_LEN`; the row's id settles the rest.
 macro_rules! natural {
     ($text:literal) => {
         concat!(
-            "(SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]' THEN lpad(part[1], 20, '0') ",
+            "left((SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]' THEN lpad(part[1], 20, '0') ",
             "ELSE lower(part[1]) END, '' ORDER BY place) ",
             "FROM regexp_matches(NULLIF(btrim(",
             $text,
-            "), ''), '[0-9]+|[^0-9]+', 'g') WITH ORDINALITY AS split(part, place))"
+            "), ''), '[0-9]+|[^0-9]+', 'g') WITH ORDINALITY AS split(part, place)), 200)"
         )
     };
 }

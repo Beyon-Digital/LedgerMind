@@ -53,6 +53,8 @@ pub const MAX_BATCH_ITEMS: usize = 100;
 pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
 pub const MAX_STRING_FIELD_LEN: usize = 512;
 pub const MAX_REFERENCE_LEN: usize = 128;
+/// A cursor carries the value a list was ordered by, which may be long text.
+pub const MAX_CURSOR_LEN: usize = 4096;
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -63,6 +65,7 @@ pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// `code` uses the locked command vocabulary for execution results; request
 /// decode failures surface as `INVALID_REQUEST` (they never reach a
 /// command so they cannot claim an execution vocabulary code).
+#[derive(Debug)]
 pub struct ApiErr {
     pub status: StatusCode,
     pub code: String,
@@ -769,7 +772,12 @@ impl<'a> ReadCtx<'a> {
         }
     }
     pub fn cursor(&self) -> Result<Option<String>, ApiErr> {
-        self.q_string("cursor")
+        match self.qstr("cursor") {
+            Some(c) if c.len() > MAX_CURSOR_LEN => {
+                Err(ApiErr::invalid_field("cursor", "string_too_long"))
+            }
+            cursor => Ok(cursor),
+        }
     }
 }
 

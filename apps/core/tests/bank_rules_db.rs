@@ -1687,6 +1687,14 @@ async fn sorted_lists_page_without_gaps() {
     let amounts = read("sort=amount&direction=desc", "amount").await;
     assert_eq!(amounts[..2], [money(90_000), money(800)]);
 
+    // A narration as long as a bank may send still pages.
+    for n in 0..6 {
+        let text = format!("{} \u{20b9} {n}", "NEFT 1 2 3 4 ".repeat(150));
+        w.line(books, 60 + n, &text).await;
+    }
+    w.sorts_hold(books, queue, "bank_line_id", &["line"], 15)
+        .await;
+
     let mut parties = Vec::new();
     for name in ["Shop 10", "shop 9", "Atlas"] {
         let party = w

@@ -32,7 +32,8 @@ pub fn posted_by_rules_sql(import_id: &str, entity_id: &str) -> String {
               ON l.bank_line_id = (c.result->>'bank_line_id')::uuid \
            WHERE c.operation = '{OP_CATEGORIZE}' AND c.state = 'SUCCEEDED' \
              AND c.entity_id = {entity_id} AND l.import_id = {import_id} \
-             AND c.idempotency_key LIKE '{KEY_PREFIX}a:%')"
+             AND c.idempotency_key LIKE '{KEY_PREFIX}a:%' \
+             AND c.result->>'deduplicated' = 'false')"
     )
 }
 
