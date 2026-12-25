@@ -886,7 +886,7 @@ async fn property_9_an_opt_out_covers_the_family_until_it_is_undone() {
                 }
             }
         }
-        for p in 0..4 {
+        for (p, party) in parties.iter().enumerate() {
             let survivor = root(&into, p);
             let blocked = |all: bool| {
                 (0..4).filter(|m| root(&into, *m) == survivor).any(|m| {
@@ -899,7 +899,7 @@ async fn property_9_an_opt_out_covers_the_family_until_it_is_undone() {
                     })
                 })
             };
-            let path = format!("commercial/get_email_preferences?party_id={}", parties[p]);
+            let path = format!("commercial/get_email_preferences?party_id={party}");
             let read = w.read(b, &path).await;
             assert_eq!(read["all_blocked"], blocked(true), "{said:?} {into:?}");
             assert_eq!(read["reminders_blocked"], blocked(true) || blocked(false));
