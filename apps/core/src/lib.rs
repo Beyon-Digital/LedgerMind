@@ -435,6 +435,7 @@ fn app_router_inner(
         .merge(firms::http::router())
         .merge(ai_records::http::router())
         .merge(enterprise::http::router())
+        .merge(finance::client_import::http::router())
         .merge(firm_templates::http::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))

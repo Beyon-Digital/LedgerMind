@@ -354,6 +354,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "sales.order.update", decision: Decision::Planned, reason: "Edits a draft with no ledger effect; not offered this phase." },
     Row { op: "setup.chart.apply_starter", decision: Decision::Always, reason: "Adds the country starter accounts; with replace_unused it renames unused accounts. A person decides." },
     Row { op: "setup.checklist.choose", decision: Decision::Always, reason: "Marks optional setup steps as not needed for the company; standing configuration a person decides." },
+    Row { op: "setup.import.post", decision: Decision::NotForModel, reason: "internal worker operation: posts an import a person reviewed and approved" },
     Row { op: "setup.opening.post", decision: Decision::Always, reason: "Posts the opening journal and issues an invoice or bill for every open item; a person reviews the preview." },
     Row { op: "setup.opening.reverse", decision: Decision::Always, reason: "Voids every opening document and posts the mirror of the opening journal; a person decides." },
     Row { op: "setup.template.apply", decision: Decision::Always, reason: "Applies a firm's chart and setup choices to the workspace; a person in the firm and the workspace decides." },
