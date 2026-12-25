@@ -113,7 +113,11 @@ impl LineTaxStamp {
             pack_version: code.and_then(|c| c.pack_version.clone()),
             supply: record.and_then(supply_of),
             place_of_supply: record.and_then(place_of_supply_of),
-            hsn_sac: item.and_then(|i| i.hsn_sac.clone()),
+            // A line without an item may state its code itself.
+            hsn_sac: match item {
+                Some(item) => item.hsn_sac.clone(),
+                None => super::input_credit::stored_code(line),
+            },
             tax_category: item.and_then(|i| i.tax_category.clone()),
             tax_source: line.tax_source,
             credit: None,

@@ -1362,7 +1362,9 @@ pub async fn assignments(
         "SELECT ta.user_id::text AS user_id, ta.assigned_role::text AS role, m.label, m.firm_role, \
                 (SELECT r.name FROM global_catalog.entity_memberships em \
                    JOIN global_catalog.workspace_roles r ON r.id = em.custom_role_id \
-                  WHERE em.tenant_assignment_id = ta.id) AS custom_role_name \
+                  WHERE em.tenant_assignment_id = ta.id) AS custom_role_name, \
+                (SELECT em.custom_role_id::text FROM global_catalog.entity_memberships em \
+                  WHERE em.tenant_assignment_id = ta.id) AS custom_role_id \
          FROM global_catalog.tenant_assignments ta \
          JOIN global_catalog.firm_members m ON m.firm_id = ta.firm_id AND m.user_id = ta.user_id \
          WHERE ta.firm_id = $1 AND ta.tenant_id = $2 ORDER BY ta.created_at, ta.user_id",

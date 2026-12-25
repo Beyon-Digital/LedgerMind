@@ -1024,6 +1024,7 @@ fn stored_intent(line: &DocumentLine) -> Option<(Option<String>, LineTaxIntent)>
                 reason: line.tax_reason.clone(),
                 carry,
                 itc_override: None,
+                hsn_sac: None,
             },
         )),
         TaxSource::NotDetermined => Some((
@@ -1033,6 +1034,7 @@ fn stored_intent(line: &DocumentLine) -> Option<(Option<String>, LineTaxIntent)>
                 reason: line.tax_reason.clone(),
                 carry,
                 itc_override: None,
+                hsn_sac: None,
             },
         )),
         TaxSource::Determined | TaxSource::NotTaxable | TaxSource::Unresolved => {

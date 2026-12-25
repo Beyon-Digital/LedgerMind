@@ -638,6 +638,9 @@ pub struct LineTaxIntent {
     /// A person's answer to whether a purchase line's tax may be claimed
     /// (`india-tax-depth` requirement 5.4).
     pub itc_override: Option<ItcOverrideSpec>,
+    /// The HSN or SAC code of what a purchase line without an item is for
+    /// (`expense-credit` requirement 1.1).
+    pub hsn_sac: Option<String>,
 }
 
 /// Whether the tax of a purchase line may be claimed as credit, as a person

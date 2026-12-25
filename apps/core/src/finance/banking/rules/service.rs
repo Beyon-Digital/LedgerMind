@@ -497,6 +497,7 @@ async fn categorise(
         account_id: Some(rule.draft.account_id),
         party_id: rule.draft.party_id,
         tax_code: rule.draft.tax_code.clone(),
+        purchase: rule.draft.purchase(),
         memo: memo(rule, line),
         accounting_date: None,
         match_journal_id: None,

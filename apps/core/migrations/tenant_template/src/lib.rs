@@ -51,6 +51,7 @@ mod m20261225_000410_payment_runs;
 mod m20261225_000411_bank_rule_pause;
 mod m20261225_000412_cash_flow_classes;
 mod m20261225_000413_gl_budgets;
+mod m20261225_000414_bank_rule_purchase;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -243,6 +244,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000472_tax_return_filings::Migration),
             Box::new(m20261225_000473_tax_return_settlements::Migration),
             Box::new(m20261225_000474_several_registrations::Migration),
+            Box::new(m20261225_000414_bank_rule_purchase::Migration),
         ]
     }
 }

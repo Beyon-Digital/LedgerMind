@@ -143,6 +143,7 @@ fn a_line_intent_adds_only_what_it_states() {
             reason: None,
             carry: None,
             itc_override: None,
+            hsn_sac: None,
         },
     );
     assert_eq!(entry["tax_choice"], "NO_TAX");

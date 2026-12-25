@@ -19,7 +19,7 @@ pub const KEY_PREFIX: &str = "bank-rule:";
 
 const COLUMNS: &str = "rule_id::text, name, status, paused, priority::text, direction, text_op, \
      text_value, amount_min::text, amount_max::text, bank_account_id::text, account_id::text, \
-     tax_code, party_id::text, memo, auto_apply, auto_apply_set_by::text, created_at, \
+     tax_code, catalog_item_id::text, hsn_sac, party_id::text, memo, auto_apply, auto_apply_set_by::text, created_at, \
      row_version::text";
 
 /// How many lines of an import bank rules posted by themselves, as a SQL
@@ -47,7 +47,9 @@ SELECT r.rule_id::text AS rule_id, r.name, r.status, r.paused, r.priority, r.dir
        r.text_op, r.text_value, r.amount_min::text AS amount_min,
        r.amount_max::text AS amount_max, r.bank_account_id::text AS bank_account_id,
        b.display_name AS bank_account_name, r.account_id::text AS account_id,
-       a.account_number, a.account_name, r.tax_code, r.party_id::text AS party_id,
+       a.account_number, a.account_name, r.tax_code,
+       r.catalog_item_id::text AS catalog_item_id, i.label AS catalog_item_label, r.hsn_sac,
+       r.party_id::text AS party_id,
        p.display_name AS party_name, r.memo, r.auto_apply,
        r.auto_apply_set_by::text AS auto_apply_set_by_id, r.auto_apply_set_at,
        r.created_by_kind, r.created_by_id::text AS created_by_id, r.created_at,
@@ -58,6 +60,7 @@ FROM bank_rules r
 JOIN chart_of_accounts a ON a.id = r.account_id
 LEFT JOIN bank_accounts b ON b.bank_account_id = r.bank_account_id
 LEFT JOIN parties p ON p.party_id = r.party_id
+LEFT JOIN catalog_items i ON i.catalog_item_id = r.catalog_item_id
 LEFT JOIN (SELECT split_part(c.idempotency_key, ':', 3) AS rule_id, COUNT(*) AS applied
              FROM command_receipts c
             WHERE c.operation = '{OP_CATEGORIZE}' AND c.entity_id = $1::uuid
@@ -106,6 +109,8 @@ fn rule_of(row: &QueryResult) -> Result<RuleRow, BankingError> {
             bank_account_id: opt_uuid(opt_str(row, "bank_account_id")?, "bank_account_id")?,
             account_id: req_uuid(opt_str(row, "account_id")?, "account_id")?,
             tax_code: opt_str(row, "tax_code")?,
+            catalog_item_id: opt_uuid(opt_str(row, "catalog_item_id")?, "catalog_item_id")?,
+            hsn_sac: opt_str(row, "hsn_sac")?,
             party_id: opt_uuid(opt_str(row, "party_id")?, "party_id")?,
             memo: opt_str(row, "memo")?,
             priority: Some(priority),
@@ -205,13 +210,17 @@ pub async fn check_references(
                     AND status = 'ACTIVE')) AS bank_account, \
                NOT EXISTS (SELECT 1 FROM bank_accounts \
                   WHERE bank_account_id = $5::uuid AND entity_id = $1::uuid \
-                    AND $2::uuid IN (ledger_account_id, clearing_account_id)) AS not_the_bank",
+                    AND $2::uuid IN (ledger_account_id, clearing_account_id)) AS not_the_bank, \
+               ($6::text IS NULL OR EXISTS (SELECT 1 FROM catalog_items \
+                  WHERE catalog_item_id = $6::uuid AND entity_id = $1::uuid \
+                    AND status = 'ACTIVE')) AS item",
             vec![
                 entity_id.to_string().into(),
                 draft.account_id.to_string().into(),
                 draft.party_id.map(|u| u.to_string()).into(),
                 draft.tax_code.clone().into(),
                 draft.bank_account_id.map(|u| u.to_string()).into(),
+                draft.catalog_item_id.map(|u| u.to_string()).into(),
             ],
         ))
         .await
@@ -222,6 +231,7 @@ pub async fn check_references(
         ("party", "contact_not_active"),
         ("tax_code", "tax_code_not_active"),
         ("bank_account", "bank_account_not_active"),
+        ("item", "item_not_active"),
         ("not_the_bank", "account_is_the_bank_account"),
     ] {
         if !row
@@ -260,6 +270,13 @@ fn draft_values(draft: &RuleDraft, priority: i32) -> Vec<sea_orm::Value> {
     ]
 }
 
+fn purchase_values(draft: &RuleDraft) -> [sea_orm::Value; 2] {
+    [
+        draft.catalog_item_id.map(|u| u.to_string()).into(),
+        draft.hsn_sac.clone().into(),
+    ]
+}
+
 fn actor(inv: &Invocation) -> [sea_orm::Value; 3] {
     let principal = inv.context.principal();
     [
@@ -280,17 +297,18 @@ pub async fn insert(
     values.extend(actor(inv));
     values.push(rule_id.to_string().into());
     values.push(inv.envelope.entity_id.to_string().into());
+    values.extend(purchase_values(draft));
     tx.execute(stmt(
         "INSERT INTO bank_rules \
          (name, priority, direction, text_op, text_value, amount_min, amount_max, \
           bank_account_id, account_id, tax_code, party_id, memo, auto_apply, \
           created_command_id, created_by_kind, created_by_id, \
           updated_command_id, updated_by_kind, updated_by_id, \
-          auto_apply_set_by, auto_apply_set_at, rule_id, entity_id) \
+          auto_apply_set_by, auto_apply_set_at, rule_id, entity_id, catalog_item_id, hsn_sac) \
          VALUES ($1, $2, $3, $4, $5, $6::numeric, $7::numeric, $8::uuid, $9::uuid, $10, \
                  $11::uuid, $12, $13, $14::uuid, $15, $16::uuid, $14::uuid, $15, $16::uuid, \
                  CASE WHEN $13 THEN $16::uuid END, CASE WHEN $13 THEN NOW() END, \
-                 $17::uuid, $18::uuid)",
+                 $17::uuid, $18::uuid, $19::uuid, $20)",
         values,
     ))
     .await
@@ -314,9 +332,10 @@ pub async fn update(
     values.push(rule_id.to_string().into());
     values.push(inv.envelope.entity_id.to_string().into());
     values.push(expected_version.into());
+    values.extend(purchase_values(draft));
     let done = tx
         .execute(stmt(
-            "UPDATE bank_rules SET \
+            "UPDATE bank_rules SET catalog_item_id = $20::uuid, hsn_sac = $21, \
                name = $1, priority = $2, direction = $3, text_op = $4, text_value = $5, \
                amount_min = $6::numeric, amount_max = $7::numeric, bank_account_id = $8::uuid, \
                account_id = $9::uuid, tax_code = $10, party_id = $11::uuid, memo = $12, \

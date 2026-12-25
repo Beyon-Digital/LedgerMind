@@ -331,6 +331,9 @@ fn insert_line_tax_intent(line: &mut serde_json::Value, tax: &LineTaxIntent) {
             "reason": stated.reason,
         });
     }
+    if let Some(code) = &tax.hsn_sac {
+        line["hsn_sac"] = serde_json::json!(code);
+    }
 }
 
 /// `commercial.document.draft`.

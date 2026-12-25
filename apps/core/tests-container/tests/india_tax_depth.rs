@@ -86,6 +86,10 @@ container_case!(p28_the_customer_is_asked_for_what_is_due, "taxdepth-21");
 container_case!(p27_exports_are_deterministic, "taxdepth-22");
 container_case!(exports_say_what_is_missing, "taxdepth-23");
 container_case!(a_cancelled_document_is_not_exported, "taxdepth-24");
+container_case!(expense_credit_p1_preview_equals_posting, "taxdepth-25");
+container_case!(an_expense_says_what_was_bought, "taxdepth-26");
+container_case!(a_bank_line_says_what_was_bought, "taxdepth-27");
+container_case!(a_vendor_advance_previews_what_it_withholds, "taxdepth-28");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

@@ -1313,6 +1313,8 @@ async fn auto_apply_posts_with_the_persons_authority_and_stops_without_it() {
         bank_account_id: None,
         account_id: books.accounts["fees"],
         tax_code: None,
+        catalog_item_id: None,
+        hsn_sac: None,
         party_id: None,
         memo: None,
         priority: None,
@@ -1409,6 +1411,12 @@ async fn rules_are_managed_with_the_right_authority_and_versions() {
         ),
         ("tax_code", json!("GST18"), "vendor_required_for_tax"),
         ("text_op", json!("REGEX"), "text_op"),
+        ("hsn_sac", json!("998314"), "purchase_facts_need_a_bill"),
+        (
+            "itc_override",
+            json!({"outcome": "ELIGIBLE", "reason": "Because it is"}),
+            "decided_for_each_line",
+        ),
         ("amount_max", json!(500.0), "amount_max"),
     ] {
         let mut bad = draft.clone();
@@ -1419,6 +1427,41 @@ async fn rules_are_managed_with_the_right_authority_and_versions() {
         let reason = w.refused(books, op, bad).await;
         assert!(reason.contains(expected), "{field}: {reason}");
     }
+
+    // A rule that makes a bill keeps what the money buys, as a code or an item.
+    let vendor = w
+        .run(
+            books,
+            "commercial.party.create",
+            json!({"display_name": "Studio Nine", "party_kind": "ORGANIZATION",
+                   "external_ref": null, "notes": "", "roles": ["VENDOR"], "addresses": [],
+                   "channels": [], "tax_identities": []}),
+        )
+        .await;
+    let mut coded = w.rule(books, "design", "fees");
+    coded["party_id"] = vendor["party_id"].clone();
+    coded["hsn_sac"] = json!("998391");
+    let shown = w
+        .read(
+            books,
+            &format!(
+                "banking/preview_rules?candidate={}",
+                urlencode(&coded.to_string())
+            ),
+        )
+        .await;
+    // No tax code, so a bill with no tax to claim.
+    assert_eq!(shown["input_credit"]["makes"], "BILL", "{shown}");
+    assert_eq!(shown["input_credit"]["why"], "NO_TAX");
+    let coded = w.save(books, coded).await;
+    assert_eq!(coded["hsn_sac"], "998391");
+    assert_eq!(coded["catalog_item_id"], Value::Null);
+    w.run(
+        books,
+        "banking.rule.archive",
+        json!({"rule_id": coded["rule_id"], "expected_version": coded["row_version"]}),
+    )
+    .await;
 
     // Changing needs the version that was read.
     draft["rule_id"] = one["rule_id"].clone();
@@ -1462,7 +1505,7 @@ async fn rules_are_managed_with_the_right_authority_and_versions() {
         w.items(books, "banking/list_rules?status=ARCHIVED")
             .await
             .len(),
-        1
+        2
     );
     w.finish().await;
 }

@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 use super::super::error::BankingError;
 use super::matcher::fold;
+use crate::finance::commercial::documents::input_credit::check_code;
+use crate::finance::quick_entry::PurchaseFacts;
 use crate::render::format_money;
 
 /// Most active rules a workspace may hold.
@@ -82,6 +84,11 @@ pub struct RuleDraft {
     /// Nil only in a preview, before an account is chosen.
     pub account_id: Uuid,
     pub tax_code: Option<String>,
+    /// What the money buys, as an item or an HSN or SAC code: the bill's line
+    /// carries it, so its tax can be claimed. Never a person's own answer on
+    /// credit: whoever categorises a line decides that line.
+    pub catalog_item_id: Option<Uuid>,
+    pub hsn_sac: Option<String>,
     pub party_id: Option<Uuid>,
     pub memo: Option<String>,
     /// `None`: last for a new rule, unchanged for an existing one.
@@ -105,7 +112,6 @@ impl RuleDraft {
     pub fn checked(self) -> Result<Self, BankingError> {
         let mut rule = self.checked_condition()?;
         rule.name = rule.name.trim().to_string();
-        rule.tax_code = blank_to_none(rule.tax_code);
         rule.memo = blank_to_none(rule.memo);
         if rule.name.is_empty() {
             return Err(BankingError::forbidden("rule_name_required"));
@@ -125,6 +131,13 @@ impl RuleDraft {
                 Direction::Out => "vendor_required_for_tax",
             }));
         }
+        check_code(rule.catalog_item_id, rule.hsn_sac.as_deref())
+            .map_err(BankingError::forbidden)?;
+        if rule.states_the_purchase()
+            && (rule.direction == Direction::In || !rule.makes_a_document())
+        {
+            return Err(BankingError::forbidden("purchase_facts_need_a_bill"));
+        }
         if rule.auto_apply && rule.makes_a_document() {
             return Err(BankingError::forbidden("auto_apply_needs_a_journal_rule"));
         }
@@ -135,6 +148,8 @@ impl RuleDraft {
     /// a person sees the lines before they have chosen where to file them.
     pub fn checked_condition(mut self) -> Result<Self, BankingError> {
         self.text_value = self.text_value.trim().to_string();
+        self.tax_code = blank_to_none(self.tax_code);
+        self.hsn_sac = blank_to_none(self.hsn_sac);
         if fold(&self.text_value).is_empty() {
             return Err(BankingError::forbidden("rule_text_required"));
         }
@@ -166,9 +181,22 @@ impl RuleDraft {
         self.tax_code.is_some() || (self.direction == Direction::Out && self.party_id.is_some())
     }
 
+    fn states_the_purchase(&self) -> bool {
+        self.catalog_item_id.is_some() || self.hsn_sac.is_some()
+    }
+
+    /// What the entry a line gets says about the purchase.
+    pub fn purchase(&self) -> PurchaseFacts {
+        PurchaseFacts {
+            catalog_item_id: self.catalog_item_id,
+            hsn_sac: self.hsn_sac.clone(),
+            itc_override: None,
+        }
+    }
+
     /// The command payload (what the receipt's digest covers).
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "name": self.name,
             "direction": self.direction.as_str(),
             "text_op": self.text_op.as_str(),
@@ -182,7 +210,15 @@ impl RuleDraft {
             "memo": self.memo,
             "priority": self.priority,
             "auto_apply": self.auto_apply,
-        })
+        });
+        // Only when stated: the digest of any other rule stays what it was.
+        if let Some(id) = self.catalog_item_id {
+            out["catalog_item_id"] = json!(id.to_string());
+        }
+        if let Some(code) = &self.hsn_sac {
+            out["hsn_sac"] = json!(code);
+        }
+        out
     }
 
     /// The draft as a rule, for a preview of something not saved yet. It is
@@ -234,6 +270,8 @@ impl RuleRow {
             "account_id": (!self.draft.account_id.is_nil())
                 .then(|| self.draft.account_id.to_string()),
             "tax_code": self.draft.tax_code,
+            "catalog_item_id": self.draft.catalog_item_id.map(|u| u.to_string()),
+            "hsn_sac": self.draft.hsn_sac,
             "party_id": self.draft.party_id.map(|u| u.to_string()),
             "memo": self.draft.memo,
         })
@@ -252,6 +290,8 @@ pub(super) fn sample() -> RuleDraft {
         bank_account_id: None,
         account_id: Uuid::from_u128(1),
         tax_code: None,
+        catalog_item_id: None,
+        hsn_sac: None,
         party_id: None,
         memo: None,
         priority: None,
@@ -321,6 +361,49 @@ mod tests {
                 d.tax_code = Some("GST18".into());
             }),
             "customer_required_for_tax"
+        );
+    }
+
+    #[test]
+    fn what_was_bought_goes_on_a_bill_and_is_an_item_or_a_code() {
+        let bill = |d: &mut RuleDraft| {
+            d.party_id = Some(Uuid::from_u128(7));
+            d.tax_code = Some("GST18".into());
+        };
+        let mut fine = sample();
+        bill(&mut fine);
+        fine.hsn_sac = Some(" 998314 ".into());
+        let fine = fine.checked().unwrap();
+        assert_eq!(fine.purchase().hsn_sac.as_deref(), Some("998314"));
+        assert_eq!(fine.purchase().itc_override, None);
+        assert_eq!(fine.to_json()["hsn_sac"], "998314");
+        assert!(sample().to_json().get("hsn_sac").is_none());
+        assert_eq!(
+            refused(|d| d.hsn_sac = Some("998314".into())),
+            "purchase_facts_need_a_bill"
+        );
+        assert_eq!(
+            refused(|d| {
+                bill(d);
+                d.direction = Direction::In;
+                d.catalog_item_id = Some(Uuid::from_u128(8));
+            }),
+            "purchase_facts_need_a_bill"
+        );
+        assert_eq!(
+            refused(|d| {
+                bill(d);
+                d.hsn_sac = Some("998314".into());
+                d.catalog_item_id = Some(Uuid::from_u128(8));
+            }),
+            "item_or_code_not_both"
+        );
+        assert_eq!(
+            refused(|d| {
+                bill(d);
+                d.hsn_sac = Some("12".into());
+            }),
+            "invalid_hsn_sac"
         );
     }
 

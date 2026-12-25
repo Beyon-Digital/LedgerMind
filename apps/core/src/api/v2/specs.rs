@@ -1535,13 +1535,14 @@ fn decode_line_tax_intent(
             reason: opt_string_field(v, "tax_reason")?,
             carry: None,
             itc_override: decode_itc_override(v)?,
+            hsn_sac: opt_string_field(v, "hsn_sac")?,
         },
     )
 }
 
 /// A purchase line's optional `itc_override`: `{outcome, reason}`, where the
 /// outcome is `ELIGIBLE` or `INELIGIBLE`.
-fn decode_itc_override(
+pub(crate) fn decode_itc_override(
     v: &Value,
 ) -> Result<Option<crate::finance::commercial::documents::types::ItcOverrideSpec>, ApiErr> {
     use crate::finance::commercial::documents::types::ItcOverrideSpec;
