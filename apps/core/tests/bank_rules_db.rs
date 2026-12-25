@@ -591,6 +591,43 @@ impl World {
             .expect("a count")
     }
 
+    /// Every sort of a list pages without gaps or repeats, in the order one
+    /// large page has.
+    async fn sorts_hold(&self, books: &Books, path: &str, key: &str, sorts: &[&str], rows: usize) {
+        for sort in sorts {
+            for direction in ["asc", "desc"] {
+                let order = format!("{path}?sort={sort}&direction={direction}");
+                let whole: Vec<Value> = self
+                    .items(books, &format!("{order}&limit=100"))
+                    .await
+                    .iter()
+                    .map(|i| {
+                        assert!(i.get("sort_key").is_none(), "{i}");
+                        i[key].clone()
+                    })
+                    .collect();
+                assert_eq!(whole.len(), rows, "{order}");
+                let (mut walked, mut cursor) = (Vec::new(), None::<String>);
+                loop {
+                    let next = cursor.map(|c| format!("&cursor={c}")).unwrap_or_default();
+                    let page = self.read(books, &format!("{order}&limit=4{next}")).await;
+                    walked.extend(
+                        page["items"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|i| i[key].clone()),
+                    );
+                    match page["next_cursor"].as_str() {
+                        Some(c) => cursor = Some(c.to_string()),
+                        None => break,
+                    }
+                }
+                assert_eq!(walked, whole, "{order}");
+            }
+        }
+    }
+
     /// Someone on the workspace with `role`.
     async fn member(&self, books: &Books, role: &str) -> (Uuid, String) {
         let user = Uuid::new_v4();
@@ -1597,5 +1634,143 @@ async fn previews_and_mixed_applies_say_what_happened_per_line() {
     assert_eq!(outcome["outcome"], "REFUSED", "{body}");
     assert!(outcome["reason"].as_str().unwrap().contains("journal:post"));
     assert_eq!(w.status(books, more).await, "QUEUED");
+    w.finish().await;
+}
+
+/// The sorted lists (`api::v2::suite::sorting`): every allowed column, both
+/// ways, over ties and blanks; anything else is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn sorted_lists_page_without_gaps() {
+    let Some(w) = world().await else { return };
+    let books = &w.a;
+    for (cents, text) in [
+        (500, "Rent 10"),
+        (500, "rent 9"),
+        (700, "Phone"),
+        (500, ""),
+        (90_000, "Rent 9"),
+        (700, ""),
+        (100, "Zed"),
+        (500, "Rent 10"),
+        (800, "ACME"),
+    ] {
+        w.line(books, cents, text).await;
+    }
+    let queue = "banking/review_queue";
+    w.sorts_hold(
+        books,
+        queue,
+        "bank_line_id",
+        &["line", "date", "account", "amount"],
+        9,
+    )
+    .await;
+    let world = &w;
+    let read = |order: &'static str, key: &'static str| async move {
+        world
+            .items(books, &format!("{queue}?{order}"))
+            .await
+            .iter()
+            .map(|i| i[key].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    // Digits by value, case ignored, nothing to order by last either way.
+    let up = read("sort=line", "description").await;
+    assert_eq!(up[0], "ACME");
+    assert_eq!(up[1], "Phone");
+    assert!(up[2..4].iter().all(|t| t.eq_ignore_ascii_case("rent 9")));
+    assert_eq!(up[4..7], ["Rent 10", "Rent 10", "Zed"]);
+    assert_eq!(up[7..], ["", ""]);
+    let down = read("sort=line&direction=desc", "description").await;
+    assert_eq!(down[0], "Zed");
+    assert_eq!(down[7..], ["", ""]);
+    let amounts = read("sort=amount&direction=desc", "amount").await;
+    assert_eq!(amounts[..2], [money(90_000), money(800)]);
+
+    let mut parties = Vec::new();
+    for name in ["Shop 10", "shop 9", "Atlas"] {
+        let party = w
+            .run(
+                books,
+                "commercial.party.create",
+                json!({"display_name": name, "party_kind": "ORGANIZATION", "external_ref": null,
+                       "notes": "", "roles": ["CUSTOMER"], "addresses": [], "channels": [],
+                       "tax_identities": []}),
+            )
+            .await;
+        parties.push(party["party_id"].clone());
+    }
+    for n in 0..7usize {
+        w.run(
+            books,
+            "commercial.document.draft",
+            json!({"kind": "INVOICE", "party_id": parties[n % 3], "book_id": books.book,
+                   "series_id": null, "currency": if n % 2 == 0 { "INR" } else { "EUR" },
+                   "payment_terms_id": null,
+                   "due_date": if n % 3 == 0 { json!(null) } else { json!("2026-12-31") },
+                   "original_header_id": null, "independent_credit_reason": null,
+                   "doc_discount_percent": null, "doc_discount_amount": null, "memo": "Work",
+                   "source_channel": "WEB",
+                   "lines": [{"catalog_item_id": null, "description": "Work", "quantity": "1",
+                              "unit_price": money(100 * (n as i64 % 4 + 1)), "uom_code": null,
+                              "discount_percent": null, "tax_code": null, "tax_mode": null,
+                              "account_id": books.accounts["income"], "dimension_set_id": null,
+                              "source_line_ref": null}]}),
+        )
+        .await;
+    }
+    let documents = "commercial/list_with_status";
+    w.sorts_hold(
+        books,
+        documents,
+        "header_id",
+        &[
+            "contact", "number", "issued", "due", "created", "status", "total", "amount",
+        ],
+        7,
+    )
+    .await;
+    let names: Vec<Value> = w
+        .items(books, &format!("{documents}?sort=contact"))
+        .await
+        .iter()
+        .map(|i| i["party_name"].clone())
+        .collect();
+    assert_eq!(names[0], "Atlas");
+    assert_eq!(names[2], "shop 9");
+    assert_eq!(names[6], "Shop 10");
+    w.sorts_hold(
+        books,
+        "expenses/list_claims",
+        "claim_id",
+        &[
+            "claimant",
+            "reference",
+            "date",
+            "status",
+            "amount",
+            "created",
+        ],
+        0,
+    )
+    .await;
+
+    // Only the listed columns, and a cursor only for the order it was made for.
+    let first = w
+        .read(books, &format!("{queue}?sort=date&direction=desc&limit=2"))
+        .await;
+    let cursor = first["next_cursor"].as_str().unwrap();
+    for bad in [
+        "sort=raw".to_string(),
+        "sort=date&direction=down".to_string(),
+        "direction=desc".to_string(),
+        format!("sort=date&cursor={cursor}"),
+        format!("sort=amount&direction=desc&cursor={cursor}"),
+    ] {
+        let (status, body) = w
+            .read_as(books, &books.token, &format!("{queue}?{bad}"))
+            .await;
+        assert!(status.is_client_error(), "{bad}: {status} {body}");
+    }
     w.finish().await;
 }

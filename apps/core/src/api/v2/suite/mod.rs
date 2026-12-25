@@ -12,6 +12,7 @@ pub mod members;
 pub mod onboarding;
 pub mod payment_runs;
 pub mod reads;
+pub mod sorting;
 
 use axum::body::Bytes;
 use axum::extract::State;

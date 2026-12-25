@@ -3982,7 +3982,10 @@ LIMIT $7
             })
     }
     /// Decode a cursor made by [`encode_cursor`] with exactly `n` parts.
-    fn decode_cursor(raw: Option<String>, n: usize) -> Result<Option<Vec<String>>, ApiErr> {
+    pub(crate) fn decode_cursor(
+        raw: Option<String>,
+        n: usize,
+    ) -> Result<Option<Vec<String>>, ApiErr> {
         let Some(raw) = raw else { return Ok(None) };
         let bytes = URL_SAFE_NO_PAD
             .decode(raw.trim())
@@ -4029,7 +4032,7 @@ LIMIT $7
     // ---------------------------------------------------------------------------
 
     const PARTY_READ: &[&str] = &[cap::PARTY_READ, cap::PARTY_WRITE];
-    fn encode_cursor(parts: &[String]) -> String {
+    pub(crate) fn encode_cursor(parts: &[String]) -> String {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(parts).unwrap_or_default())
     }
     fn text_of(item: &Value, key: &str) -> String {
@@ -4327,6 +4330,18 @@ LIMIT $6
 "#,
         order: "created_at DESC, claim_id DESC",
     };
+    /// Claims ordered by a chosen column: `$1` to `$3` as in [`Q_LIST_CLAIMS`],
+    /// `$4` to `$7` cursor, `$8` limit.
+    fn sorted_claims_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+        // The list's own query up to its cursor, order and limit.
+        let (list, _) = Q_LIST_CLAIMS
+            .sql
+            .split_once("\n  AND ($4::text IS NULL")
+            .unwrap_or((Q_LIST_CLAIMS.sql, ""));
+        sort.page(list, "TRUE", "claim_id", 4)
+    }
+    /// The order `rows` applies outside a sorted query.
+    const SORTED_ORDER: &str = "sort_position";
     pub const Q_LIST_ITEMS: ReadSql = ReadSql {
         name: "list_items",
         sql: r#"
@@ -5208,6 +5223,31 @@ WHERE a.entity_id = $1::uuid
             ),
         )
     }
+    /// Lines awaiting review ordered by a chosen column: `$2` bank account, `$3` to
+    /// `$6` cursor, `$7` limit. The page is found first, on the plain lines, so the
+    /// queue's per-line lookups run only for the lines on it.
+    fn sorted_review_queue_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+        let page = sort.page(
+            "SELECT l.bank_line_id, l.booking_date, l.amount, l.currency, l.payee, l.description, \
+                l.reference, a.display_name AS bank_account_name \
+         FROM bank_statement_lines l \
+         JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id \
+                             AND a.entity_id = l.entity_id \
+         WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED' \
+           AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)",
+            "TRUE",
+            "bank_line_id",
+            3,
+        );
+        let queue = review_queue_sql();
+        let (line, _) = queue
+            .split_once("\n  AND ($2::text IS NULL")
+            .unwrap_or((queue.as_str(), ""));
+        format!(
+            "SELECT q.*, p.sort_group, p.sort_key, p.sort_position FROM ({page}) p \
+         CROSS JOIN LATERAL ({line} AND l.bank_line_id = p.bank_line_id) q"
+        )
+    }
     /// B2: statement lines awaiting review, whatever session they are in.
     const REVIEW_QUEUE: &str = r#"
 SELECT l.bank_line_id::text AS bank_line_id, l.bank_account_id::text AS bank_account_id,
@@ -5313,6 +5353,16 @@ LIMIT $5
          ORDER BY d.created_at DESC, d.header_id DESC \
          LIMIT $9"
     )
+    }
+    /// B5 list ordered by a chosen column: `$6` bucket, `$7` to `$10` cursor, `$11`
+    /// limit.
+    fn sorted_documents_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+        sort.page(
+            DOC_STATUS,
+            "$6::text IS NULL OR d.display_status = $6::text",
+            "header_id",
+            7,
+        )
     }
     // ---------------------------------------------------------------------------
     // standard layout (spec `standard-layout`, B1-B9)
@@ -5905,8 +5955,19 @@ LIMIT 5
         )?;
         let employee = uuid_text(r.q_uuid("employee_party_id")?);
         let limit = r.limit(50)?;
-        let after = decode_cursor(r.cursor()?, 2)?;
+        let sort = crate::api::v2::suite::sorting::chosen(
+            crate::api::v2::suite::sorting::CLAIMS,
+            r.q_string("sort")?,
+            r.q_string("direction")?,
+        )?;
         let mut params = vec![s(r.entity().to_string()), opt(lifecycle), opt(employee)];
+        if let Some(sort) = sort {
+            params.extend(sort.cursor(r.cursor()?)?);
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, &sorted_claims_sql(&sort), SORTED_ORDER, params).await?;
+            return Ok(sort.finish(items, limit, "claim_id"));
+        }
+        let after = decode_cursor(r.cursor()?, 2)?;
         params.extend(cursor_values(&after, 2));
         params.push(DbValue::BigInt(Some(limit + 1)));
         let items = rows(tx, Q_LIST_CLAIMS.sql, Q_LIST_CLAIMS.order, params).await?;
@@ -6607,18 +6668,30 @@ LIMIT 5
         need_any(r, BANK_READ)?;
         let account = uuid_text(r.q_uuid("bank_account_id")?);
         let limit = r.limit(50)?;
-        let after = decode_cursor(r.cursor()?, 2)?;
+        let sort = crate::api::v2::suite::sorting::chosen(
+            crate::api::v2::suite::sorting::BANK_LINES,
+            r.q_string("sort")?,
+            r.q_string("direction")?,
+        )?;
         let mut params = vec![s(r.entity().to_string()), opt(account)];
-        params.extend(cursor_values(&after, 2));
-        params.push(DbValue::BigInt(Some(limit + 1)));
-        let items = rows(
-            tx,
-            &review_queue_sql(),
-            "booking_date DESC, bank_line_id DESC",
-            params,
-        )
-        .await?;
-        let mut page = finish(items, limit, &["booking_date", "bank_line_id"]);
+        let mut page = if let Some(sort) = sort {
+            params.extend(sort.cursor(r.cursor()?)?);
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, &sorted_review_queue_sql(&sort), SORTED_ORDER, params).await?;
+            sort.finish(items, limit, "bank_line_id")
+        } else {
+            let after = decode_cursor(r.cursor()?, 2)?;
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                &review_queue_sql(),
+                "booking_date DESC, bank_line_id DESC",
+                params,
+            )
+            .await?;
+            finish(items, limit, &["booking_date", "bank_line_id"])
+        };
         if let Some(items) = page["items"].as_array_mut() {
             crate::finance::banking::rules::store::suggest(tx, r.entity(), items).await?;
             crate::finance::payment_runs::confirm::suggest(tx, r.entity(), items).await?;
@@ -6727,7 +6800,11 @@ LIMIT 5
         let party = uuid_text(r.q_uuid("party_id")?);
         let pattern = like(r.q_string("q")?);
         let limit = r.limit(50)?;
-        let after = decode_cursor(r.cursor()?, 2)?;
+        let sort = crate::api::v2::suite::sorting::chosen(
+            crate::api::v2::suite::sorting::DOCUMENTS,
+            r.q_string("sort")?,
+            r.q_string("direction")?,
+        )?;
         let today = workspace_today(r, tx).await?;
         let mut params = vec![
             s(r.entity().to_string()),
@@ -6737,6 +6814,13 @@ LIMIT 5
             s(today),
             opt(bucket),
         ];
+        if let Some(sort) = sort {
+            params.extend(sort.cursor(r.cursor()?)?);
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, &sorted_documents_sql(&sort), SORTED_ORDER, params).await?;
+            return Ok(sort.finish(items, limit, "header_id"));
+        }
+        let after = decode_cursor(r.cursor()?, 2)?;
         params.extend(cursor_values(&after, 2));
         params.push(DbValue::BigInt(Some(limit + 1)));
         let items = rows(
@@ -7633,6 +7717,16 @@ pub static READS: &[ReadSpec] = &[
                 required: false,
             },
             ReadParam {
+                name: "sort",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "direction",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
                 name: "limit",
                 kind: "int",
                 required: false,
@@ -8090,6 +8184,16 @@ pub static READS: &[ReadSpec] = &[
             },
             ReadParam {
                 name: "q",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "sort",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "direction",
                 kind: "string",
                 required: false,
             },
@@ -8923,6 +9027,16 @@ pub static READS: &[ReadSpec] = &[
             ReadParam {
                 name: "employee_party_id",
                 kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "sort",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "direction",
+                kind: "string",
                 required: false,
             },
             ReadParam {
