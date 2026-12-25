@@ -827,6 +827,19 @@ pub async fn issue_document(
         )
         .await
         .map_err(DocumentError::storage)?;
+        // A customer must never be asked for less, or more, than is due.
+        if collected
+            .as_ref()
+            .is_some_and(|c| !c.determination.amount.is_zero())
+        {
+            crate::finance::documents_out::load::require_shown_due(
+                tx,
+                &entity_id,
+                &header.header_id,
+                &due,
+            )
+            .await?;
+        }
     }
 
     issue_tax::record_issue_audit(&header.header_id, &lines, ctx.principal().kind_str());

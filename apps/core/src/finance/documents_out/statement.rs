@@ -104,19 +104,52 @@ async fn numbers(
         .collect())
 }
 
+/// Income tax collected with each invoice, by open item: part of what the
+/// invoice's line adds to the balance.
+async fn collected(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    party_id: &Uuid,
+) -> Result<HashMap<String, String>, DbErr> {
+    let found = rows(
+        tx,
+        "SELECT i.open_item_id::text AS id, w.amount::text AS amount \
+         FROM commercial_document_withholdings w \
+         JOIN ar_open_items i ON i.origin_header_id = w.header_id \
+         WHERE w.entity_id = $1::uuid AND w.party_id = $2::uuid \
+           AND w.direction = 'COLLECT' AND w.amount > 0",
+        vec![id(entity_id), id(party_id)],
+    )
+    .await?;
+    Ok(found
+        .iter()
+        .filter_map(|r| Some((text(r, "id")?.to_string(), text(r, "amount")?.to_string())))
+        .collect())
+}
+
 /// Keep what a customer is shown; our identifiers are dropped before storing.
-fn frozen_line(line: &Value, numbers: &HashMap<String, String>) -> Value {
+fn frozen_line(
+    line: &Value,
+    numbers: &HashMap<String, String>,
+    collected: &HashMap<String, String>,
+) -> Value {
     let named = |key| text(line, key).and_then(|v| numbers.get(v));
     let number = match line["kind"].as_str() {
         Some("DOCUMENT_ISSUED") => named("open_item_id"),
         Some("SETTLEMENT_DECLARED") => named("settlement_id"),
         _ => None,
     };
-    json!({
+    let mut frozen = json!({
         "accounting_date": line["accounting_date"], "kind": line["kind"],
         "source_kind": line["source_kind"], "amount": line["amount"],
         "document_number": number,
-    })
+    });
+    if line["kind"] == json!("DOCUMENT_ISSUED") {
+        if let Some(amount) = text(line, "open_item_id").and_then(|i| collected.get(i)) {
+            frozen["collected"] = json!(amount);
+        }
+    }
+    frozen
 }
 
 pub async fn prepare(
@@ -146,12 +179,13 @@ pub async fn prepare(
             }
             let mut sections = collect(tx, entity_id, inv.context.book_id(), &spec).await?;
             let numbers = numbers(tx, &entity_id, &spec.party_id).await?;
+            let collected = collected(tx, &entity_id, &spec.party_id).await?;
             for section in &mut sections {
                 let lines: Vec<Value> = section["lines"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|l| frozen_line(l, &numbers))
+                    .map(|l| frozen_line(l, &numbers, &collected))
                     .collect();
                 *section = json!({
                     "currency": section["currency"],

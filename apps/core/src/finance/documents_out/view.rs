@@ -88,6 +88,7 @@ pub struct DocumentView {
     pub lines: Vec<Line>,
     pub prices_include_tax: bool,
     pub subtotal: String,
+    /// The taxes charged, then any income tax collected with the invoice.
     pub taxes: Vec<Named>,
     pub rounding: Option<String>,
     pub total: String,
@@ -287,9 +288,27 @@ impl DocumentView {
             nets.push(net);
         }
 
-        let gross = number(snapshot, "gross_total")?;
-        let exact: Vec<Decimal> = charged.0.iter().map(|(_, amount)| *amount).collect();
-        let foot = printed::totals(&nets, &exact, &gross);
+        // Income tax collected at source is no part of the invoice's own total,
+        // but the customer owes it with the invoice, so it is one more tax here
+        // and the total is what is due.
+        let collected = match facts.get("collected").filter(|c| !c.is_null()) {
+            Some(c) => Some((
+                format!(
+                    "TCS {}% (section {})",
+                    printed::rate(&number(c, "rate")?, 0),
+                    req(c, "section")?
+                ),
+                number(c, "amount")?,
+            )),
+            None => None,
+        };
+        let mut due = number(snapshot, "gross_total")?;
+        let mut exact: Vec<Decimal> = charged.0.iter().map(|(_, amount)| *amount).collect();
+        if let Some((_, amount)) = &collected {
+            due += *amount;
+            exact.push(*amount);
+        }
+        let foot = printed::totals(&nets, &exact, &due);
         let name = |components: &Components, amounts: &[Decimal]| -> Vec<Named> {
             let named = components
                 .0
@@ -301,6 +320,13 @@ impl DocumentView {
                 });
             named.collect()
         };
+        let mut taxes = name(&charged, &foot.taxes);
+        if let (Some((label, _)), Some(amount)) = (collected, foot.taxes.last()) {
+            taxes.push(Named {
+                label,
+                amount: money(amount),
+            });
+        }
         let reversed: Vec<Decimal> = reverse.0.iter().map(|(_, a)| printed::round(a)).collect();
         // Each tax splits over the groups so the groups add up to the foot.
         for (label, total) in charged.0.iter().chain(&reverse.0) {
@@ -338,7 +364,7 @@ impl DocumentView {
             lines,
             prices_include_tax: include_tax,
             subtotal: money(&foot.subtotal),
-            taxes: name(&charged, &foot.taxes),
+            taxes,
             rounding: (!foot.rounding.is_zero()).then(|| money(&foot.rounding)),
             total: money(&foot.total),
             exact_total: foot.exact.as_ref().map(format_money),
@@ -413,6 +439,8 @@ fn movement(kind: &str, source: &str) -> &'static str {
         ("DOCUMENT_ISSUED", _) => "Invoice",
         (_, "RECEIPT") => "Payment received",
         (_, "CREDIT_NOTE") => "Credit note",
+        ("SETTLEMENT_RELEASED", "WITHHOLDING") => "Tax deduction reversed",
+        (_, "WITHHOLDING") => "Tax deducted by you",
         (_, "WRITE_OFF") => "Written off",
         (_, "VOID_ABSORB") => "Invoice cancelled",
         (_, "REFUND") => "Refund",
@@ -433,19 +461,31 @@ impl StatementView {
             let mut moves = Vec::new();
             for l in s["lines"].as_array().into_iter().flatten() {
                 let amount = number(l, "amount")?;
-                // Applying a payment moves nothing: the customer owes the same.
-                if !amount.is_zero() {
-                    moves.push((l, amount));
+                let source = text(l, "source_kind").unwrap_or_default();
+                let detail = movement(&req(l, "kind")?, source);
+                // Income tax collected with an invoice is a line of its own.
+                let collected = match text(l, "collected") {
+                    Some(_) => number(l, "collected")?,
+                    None => Decimal::ZERO,
+                };
+                for (detail, part) in [
+                    (detail, amount - collected),
+                    ("Tax collected at source (TCS), invoice", collected),
+                ] {
+                    // Applying a payment moves nothing: the customer owes the
+                    // same.
+                    if !part.is_zero() {
+                        moves.push((l, detail, part));
+                    }
                 }
             }
-            let amounts: Vec<Decimal> = moves.iter().map(|(_, amount)| *amount).collect();
+            let amounts: Vec<Decimal> = moves.iter().map(|(_, _, amount)| *amount).collect();
             let shown = printed::statement(&number(s, "opening_balance")?, &amounts);
             let mut lines = Vec::new();
-            for ((l, _), (amount, balance)) in moves.iter().zip(&shown.lines) {
-                let source = text(l, "source_kind").unwrap_or_default();
+            for ((l, detail, _), (amount, balance)) in moves.iter().zip(&shown.lines) {
                 lines.push(StatementLine {
                     date: req(l, "accounting_date")?,
-                    detail: movement(&req(l, "kind")?, source).to_string(),
+                    detail: detail.to_string(),
                     reference: own(l, "document_number").unwrap_or_default(),
                     amount: money(amount),
                     balance: money(balance),

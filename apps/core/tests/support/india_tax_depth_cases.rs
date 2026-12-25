@@ -2650,6 +2650,128 @@ pub async fn p19_tcs_raises_what_the_customer_owes(reg: &DbRegistry, t: &Tenant)
     );
 }
 
+/// Property 28: The customer is asked for what is due. For any invoice, with or
+/// without income tax collected, the total a customer sees in the document and
+/// its email, the amount the payment page asks for and the open item are the
+/// same to two decimals, and the statement closes on what every invoice is owed.
+/// Validates: Requirements 10.4, ADR-0019.
+pub async fn p28_the_customer_is_asked_for_what_is_due(reg: &DbRegistry, t: &Tenant) {
+    use core_lib::finance::documents_out::{load, message, pay, statement, view::StatementView};
+    use core_lib::render::format_money_printed;
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let party = c.same_state;
+    let item = c.service_18;
+    check(
+        100,
+        (
+            proptest::collection::vec((1i64..90_000_000, 1u32..40), 1..=4),
+            any::<bool>(),
+        ),
+        |(rows, collects)| async move {
+            let lines = rows
+                .iter()
+                .map(|(price, quantity)| {
+                    let mut line = base::tline(Some(item), None);
+                    line.quantity = format!("{quantity}.00000000");
+                    line.unit_price = format!("{}.{:04}0000", price / 10_000, price % 10_000);
+                    line
+                })
+                .collect();
+            let mut spec = base::tdraft(t, DocumentKind::Invoice, party, lines);
+            if collects {
+                spec.tax.inputs.collection = Some(Some("C1".into()));
+            }
+            let (invoice, version) = base::draft(reg, t, spec).await;
+            base::issue(reg, t, invoice, version, None).await;
+            let owed: Decimal = scalar(
+                reg,
+                &t.schema,
+                &format!(
+                    "SELECT open_amount::text AS v FROM ar_open_items \
+                     WHERE origin_header_id = '{invoice}'"
+                ),
+            )
+            .await
+            .parse()
+            .map_err(|_| "open amount")?;
+            let due = format_money_printed(&owed, "INR");
+            let (_conn, tx) = begin(reg, t).await;
+            let entity = t.ctx.entity_id();
+            let seen = load::document(&tx, &entity, &invoice)
+                .await
+                .map_err(|e| e.reason().to_string())?;
+            let asked = pay::request(&tx, &entity, &invoice, &seen)
+                .await
+                .map_err(|e| e.to_string())?;
+            tx.rollback().await.ok();
+            if seen.total != due {
+                return Err(format!("{} is shown and {due} is due", seen.total));
+            }
+            if !message::document(&seen)
+                .html
+                .contains(&format!("INR {due}"))
+            {
+                return Err(format!("the email does not ask for {due}"));
+            }
+            if asked["state"] == "OPEN" && asked["amount_due"] != json!(due) {
+                return Err(format!("the page asks for {}", asked["amount_due"]));
+            }
+            let named = seen.taxes.iter().any(|n| n.label.starts_with("TCS "));
+            let collected = withheld_row(reg, t, invoice).await["amount"]
+                .as_str()
+                .is_some_and(|a| a != "0.0000");
+            if named != collected {
+                return Err(format!("collected {collected}, shown {named}"));
+            }
+            Ok(())
+        },
+    );
+    let prepared = base::ended(
+        statement::prepare(
+            reg,
+            &t.ctx,
+            &key("statement"),
+            statement::PrepareSpec {
+                party_id: party,
+                from: base::date(base::POST_DATE),
+                to: base::date(base::POST_DATE),
+            },
+        )
+        .await,
+        |e| e.reason().to_string(),
+    )
+    .expect("statement");
+    let id: Uuid = prepared["statement_id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("statement id");
+    let (_conn, tx) = begin(reg, t).await;
+    let stored = load::statement_payload(&tx, &t.ctx.entity_id(), &id)
+        .await
+        .expect("stored");
+    tx.rollback().await.ok();
+    let owed: Decimal = scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT SUM(open_amount)::text AS v FROM ar_open_items WHERE party_id = '{party}'"
+        ),
+    )
+    .await
+    .parse()
+    .expect("owed");
+    let seen = StatementView::build(&stored["payload"]).expect("statement view");
+    assert_eq!(seen.sections[0].closing, format_money_printed(&owed, "INR"));
+    assert!(seen.sections[0]
+        .lines
+        .iter()
+        .any(|l| l.detail.starts_with("Tax collected at source")));
+}
+
 // ---------------------------------------------------------------------------
 // E-invoice and e-way bill exports (slices 12 and 13)
 // ---------------------------------------------------------------------------

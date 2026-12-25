@@ -188,6 +188,8 @@ This spec assumes the 5c automatic-determination work has merged. Slice 1 re-che
 
 10.3 TCS under GST (section 52) and TDS under GST (section 51) are out of scope.
 
+10.4 Every surface a customer sees (the PDF, the page a link opens, the email, the payment request and the statement) SHALL show the collected amount as a line of its own and a total equal to the open item at two decimals (ADR-0019). An invoice that collects SHALL be refused at issue when its document would show another total.
+
 ## 11. GST document facts and seller details
 
 11.1 A holder of `entity:manage` with `tax:write` SHALL be able to save the seller details of an India GST registration (legal name, trade name, address lines, place, PIN code, state code, optional phone and email) as an append-only revision through `tax.registration.save_details`. The state code SHALL match the GSTIN's first two digits.

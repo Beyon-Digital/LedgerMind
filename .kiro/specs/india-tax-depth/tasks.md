@@ -296,3 +296,11 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 
 - `packages/api-client/src/india-tax.ts` holds the types and calls for every read and command of slices 2 and 5 to 13, and the shape of `tax_inputs`, `itc_override` and the two `withholding` inputs for the screens that will send them. Export files are typed as text so nobody rounds their numbers by parsing them.
 - Ran in this package: `tsc --noEmit`, ESLint and Vitest (190 passed). The shapes were read from the server's source, not from a running server.
+
+### 2026-12-25: TCS on what the customer sees (10.4), written, awaiting CI
+
+- The collected amount is frozen with the document's presentation facts (`collected: {section, rate, amount}`) and `DocumentView` prints it as the last entry of `taxes`, `TCS 1% (section ...)`, with `total` as what is due. The PDF, the public page and the email read that one view, so none needed a change of its own, nor did the web client. Reminders and the payment request already used the open item.
+- A statement splits an invoice's line in two, the invoice and the tax collected with it, and names a customer's own TDS as "Tax deducted by you".
+- ADR-0019 says how TCS is rounded: one more tax, `r(c)`, inside `subtotal + taxes + rounding = total`.
+- Issuing refuses `document_does_not_show_what_is_due` when the document would show another total than the open item. It checks only invoices that collect.
+- **Tests**: Property 28 (database) and two PDF and statement cases in `documents_out/pdf/tests.rs`.

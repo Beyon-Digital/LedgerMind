@@ -179,6 +179,53 @@ fn a_quote_or_credit_note_never_asks_for_money() {
 }
 
 #[test]
+fn income_tax_collected_is_a_line_and_part_of_the_total() {
+    let mut facts = facts();
+    facts["collected"] = json!({"section": "S9", "rate": "1", "amount": "214.0000"});
+    let view = DocumentView::build(&sample(), &facts).unwrap();
+    let last = view.taxes.last().unwrap();
+    assert_eq!(
+        (last.label.as_str(), last.amount.as_str()),
+        ("TCS 1% (section S9)", "214.00")
+    );
+    // 21363.9059 of the invoice and 214 of the tax.
+    assert_eq!(view.total, "21,577.91");
+    assert_eq!(view.exact_total.as_deref(), Some("21577.9059"));
+    assert!(view.tax_summary.iter().all(|g| g.taxes.len() == 1));
+    let text = read(&document(&view, None).unwrap());
+    shows(&text, &view);
+    assert!(text.contains("TCS 1% (section S9)"), "{text}");
+}
+
+#[test]
+fn a_statement_shows_collected_tax_apart_and_still_adds_up() {
+    let mut payload = statement_payload(1);
+    payload["statements"][0]["opening_balance"] = json!("0.0000");
+    let line = &mut payload["statements"][0]["lines"][0];
+    line["amount"] = json!("1204.0033");
+    line["collected"] = json!("24.0000");
+    let view = StatementView::build(&payload).unwrap();
+    let section = &view.sections[0];
+    let shown: Vec<_> = section
+        .lines
+        .iter()
+        .map(|l| (l.detail.as_str(), l.amount.as_str(), l.balance.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Invoice", "1,180.00", "1,180.00"),
+            (
+                "Tax collected at source (TCS), invoice",
+                "24.00",
+                "1,204.00"
+            ),
+        ]
+    );
+    assert_eq!(section.closing, "1,204.00");
+}
+
+#[test]
 fn reverse_charge_is_shown_and_not_added() {
     let mut snapshot = snapshot("INVOICE", &[(10_000, 1_000_000, 1_000_000, 0)], 0);
     snapshot["lines"][0]["charge_basis"] = json!("REVERSE_CHARGE");

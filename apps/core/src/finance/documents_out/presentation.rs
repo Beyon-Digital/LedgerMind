@@ -214,6 +214,15 @@ pub async fn build(
         vec![id(header_id)],
     )
     .await?;
+    // Income tax the customer owes on top of the invoice, frozen when it issued.
+    let collected = row(
+        tx,
+        "SELECT section, rate, amount::text AS amount FROM commercial_document_withholdings \
+         WHERE entity_id = $1::uuid AND header_id = $2::uuid AND direction = 'COLLECT' \
+           AND amount > 0",
+        vec![id(entity_id), id(header_id)],
+    )
+    .await?;
     let mut missing = Vec::new();
     let seller = seller(tx, entity_id, &mut missing).await?;
     let party = text(&header, "party_id").and_then(|p| Uuid::parse_str(p).ok());
@@ -245,7 +254,7 @@ pub async fn build(
         missing.push("hsn_sac");
     }
     missing.sort_unstable();
-    Ok(Some(json!({
+    let mut facts = json!({
         "seller": seller,
         "buyer": buyer,
         "place_of_supply": place,
@@ -258,7 +267,12 @@ pub async fn build(
             "ordinal": l["ordinal"], "hsn_sac": l["hsn_sac"],
         })).collect::<Vec<_>>(),
         "missing": missing,
-    })))
+    });
+    // Only when there is any: every other document keeps the shape it had.
+    if let Some(collected) = collected {
+        facts["collected"] = collected;
+    }
+    Ok(Some(facts))
 }
 
 /// The frozen facts of a document, if it has any.
