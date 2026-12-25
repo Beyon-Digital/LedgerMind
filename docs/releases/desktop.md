@@ -36,6 +36,11 @@ below.
 
 ## Before you rely on it
 
+- **Tax figures are approximate and have not been reviewed by a tax professional.** Check
+  them with your accountant before you use them.
+- **The app files and pays nothing.** It prepares returns and bank files; you submit them
+  yourself.
+- **No TDS or TCS rates are included.** You enter the rates that apply to you.
 - It is a preview. Back up often: Workspaces, **…**, **Back up**. The backup file is not
   encrypted, so keep it somewhere safe.
 - This version may not update itself. Look here for the next one; your books stay where
