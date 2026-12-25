@@ -25,7 +25,7 @@ use core_lib::finance::authorization::{
 };
 use core_lib::finance::identity::{self, OrganizationTarget, ProvisionCompanyRequest};
 use core_lib::firms::summary::{self, Refresh};
-use core_lib::firms::{self, LinkKind, CLIENT_ROLES};
+use core_lib::firms::{self, refusal, LinkKind, CLIENT_ROLES};
 use core_lib::render::format_money;
 use core_lib::workspaces::{schema_name, Preferences, WorkspaceError};
 use proptest::prelude::*;
@@ -329,6 +329,11 @@ where
     }
 }
 
+/// Whether a call was refused with this code (`firms::refusal`).
+fn refused_as<T>(result: &Result<T, WorkspaceError>, code: &str) -> bool {
+    matches!(result, Err(WorkspaceError::Refused { code: given, .. }) if *given == code)
+}
+
 fn client_ids(clients: &[serde_json::Value]) -> BTreeSet<Uuid> {
     clients
         .iter()
@@ -375,10 +380,14 @@ async fn a_firm_reaches_a_client_only_as_the_client_allows() {
         .expect("join");
     assert_eq!(joined["firm_role"], "STAFF");
     assert_eq!(joined["name"], "Birch & Co");
-    // The link is spent.
-    assert!(matches!(
-        firms::join_firm(reg, stranger, ISSUER, &member_link.token).await,
-        Err(WorkspaceError::Forbidden)
+    // The link is spent: it is dead to the next person, like one never made.
+    assert!(refused_as(
+        &firms::join_firm(reg, stranger, ISSUER, &member_link.token).await,
+        refusal::LINK_NOT_USABLE
+    ));
+    assert!(refused_as(
+        &firms::join_firm(reg, stranger, ISSUER, "lmf_never_made").await,
+        refusal::LINK_NOT_USABLE
     ));
     // Staff cannot invite, attach or assign; a stranger learns nothing.
     assert!(matches!(
@@ -405,10 +414,112 @@ async fn a_firm_reaches_a_client_only_as_the_client_allows() {
             .expect("link names its firm")["name"],
         "Birch & Co"
     );
-    // Only the owner may attach, and never with the owner role.
+    // The open links are listed for a partner, without their tokens; staff
+    // may not see them and a stranger learns nothing.
+    let spare = firms::create_link(
+        reg,
+        firm,
+        partner,
+        LinkKind::Member {
+            firm_role: "MANAGER",
+        },
+        None,
+        Some(1),
+    )
+    .await
+    .expect("spare member link");
+    let open = firms::links(reg, firm, partner).await.expect("links");
+    assert_eq!(
+        open.iter().map(|l| l["id"].clone()).collect::<Vec<_>>(),
+        vec![spare.link["id"].clone(), client_link.link["id"].clone()],
+        "newest first; the spent member link is gone"
+    );
+    assert_eq!(open[0], spare.link);
+    for token in [&spare.token, &client_link.token, &member_link.token] {
+        assert!(!serde_json::to_string(&open)
+            .unwrap()
+            .contains(token.as_str()));
+    }
     assert!(matches!(
-        firms::attach_with_link(reg, partner, tenant, &client_link.token, "CA_PARTNER").await,
+        firms::links(reg, firm, staff).await,
         Err(WorkspaceError::Forbidden)
+    ));
+    assert!(matches!(
+        firms::links(reg, firm, stranger).await,
+        Err(WorkspaceError::NotFound)
+    ));
+    // A link of the other kind is told apart from a dead one, and stays open.
+    assert!(refused_as(
+        &firms::join_firm(reg, stranger, ISSUER, &client_link.token).await,
+        refusal::LINK_WRONG_KIND
+    ));
+    assert!(refused_as(
+        &firms::client_link_firm(reg, &spare.token).await,
+        refusal::LINK_WRONG_KIND
+    ));
+    assert!(refused_as(
+        &firms::attach_with_link(reg, owner, tenant, &spare.token, "CA_PARTNER").await,
+        refusal::LINK_WRONG_KIND
+    ));
+    assert_eq!(firms::links(reg, firm, partner).await.unwrap().len(), 2);
+    // An expired link and a withdrawn one are dead, whatever their kind.
+    reg.catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.firm_links \
+                SET created_at = NOW() - INTERVAL '2 hours', expires_at = NOW() - INTERVAL '1 hour' \
+              WHERE id = '{}'",
+            spare.link["id"].as_str().unwrap()
+        ))
+        .await
+        .expect("expire");
+    for (route, refused) in [
+        (
+            "member",
+            refused_as(
+                &firms::join_firm(reg, stranger, ISSUER, &spare.token).await,
+                refusal::LINK_NOT_USABLE,
+            ),
+        ),
+        (
+            "client",
+            refused_as(
+                &firms::client_link_firm(reg, &spare.token).await,
+                refusal::LINK_NOT_USABLE,
+            ),
+        ),
+    ] {
+        assert!(refused, "an expired link on the {route} route");
+    }
+    let withdrawn = firms::create_link(reg, firm, partner, LinkKind::Client, None, None)
+        .await
+        .expect("link to withdraw");
+    firms::revoke_link(
+        reg,
+        firm,
+        partner,
+        withdrawn.link["id"].as_str().unwrap().parse().unwrap(),
+    )
+    .await
+    .expect("withdraw");
+    assert!(refused_as(
+        &firms::attach_with_link(reg, owner, tenant, &withdrawn.token, "CA_PARTNER").await,
+        refusal::LINK_NOT_USABLE
+    ));
+    assert_eq!(firms::links(reg, firm, partner).await.unwrap().len(), 1);
+    // Only the owner may attach, and never with the owner role. Someone who
+    // does not own the workspace is told so, whatever the link.
+    assert!(refused_as(
+        &firms::attach_with_link(reg, partner, tenant, &client_link.token, "CA_PARTNER").await,
+        refusal::NOT_WORKSPACE_OWNER
+    ));
+    assert!(refused_as(
+        &firms::attach_with_link(reg, partner, tenant, &withdrawn.token, "CA_PARTNER").await,
+        refusal::NOT_WORKSPACE_OWNER
+    ));
+    assert!(refused_as(
+        &firms::attach_with_link(reg, owner, Uuid::new_v4(), &client_link.token, "CA_PARTNER")
+            .await,
+        refusal::NOT_WORKSPACE_OWNER
     ));
     assert!(matches!(
         firms::attach_with_link(reg, owner, tenant, &client_link.token, "COMPANY_OWNER").await,
@@ -417,12 +528,23 @@ async fn a_firm_reaches_a_client_only_as_the_client_allows() {
     firms::attach_with_link(reg, owner, tenant, &client_link.token, "CA_PARTNER")
         .await
         .expect("attach");
-    // A partner sees the client; nobody from the firm can open it yet.
+    // The link that attached is spent.
+    assert!(refused_as(
+        &firms::attach_with_link(reg, owner, tenant, &client_link.token, "CA_PARTNER").await,
+        refusal::LINK_NOT_USABLE
+    ));
+    // A partner sees the client; nobody from the firm can open it yet. The
+    // count on each person's list of firms is the clients they can see.
     assert_eq!(
         client_ids(&firms::clients(reg, firm, partner).await.unwrap()),
         BTreeSet::from([tenant])
     );
     assert!(firms::clients(reg, firm, staff).await.unwrap().is_empty());
+    assert_eq!(
+        firms::firms_for(reg, partner).await.unwrap()[0]["clients"],
+        1
+    );
+    assert_eq!(firms::firms_for(reg, staff).await.unwrap()[0]["clients"], 0);
     assert!(core_lib::auth::workspace_memberships(reg, partner)
         .await
         .unwrap()
@@ -461,6 +583,7 @@ async fn a_firm_reaches_a_client_only_as_the_client_allows() {
         client_ids(&firms::clients(reg, firm, staff).await.unwrap()),
         BTreeSet::from([tenant])
     );
+    assert_eq!(firms::firms_for(reg, staff).await.unwrap()[0]["clients"], 1);
     // The owner is not the firm's to assign over.
     world.firm_member(firm, "STAFF").await;
     let owner_in_firm = {

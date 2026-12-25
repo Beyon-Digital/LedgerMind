@@ -32,6 +32,20 @@ Totals are `NUMERIC(28,4)` and render through `render::format_money`.
 - **Lowering the ceiling (3.5).** Same transaction rewrites role and scopes of rows above it and bumps `authorization_version`.
 - **Links.** `lmf_` prefix; hashing, expiry, single use and the open-link cap follow `workspaces/members.rs` (`create_link`, `revoke_link`, accept).
 - **Not a firm member (4.6).** Every firm route answers 404 for a firm the caller is not in.
+- **Open links.** `GET …/firms/{id}/links` lists the links that can still be used (not used, not withdrawn, not expired), newest first, for a PARTNER or MANAGER: `{links: [{id, kind, firm_role, note, created_at, expires_at}]}`. A link's token is given once, when it is created; only its hash is stored, so it cannot be listed.
+- **Counts follow visibility.** `clients` on `GET …/firms` is the number of clients the caller can see: every attached client for a PARTNER or MANAGER, the assigned ones for STAFF. It is the number of rows `…/clients` answers them.
+
+## Refusal codes
+
+Errors are `{error: {code, message}}`. The firm routes use the workspace routes' codes (`BAD_USER_INPUT` 400, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFLICT` 409, `INTERNAL_ERROR` 500, `UNAUTHENTICATED` 401) and three of their own, all 403, so a screen can say which thing went wrong when a link is opened:
+
+| Code | When | Routes |
+|---|---|---|
+| `FIRM_LINK_NOT_USABLE` | The token is unknown, already used, expired or withdrawn, or its firm is closed. One code for all of them: the holder of a dead link learns only that it is dead. | `POST …/member-links/{token}/accept`, `GET …/client-links/{token}`, `POST …/client-links/{token}/accept` |
+| `FIRM_LINK_WRONG_KIND` | The link would work, but it is the other kind: a CLIENT token posted to the member-link route, or a MEMBER token given to a client-link route. A dead link of the other kind is `FIRM_LINK_NOT_USABLE`. | the same three |
+| `NOT_WORKSPACE_OWNER` | The caller does not own the workspace they named (an ACTIVE `COMPANY_OWNER` membership that does not come from a firm), or it does not exist. Checked before the link, so it is the answer whatever the link's state. | `POST …/client-links/{token}/accept` |
+
+Neither accepting route changes anything when it refuses: the link stays unspent. `FORBIDDEN` remains the answer for a firm member whose firm role is too low for the route, and for an assignment above the client's highest role.
 
 ## Summary lane (4.2 to 4.4)
 
@@ -86,14 +100,15 @@ One read:
 
 Answer: `{items, next_cursor, count}`. Each item is a `workflow/needs_you` item as that read gives it, plus `workspace: {tenant_id, name}`; the client opens it by switching to that workspace and following the item as Needs you does. `count` is everything that waits in the workspaces that were read. `limit` is 1 to 100 (default 50); anything else is 400. `next_cursor` is opaque (the position `created_at | workspace | key`); a malformed one is 400. Each workspace is asked for one item more than the page from that position, so a page costs one read per workspace however deep it is. Needs you bounds each of its sources at its newest 500 rows, and so does the inbox.
 
-## Routes (`apps/core/src/api/v2/firm.rs`, hand-written like `api/v2/suite/`)
+## Routes (`apps/core/src/firms/http.rs`, hand-written like `api/v2/suite/`)
 
 | Route | Who |
 |---|---|
 | `POST /api/v2/firm/firms`, `GET /api/v2/firm/firms` | any signed-in person; own firms only |
 | `GET /api/v2/firm/firms/{id}/clients` | member (4.1) |
-| `GET`/`POST`/`PATCH`/`DELETE …/firms/{id}/members`, `POST …/member-links` | PARTNER |
-| `POST …/firms/{id}/client-links`, `POST …/firms/{id}/clients` (create workspace) | PARTNER, MANAGER |
+| `GET`/`PATCH`/`DELETE …/firms/{id}/members`; `POST …/firms/{id}/links` with `kind: MEMBER` | members read; PARTNER changes |
+| `POST …/firms/{id}/links` with `kind: CLIENT`, `GET …/firms/{id}/links`, `DELETE …/firms/{id}/links/{link}`, `POST …/firms/{id}/clients` (attach a workspace the caller owns) | PARTNER, MANAGER |
+| `POST /api/v2/firm/member-links/{token}/accept` | any signed-in person holding the link |
 | `GET /api/v2/firm/client-links/{token}`, `POST …/accept` | workspace owner (`entity:manage`), names the workspace |
 | `PATCH`/`DELETE …/firms/{id}/clients/{tenant}` | workspace owner; PARTNER may end |
 | `PUT`/`DELETE …/firms/{id}/clients/{tenant}/assignments/{user}` | PARTNER, MANAGER |

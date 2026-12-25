@@ -32,7 +32,8 @@ export interface Firm {
   id: string;
   name: string;
   firm_role: FirmRole;
-  /** How many workspaces the firm is attached to. */
+  /** How many of the firm's clients the caller can see: every attached
+   * workspace for a partner or manager, the assigned ones for staff. */
   clients: number;
 }
 
@@ -171,6 +172,18 @@ export interface FirmInboxPage {
   /** Everything that waits in the clients that were read, not only this page. */
   count: number;
 }
+
+/** Why a link route refused (`ApiError.code`, always with status 403), so a
+ * screen can say which thing went wrong. */
+export const FIRM_REFUSALS = {
+  /** The link is unknown, already used, expired or withdrawn. */
+  linkNotUsable: "FIRM_LINK_NOT_USABLE",
+  /** The link works but is the other kind: a client link opened where a
+   * person joins a firm, or a member link where a workspace attaches one. */
+  linkWrongKind: "FIRM_LINK_WRONG_KIND",
+  /** The caller does not own the workspace they chose. */
+  notWorkspaceOwner: "NOT_WORKSPACE_OWNER",
+} as const;
 
 const ROOT = "/api/v2/firm";
 const seg = encodeURIComponent;
@@ -331,10 +344,22 @@ export const firmApi = {
       json("POST", input),
       options,
     ),
+  /** The links that can still be used, newest first: not used, not withdrawn,
+   * not expired. Partners and managers only. A link's token is never listed;
+   * it is given once, by `createLink`. */
+  links: async (firm: string, options: CallOptions = {}): Promise<FirmLink[]> =>
+    (
+      await requestJson<{ links: FirmLink[] }>(
+        `${firmPath(firm)}/links`,
+        {},
+        options,
+      )
+    ).links,
   revokeLink: (firm: string, link: string, options: CallOptions = {}) =>
     send(`${firmPath(firm)}/links/${seg(link)}`, json("DELETE"), options),
 
-  /** Join the firm behind a MEMBER link. */
+  /** Join the firm behind a MEMBER link. Refused with
+   * `FIRM_REFUSALS.linkNotUsable` or `.linkWrongKind`. */
   acceptMemberLink: (token: string, options: CallOptions = {}) =>
     requestJson<FirmMembership>(
       `${ROOT}/member-links/${seg(token)}/accept`,
@@ -348,7 +373,9 @@ export const firmApi = {
       {},
       options,
     ),
-  /** Attach the firm behind a CLIENT link to a workspace the caller owns. */
+  /** Attach the firm behind a CLIENT link to a workspace the caller owns.
+   * Refused with `FIRM_REFUSALS.notWorkspaceOwner`, `.linkNotUsable` or
+   * `.linkWrongKind`. */
   acceptClientLink: (
     token: string,
     input: { tenant_id: string; highest_role: string },

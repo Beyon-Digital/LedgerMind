@@ -36,6 +36,7 @@ pub(crate) fn error(error: WorkspaceError) -> Response {
         WorkspaceError::Invalid(_) => (StatusCode::BAD_REQUEST, "BAD_USER_INPUT"),
         WorkspaceError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
         WorkspaceError::Forbidden => (StatusCode::FORBIDDEN, "FORBIDDEN"),
+        WorkspaceError::Refused { code, .. } => (StatusCode::FORBIDDEN, *code),
         WorkspaceError::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND"),
         WorkspaceError::Storage => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
     };

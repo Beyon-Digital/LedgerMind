@@ -45,6 +45,9 @@ fn map_err(e: WorkspaceError) -> ApiErr {
             "not_allowed",
             "ask an owner who holds that access",
         ),
+        WorkspaceError::Refused { message, .. } => {
+            ApiErr::new("FORBIDDEN", message, "ask an owner who holds that access")
+        }
         WorkspaceError::NotFound => ApiErr::new(
             "RESOURCE_NOT_FOUND",
             "not_found",

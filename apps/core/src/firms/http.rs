@@ -47,7 +47,10 @@ pub fn router() -> Router<AppState> {
             "/api/v2/firm/firms/{firm}/members/{user}",
             delete(remove_member).patch(change_member_role),
         )
-        .route("/api/v2/firm/firms/{firm}/links", post(create_link))
+        .route(
+            "/api/v2/firm/firms/{firm}/links",
+            get(list_links).post(create_link),
+        )
         .route(
             "/api/v2/firm/firms/{firm}/links/{link}",
             delete(revoke_link),
@@ -335,6 +338,22 @@ async fn create_link(
             .await
             // The token is returned once, here, and never again.
             .map(|created| json!({ "link": created.link, "token": created.token })),
+    )
+}
+
+/// The links that can still be used. The token of a link is given once, when
+/// it is created, and is not in this list.
+async fn list_links(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(firm): Path<Uuid>,
+) -> Response {
+    let (me, _, registry) = caller!(state, headers);
+    answer(
+        StatusCode::OK,
+        super::links(&registry, firm, me)
+            .await
+            .map(|links| json!({ "links": links })),
     )
 }
 

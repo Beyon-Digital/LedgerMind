@@ -4,6 +4,7 @@ import { configureClientEnvironment, resetClientEnvironment } from "./env";
 import { ApiError } from "./errors";
 import {
   FIRM_CLIENT_ROLES,
+  FIRM_REFUSALS,
   CLIENT_STATUS_LABELS,
   assignableRoles,
   clientStatuses,
@@ -268,6 +269,54 @@ describe("firmApi", () => {
         path: "/api/v2/firm/firms/f1/links/l1",
         body: null,
       },
+    ]);
+  });
+
+  it("lists the links that can still be used, without a token", async () => {
+    const link = {
+      id: "l1",
+      kind: "CLIENT",
+      firm_role: null,
+      note: null,
+      created_at: "2026-12-25T00:00:00Z",
+      expires_at: "2026-12-28T00:00:00Z",
+    };
+    answers = [reply({ links: [link] })];
+    expect(await firmApi.links("f1")).toEqual([link]);
+    expect(sent[0]).toEqual({
+      method: "GET",
+      path: "/api/v2/firm/firms/f1/links",
+      body: null,
+    });
+  });
+
+  it("tells a dead link, a link of the other kind and a workspace that is not the caller's apart", async () => {
+    const refused = (code: string, message: string): Response =>
+      reply({ error: { code, message } }, 403);
+    answers = [
+      refused(FIRM_REFUSALS.linkNotUsable, "This link can no longer be used"),
+      refused(FIRM_REFUSALS.linkWrongKind, "This link is for something else"),
+      refused(
+        FIRM_REFUSALS.notWorkspaceOwner,
+        "Only the workspace's owner can do this",
+      ),
+    ];
+    const attach = { tenant_id: "t1", highest_role: "CA_PARTNER" };
+    const codes: (string | undefined)[] = [];
+    for (const call of [
+      () => firmApi.acceptMemberLink("lmf_used"),
+      () => firmApi.acceptMemberLink("lmf_client"),
+      () => firmApi.acceptClientLink("lmf_c", attach),
+    ]) {
+      const error = await call().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(403);
+      codes.push((error as ApiError).code);
+    }
+    expect(codes).toEqual([
+      "FIRM_LINK_NOT_USABLE",
+      "FIRM_LINK_WRONG_KIND",
+      "NOT_WORKSPACE_OWNER",
     ]);
   });
 
