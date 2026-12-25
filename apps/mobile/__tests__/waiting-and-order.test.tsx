@@ -13,7 +13,7 @@ import { StatusDocumentList } from "../src/screens/money/StatusDocumentList";
 import {
   WaitingPayments,
   useWaitingPayments,
-} from "../src/screens/tasks/WaitingPayments";
+} from "../src/screens/tasks/WaitingToRecord";
 import { mountScreen, stopQueries } from "../test-support/mount";
 import { StandIn, page, receipt } from "../test-support/stand-in";
 
