@@ -387,3 +387,6 @@ export type {
 } from "./onboarding";
 export * from "./documents-out";
 export * from "./india-tax";
+// Two modules have an `exportProblems`; each keeps a name of its own here.
+export { exportProblems } from "./payment-runs";
+export { exportProblems as taxExportProblems } from "./india-tax";
