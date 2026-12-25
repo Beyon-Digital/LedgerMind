@@ -107,6 +107,8 @@ export interface FirmAssignment {
   role: string;
   /** The client's own role they hold there, in place of `role`. */
   custom_role_name?: string | null;
+  /** Its id, for the role picker. */
+  custom_role_id?: string | null;
   /** The note on the link they joined the firm through. */
   label: string | null;
   firm_role: FirmRole;
