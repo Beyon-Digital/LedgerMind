@@ -44,6 +44,7 @@ pub async fn line(
         kind,
         party_id: Some(party_id),
         original_header_id: None,
+        series_id: None,
         tax: &tax,
     };
     let settlement = draft_tax::for_draft(tx, ctx, &doc, &[LineInput::of_spec(1, spec)])
