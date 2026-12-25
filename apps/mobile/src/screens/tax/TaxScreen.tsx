@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   Button,
@@ -32,6 +33,7 @@ import { ScreenShell } from "../../components/shell";
  * packs; tapping one shows its config rows and activation events. */
 export function TaxScreen(): React.JSX.Element {
   const { colors } = useTheme();
+  const router = useRouter();
   const [advanced, setAdvanced] = useState(false);
   const tenant = useActiveTenant();
   const taxName = useTaxName();
@@ -60,7 +62,19 @@ export function TaxScreen(): React.JSX.Element {
   const detail = pack.data;
 
   return (
-    <ScreenShell route="/tax" title={taxName}>
+    <ScreenShell
+      route="/tax"
+      title={taxName}
+      headerAction={
+        taxName === "GST"
+          ? {
+              icon: "clock",
+              label: "GST returns",
+              onPress: () => router.push("/tax/returns" as never),
+            }
+          : undefined
+      }
+    >
       <GstReturnScreen />
       <Button variant="secondary" onPress={() => setAdvanced(!advanced)}>
         {advanced ? "Hide tax setup" : "Tax setup"}

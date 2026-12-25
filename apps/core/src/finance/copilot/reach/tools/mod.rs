@@ -21,6 +21,7 @@ pub mod procurement;
 pub mod review_flow;
 pub mod sales;
 pub mod submissions;
+pub mod tax_return;
 
 pub use apply::PAYMENTS_APPLY;
 pub use bank::BANK_OPEN_ACCOUNT;
@@ -40,6 +41,7 @@ pub use procurement::{PROCUREMENT_CREATE_ORDER, PROCUREMENT_CREATE_REQUISITION};
 pub use review_flow::{CLOSE_CHECK_READINESS, PAYABLES_HOLD_PAYMENT, RECON_FIND_MATCHES};
 pub use sales::SALES_CREATE_ORDER;
 pub use submissions::{AR_RECORD_PROMISE, EXPENSES_SUBMIT_CLAIM, PAYABLES_SUBMIT_BILL};
+pub use tax_return::TAX_PREPARE_RETURN;
 
 #[cfg(test)]
 mod tests {

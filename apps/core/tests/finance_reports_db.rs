@@ -525,7 +525,10 @@ async fn the_cash_flow_statement_reads_its_own_company_and_follows_the_classes()
 async fn report_files_say_what_the_reads_say() {
     let Some(w) = world().await else { return };
     let day = w.periods[0].0;
-    let range = format!("start={}&end={}", w.periods[0].0, w.periods[0].1);
+    // To the end of today: statements go by when an entry was posted, or by its
+    // own date, and this one was posted just now with an earlier date.
+    let end = chrono::Utc::now().date_naive().succ_opt().unwrap();
+    let range = format!("start={}&end={end}", w.periods[0].0);
     let export = |rest: String| {
         let w = &w;
         async move {
@@ -546,8 +549,8 @@ async fn report_files_say_what_the_reads_say() {
     assert_eq!(headers["content-type"], "text/csv; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-store");
     let name = format!(
-        "attachment; filename=\"profit-and-loss_{}_to_{}.csv\"",
-        w.periods[0].0, w.periods[0].1
+        "attachment; filename=\"profit-and-loss_{}_to_{end}.csv\"",
+        w.periods[0].0
     );
     assert_eq!(headers["content-disposition"].to_str().unwrap(), name);
     let csv = String::from_utf8(csv).unwrap();

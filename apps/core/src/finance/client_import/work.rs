@@ -2,6 +2,7 @@
 //! One thing a [`step`], each under a lease in its own row, so a worker that
 //! stops leaves something another can pick up.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use sea_orm::ConnectionTrait;
@@ -12,6 +13,7 @@ use super::store::Import;
 use super::table::{self, Layout, Settings};
 use super::{post, tally, Read, Role};
 use crate::db::DbRegistry;
+use crate::document_process;
 use crate::enterprise::in_workspace;
 use crate::finance::authorization::{
     resolve_context, Principal, RequestChannel, ResolvedExecutionContext, Selection,
@@ -19,9 +21,13 @@ use crate::finance::authorization::{
 use crate::finance::commands::error::CommandError;
 use crate::finance::setup::opening;
 use crate::media::{MediaBackend, MediaBackendError};
+use crate::ocr::OcrError;
 use crate::workspaces::{sql, WorkspaceError};
 
 const READ_MINUTES: i64 = 10;
+/// How often a file is tried whose reading stops half way, taking its process or
+/// the whole worker with it, before it is given up.
+const MAX_ATTEMPTS: i32 = 3;
 /// Posting thousands of documents is one transaction.
 const POST_MINUTES: i64 = 60;
 /// Rows written by one statement.
@@ -77,11 +83,34 @@ async fn claim_file(
 ) -> Result<Option<Waiting>, WorkspaceError> {
     in_workspace(registry, ctx, |tx| {
         Box::pin(async move {
+            tx.execute(sql(
+                &format!(
+                    "WITH given_up AS ( \
+                       UPDATE client_import_files \
+                          SET state = 'FAILED', layout = '{{}}'::jsonb, skipped = '[]'::jsonb, \
+                              row_count = 0, lease_until = NULL, problems = $2::jsonb \
+                        WHERE state = 'WAITING' AND {FREE} AND attempts >= $1 \
+                        RETURNING file_id) \
+                     DELETE FROM client_import_rows r USING given_up g \
+                      WHERE r.file_id = g.file_id"
+                ),
+                vec![
+                    MAX_ATTEMPTS.into(),
+                    json!([format!(
+                        "This file could not be read in {MAX_ATTEMPTS} tries. \
+                         Export it again, or in parts."
+                    )])
+                    .to_string()
+                    .into(),
+                ],
+            ))
+            .await?;
             let Some(row) = tx
                 .query_one(sql(
                     &format!(
                         "UPDATE client_import_files f \
-                            SET lease_until = now() + interval '{READ_MINUTES} minutes' \
+                            SET lease_until = now() + interval '{READ_MINUTES} minutes', \
+                                attempts = attempts + 1 \
                            FROM media_objects m \
                           WHERE m.id = f.media_object_id AND f.file_id = ( \
                                 SELECT file_id FROM client_import_files \
@@ -107,7 +136,32 @@ async fn claim_file(
     .await
 }
 
-/// Read a file's bytes. Pure. `Err`: the file as a whole, in words.
+/// Leave a claimed file for another try: at once when its reading stopped, in a
+/// minute when nothing could read it now, which is no try at all.
+async fn let_go(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    file_id: Uuid,
+    busy: bool,
+) -> Result<(), WorkspaceError> {
+    in_workspace(registry, ctx, move |tx| {
+        Box::pin(async move {
+            tx.execute(sql(
+                "UPDATE client_import_files \
+                    SET lease_until = CASE WHEN $2 THEN now() + interval '1 minute' END, \
+                        attempts = CASE WHEN $2 THEN GREATEST(attempts - 1, 0) ELSE attempts END \
+                  WHERE file_id = $1 AND state = 'WAITING'",
+                vec![file_id.into(), busy.into()],
+            ))
+            .await?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// Read a file's bytes. Pure, and called only in the isolated document process.
+/// `Err`: the file as a whole, in words.
 pub fn understand(bytes: &[u8], role: Role, settings: &Settings) -> Result<(Layout, Read), String> {
     if role == Role::Masters {
         return Ok((Layout::default(), tally::read(bytes, settings)?));
@@ -135,17 +189,28 @@ async fn read_file(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
     media: &MediaBackend,
+    host: Option<&Path>,
     file: Waiting,
 ) -> Result<(), WorkspaceError> {
     let cap = crate::media::max_bytes().unwrap_or(u64::MAX);
     let understood = match media.get(&file.key, cap).await {
         Ok(Some(bytes)) => {
             let settings: Settings = serde_json::from_str(&file.settings).unwrap_or_default();
-            let role = file.role;
-            // Parsing a large file is work for a thread, not for the runtime.
-            tokio::task::spawn_blocking(move || understand(&bytes, role, &settings))
-                .await
-                .unwrap_or_else(|_| Err("This file could not be read.".to_string()))
+            let host = host.map(Path::to_path_buf);
+            match document_process::read_import(file.role, settings, bytes, host).await {
+                Ok(understood) => understood,
+                Err(OcrError::Limit(_)) => {
+                    Err("This file is too large. Export it in parts.".to_string())
+                }
+                Err(OcrError::Timeout(_)) => {
+                    Err("Reading this file took too long. Export it in parts.".to_string())
+                }
+                Err(error) => {
+                    tracing::warn!(%error, file = %file.file_id, "an import file was not read");
+                    let busy = matches!(error, OcrError::Busy(_));
+                    return let_go(registry, ctx, file.file_id, busy).await;
+                }
+            }
         }
         Ok(None) => Err("The uploaded file is no longer there. Upload it again.".to_string()),
         Err(MediaBackendError::TooLarge { .. }) => {
@@ -416,13 +481,15 @@ async fn carry_out(
 }
 
 /// Read one file, or post or undo one import. `false`: nothing is waiting.
+/// `host` is the program whose isolated mode reads files; `None` is this one.
 pub async fn step(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
     media: &Arc<MediaBackend>,
+    host: Option<&Path>,
 ) -> Result<bool, WorkspaceError> {
     if let Some(file) = claim_file(registry, ctx).await? {
-        read_file(registry, ctx, media, file).await?;
+        read_file(registry, ctx, media, host, file).await?;
         return Ok(true);
     }
     if let Some(asked) = claim_import(registry, ctx).await? {

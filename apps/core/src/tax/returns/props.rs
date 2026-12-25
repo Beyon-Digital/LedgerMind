@@ -6,11 +6,11 @@ use proptest::prelude::*;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::books::{build_records, SupplierRef};
+use super::books::{build_records, Doc, Line, LineTax, SupplierRef};
 use super::classify::{classify, nothing_is_missing, portal_number, Reported};
 use super::filing::LaterVoid;
 use super::gstr2b::{Row, RowKind, Statement};
-use super::late_credit::{can_claim, claim_by, is_lost_in, taken_by, OlderRow};
+use super::late_credit::{can_claim, claim_by, is_lost_in, taken_by, unclaimed, Claimed, OlderRow};
 use super::liability::{Opening, OpeningSource};
 use super::prepare::{
     build, fingerprint, payload_schema, FiledCredit, Inputs, Payload, BUILDER_VERSION,
@@ -25,6 +25,7 @@ use super::testkit::{
 use super::tieout::{Reason, Side, TaxLine};
 use super::values::{paise, DocKind, Head, Heads, Nature};
 use super::{ReturnForm, TaxPeriod};
+use crate::finance::commercial::documents::types::SupplierInvoice;
 
 fn line(net: i64, slab: usize) -> LineGen {
     LineGen {
@@ -644,8 +645,7 @@ fn purchase() -> impl Strategy<Value = Purchase> {
         )
 }
 
-/// The purchase as a document of the return and as its statement row.
-fn both_sides(n: usize, p: &Purchase) -> (Reported, Row) {
+fn purchase_doc(n: usize, p: &Purchase) -> Doc {
     let mut g = sale(vec![line(p.net, p.slab)]);
     g.kind = 2;
     g.issued = 30 + p.on;
@@ -654,12 +654,17 @@ fn both_sides(n: usize, p: &Purchase) -> (Reported, Row) {
     g.linked = true;
     g.lines[0].credit = p.credit;
     let mut d = doc(n, &g);
-    let number = format!("s/{}", p.number);
-    let date = d.issue_date;
     d.supplier_ref = p.referenced.then(|| SupplierRef {
-        number: number.clone(),
-        date,
+        number: format!("s/{}", p.number),
+        date: d.issue_date,
     });
+    d
+}
+
+/// The purchase as a document of the return and as its statement row.
+fn both_sides(n: usize, p: &Purchase) -> (Reported, Row) {
+    let d = purchase_doc(n, p);
+    let date = d.issue_date;
     let found = classify(ReturnForm::Gstr3b, &registration(), &[d], &BTreeMap::new());
     let entry = found.documents[0].clone();
     let mut tax = entry.tax().map(paise);
@@ -681,6 +686,53 @@ fn both_sides(n: usize, p: &Purchase) -> (Reported, Row) {
         reason: None,
     };
     (entry, row)
+}
+
+/// The same purchases as the lines of one expense claim.
+fn claim_doc(list: &[Purchase]) -> Doc {
+    let mut claim = doc(900, &sale(vec![]));
+    claim.kind = DocKind::Bill;
+    (claim.gstin, claim.supplier_ref) = (None, None);
+    claim.is_claim = true;
+    for (i, p) in list.iter().enumerate() {
+        let one = purchase_doc(i + 1, p);
+        let invoice = one.supplier_ref.map(|r| SupplierInvoice {
+            gstin: OTHER_GSTIN.into(),
+            number: r.number,
+            date: r.date,
+        });
+        claim.lines.extend(one.lines.into_iter().map(|line| {
+            Line {
+                ordinal: i as i32 + 1,
+                // Without the invoice its tax went to cost.
+                taxes: line
+                    .taxes
+                    .into_iter()
+                    .map(|t| LineTax {
+                        credit: match &invoice {
+                            Some(_) => t.credit,
+                            None => Some("INELIGIBLE".into()),
+                        },
+                        ..t
+                    })
+                    .collect(),
+                supplier: invoice.clone(),
+                ..line
+            }
+        }));
+    }
+    claim
+}
+
+fn as_claim(list: &[Purchase]) -> Reported {
+    let claim = [claim_doc(list)];
+    let found = classify(
+        ReturnForm::Gstr3b,
+        &registration(),
+        &claim,
+        &BTreeMap::new(),
+    );
+    found.documents[0].clone()
 }
 
 fn month(rows: Vec<Row>) -> Vec<MonthStatement> {
@@ -884,6 +936,56 @@ fn credit_on_reverse_charge_waits_for_a_person() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Property 25: An expense claim is its suppliers' invoices. Purchases on
+    /// different invoices are compared and claimed alike whether each is a bill
+    /// or all are lines of one claim; a receipt without the invoice is
+    /// in no comparison; a claim and a bill on one invoice claim nothing for it;
+    /// and once a return has claimed an invoice of the claim, the rest still
+    /// waits and that one is gone.
+    /// Validates: Requirements 3.4, 3.5; expense-credit 7.2 to 7.5.
+    #[test]
+    fn p25_a_claim_is_its_suppliers_invoices(list in prop::collection::vec(purchase(), 1..10)) {
+        let mut seen = BTreeSet::new();
+        let list: Vec<Purchase> = list
+            .into_iter()
+            // Tax of less than a hundredth of a paisa is no tax at all.
+            .filter(|p| p.net > 10_000 && seen.insert((p.number, p.on)))
+            .map(|p| Purchase { excluded: false, ..p })
+            .collect();
+        let claim = as_claim(&list);
+        let (bills, rows, decisions) = sides(&list);
+        let shape = |found: &Reconciled| -> BTreeSet<String> {
+            let named = found.rows.iter().filter(|r| r.reference.is_some());
+            named
+                .map(|r| {
+                    let said = (r.outcome, &r.reference, &r.gstin, r.books, r.statement);
+                    format!("{said:?} {:?} {:?} {:?}", r.claimed, r.claim_by, r.reason)
+                })
+                .collect()
+        };
+        let apart = compare(&bills, &rows, &decisions);
+        let together = compare(std::slice::from_ref(&claim), &rows, &decisions);
+        prop_assert_eq!(shape(&together), shape(&apart));
+        prop_assert_eq!(together.credit, apart.credit);
+        prop_assert_eq!(together.claim_by, apart.claim_by);
+        let of_claim = together.rows.iter().filter(|r| r.header_id.is_some());
+        let invoices = list.iter().filter(|p| p.referenced).count();
+        prop_assert_eq!(of_claim.count(), invoices);
+
+        let mut both = bills;
+        both.push(claim.clone());
+        let twice = compare(&both, &rows, &decisions);
+        prop_assert!(twice.by_document.is_empty() && twice.credit.other.is_zero());
+
+        // What is left of the claim after its return was filed.
+        let id = claim.header_id;
+        let taken = taken_by(together.rows.iter());
+        let claimed: Claimed = taken.iter().map(|k| (id, k.clone())).collect();
+        let left = unclaimed(claim_doc(&list), &claimed);
+        let suppliers = left.lines.iter().filter(|l| l.supplier.is_some()).count();
+        prop_assert_eq!((left.lines.len(), suppliers), (suppliers, invoices - taken.len()));
+    }
 
     /// Property 6: Reconciliation is one-to-one on supplier references. A
     /// document meets a row exactly when they share the supplier's GSTIN,

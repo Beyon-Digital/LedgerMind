@@ -115,7 +115,7 @@ fn without_controls(text: &str) -> String {
 const BROKEN: &str = "This is not a complete XML file. Export the masters from Tally again.";
 
 fn attribute(start: &BytesStart<'_>, wanted: &[u8]) -> Result<Option<String>, String> {
-    for attribute in start.attributes() {
+    for attribute in crate::xml_limits::attributes(start).ok_or(BROKEN)? {
         let attribute = attribute.map_err(|_| BROKEN)?;
         if attribute.key.as_ref().eq_ignore_ascii_case(wanted) {
             let value = attribute.unescape_value().map_err(|_| BROKEN)?;

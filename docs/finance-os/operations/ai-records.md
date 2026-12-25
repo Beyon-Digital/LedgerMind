@@ -19,7 +19,8 @@ its own record of the request and the answer on LedgerMind's servers.** The book
 stay on the computer; what Copilot sends to answer a question does not.
 
 A file sent with a request is recorded by type, size and digest; the file itself
-stays where the person put it. The operator's "test connection" probe is not
+stays where the person put it. Text that only looks like a file is recorded as text.
+The operator's "test connection" probe is not
 recorded: it sends fixed words of our own.
 
 Not covered: the chat history (`ai_messages`) is stored as before, unencrypted.
@@ -123,8 +124,12 @@ and its score is at or above it.
   match stops it, and so does a check that cannot be made. Blocking answers
   turns off streaming: the text appears in one piece.
 
-Requests are checked on the person's own last words, not on tool results or our
-instructions. Text over 128,000 characters cannot be checked.
+A workspace's requests are checked on the person's own last words, not on tool
+results or our instructions. A relayed request is the caller's from end to end, so
+every message in it is checked, whatever role it claims; a conversation with
+something that counts in it is flagged again on each later call. Tool definitions
+are recorded and not checked, and nothing inside an attached file is. Text over
+1,280,000 characters cannot be checked; a relayed request is always shorter.
 
 ## Moderation
 

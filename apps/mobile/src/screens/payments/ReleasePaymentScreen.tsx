@@ -1,7 +1,7 @@
-//! screen.payment-release (native) — releaser claims the approved external
-//! effect (`payments.release`). SANDBOX executes a deterministic fake
-//! end-to-end and sends the user to payment-sent; LIVE parks RELEASE_DISABLED
-//! — rendered honestly as a work item, never as a fake success.
+//! screen.payment-release (native) — "Record payment": the person has paid an
+//! approved bill from their bank, and this posts it and settles its bills. The
+//! app sends no money. A payment for a bank file is never recorded here: its
+//! payment run pays it.
 
 import React, { useState } from "react";
 import { View } from "react-native";
@@ -11,25 +11,27 @@ import {
   Button,
   CardShell,
   EmptyState,
+  ErrorState,
   FormField,
-  Kv,
+  NText,
   Notice,
   RowSkeleton,
-  NText,
   useTheme,
 } from "@finops/ui-native";
 
-import { stale, workspaceKeys } from "../../lib/query";
-import { useActiveTenant } from "../../lib/ui-hooks";
+import { today } from "../../components/command-sheet";
+import { DateField } from "../../components/date-field";
+import { ScreenShell } from "../../components/shell";
+import { payeeShown, stepRefusal, wayOf } from "../../lib/payment-words";
 import {
-  commandErrorText,
   getPaymentIntent,
   intentStage,
   releasePayload,
   runV2Command,
 } from "../../lib/payments";
-import { DateField } from "../../components/date-field";
-import { ScreenShell } from "../../components/shell";
+import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
+import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { PayeeCheck, PaymentCard, usePaymentApproval } from "../paying/parts";
 
 export function ReleasePaymentScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -37,11 +39,7 @@ export function ReleasePaymentScreen(): React.JSX.Element {
   const qc = useQueryClient();
   const { intent: intentId } = useLocalSearchParams<{ intent?: string }>();
   const tenant = useActiveTenant();
-  const [accountingDate, setAccountingDate] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [disabled, setDisabled] = useState<{
-    workItemId: string | null;
-  } | null>(null);
+  const [accountingDate, setAccountingDate] = useState(() => today());
 
   const intentQ = useQuery({
     queryKey: workspaceKeys.paymentIntent(intentId ?? "none", tenant),
@@ -50,19 +48,18 @@ export function ReleasePaymentScreen(): React.JSX.Element {
     staleTime: stale.feed,
   });
   const intent = intentQ.data;
+  const approvalQ = usePaymentApproval(intent);
+  const payee = payeeShown(approvalQ.data);
+  const way = wayOf(intent?.connector);
   const stage = intentStage(intent?.lifecycle);
 
-  const release = useMutation({
+  const record = useMutation({
     mutationFn: async () =>
       runV2Command(
         "payments.release",
-        releasePayload(
-          intentId!,
-          intent?.book_id ?? "",
-          accountingDate || undefined,
-        ),
+        releasePayload(intentId!, intent!.book_id, accountingDate),
         {
-          bookId: intent?.book_id ?? null,
+          bookId: intent!.book_id,
           recovery: {
             back: `/payments/release?intent=${intentId}`,
             open: (route) => router.push(route as never),
@@ -70,135 +67,89 @@ export function ReleasePaymentScreen(): React.JSX.Element {
         },
       ),
     onSuccess: async (out) => {
-      setError(null);
-      await qc.invalidateQueries({
-        queryKey: workspaceKeys.paymentIntent(intentId ?? "none", tenant),
-      });
-      if (out.result.lifecycle === "RELEASE_DISABLED") {
-        setDisabled({
-          workItemId:
-            typeof out.result.work_item_id === "string"
-              ? out.result.work_item_id
-              : null,
-        });
-        return;
-      }
-      router.replace(`/payments/sent?intent=${intentId}` as never);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: workspaceKeys.payments(tenant) }),
+        qc.invalidateQueries({
+          queryKey: [...workspaceKeys.tenant(tenant), "approvals"],
+        }),
+        invalidateLedgerWrites(qc, tenant),
+      ]);
+      // Anything else is not recorded, and the payment says where it stands.
+      if (out.result.lifecycle === "RELEASED_SANDBOX")
+        router.replace(`/payments/sent?intent=${intentId}` as never);
     },
-    onError: (e) => setError(commandErrorText(e)),
+    onError: () => void intentQ.refetch(),
   });
 
   if (!intentId) {
     return (
-      <ScreenShell route="/payments" title="Release payment">
-        <CardShell>
-          <EmptyState
-            icon="payments"
-            title="No payment selected"
-            body="Open an approved payment to release it."
-          />
-        </CardShell>
+      <ScreenShell route="/payments" title="Record payment">
+        <EmptyState icon="payments" title="No payment selected" />
       </ScreenShell>
     );
   }
 
   return (
-    <ScreenShell route="/payments" title="Release payment">
-      {intentQ.isLoading ? <RowSkeleton /> : null}
-      {intentQ.error ? (
-        <NText variant="small" color={colors.dangerDefault}>
-          {intentQ.error.message}
-        </NText>
-      ) : null}
-      {intent ? (
+    <ScreenShell route="/payments" title="Record payment">
+      {intentQ.isLoading ? (
+        <RowSkeleton />
+      ) : !intent ? (
+        <ErrorState
+          title={
+            intentQ.error ? "Couldn’t load the payment" : "Payment not found"
+          }
+          body={intentQ.error ? queryError(intentQ.error) : undefined}
+          onRetry={intentQ.error ? () => void intentQ.refetch() : undefined}
+        />
+      ) : (
         <View style={{ gap: 14 }}>
-          {error ? (
-            <Notice tone="danger" title="Release did not go through">
-              {error}
+          <PaymentCard intent={intent} vendor={payee.vendor} />
+          {payee.account || payee.vendor ? (
+            <PayeeCheck payee={payee} way={way} />
+          ) : null}
+          {record.error ? (
+            <Notice tone="danger" title="Not recorded">
+              {stepRefusal(record.error)}
             </Notice>
           ) : null}
-          {disabled ? (
-            <Notice
-              tone="warning"
-              title="Release on hold — live sending is disabled"
-            >
-              {`The approved payment is recorded but no live transfer left. It is queued for manual handling${disabled.workItemId ? ` (see the Audit log, ${disabled.workItemId.slice(0, 8)}…)` : ""}.`}
-            </Notice>
-          ) : null}
-          {intent.connector === "LIVE" && !disabled ? (
-            <Notice tone="info" title="Live connector">
-              Releasing sends real money through the configured provider.
-            </Notice>
-          ) : null}
-          <CardShell icon="send" title="Release">
-            <Kv label="Intent" value={intent.intent_id} />
-            <Kv label="Value date" value={intent.value_date} />
-            <Kv label="Connector" value={intent.connector} />
-            <FormField
-              label="Accounting date"
-              hint="Optional — defaults to today."
-            >
-              <DateField
-                value={accountingDate}
-                placeholder="Pick the accounting date"
-                required={false}
-                onChange={setAccountingDate}
-              />
-            </FormField>
-          </CardShell>
-          {stage === "approved" && !disabled ? (
+          {stage === "approved" && way === "self" ? (
+            <>
+              <CardShell icon="send" title="Pay it from your bank">
+                <NText variant="small" color={colors.textSecondary}>
+                  Recording it settles the bills. No money is sent.
+                </NText>
+                <FormField label="Paid on">
+                  <DateField
+                    label="Paid on"
+                    value={accountingDate}
+                    onChange={setAccountingDate}
+                  />
+                </FormField>
+              </CardShell>
+              <Button
+                block
+                size="lg"
+                loading={record.isPending}
+                disabled={record.isPending || !accountingDate}
+                onPress={() => record.mutate()}
+              >
+                Record payment
+              </Button>
+            </>
+          ) : stage === "approved" ? (
+            <Notice tone="info">Payment runs are made on the web.</Notice>
+          ) : stage === "released" ? (
             <Button
               block
-              size="lg"
-              loading={release.isPending}
-              disabled={release.isPending}
-              onPress={() => release.mutate()}
+              onPress={() =>
+                router.replace(`/payments/sent?intent=${intentId}` as never)
+              }
             >
-              Release payment
-            </Button>
-          ) : null}
-          {stage !== "approved" && !disabled ? (
-            <CardShell>
-              <EmptyState
-                icon="payments"
-                title={
-                  stage === "prepared"
-                    ? "Waiting for approval"
-                    : `Payment is ${intent.lifecycle.toLowerCase()}`
-                }
-                body={
-                  stage === "prepared"
-                    ? "A different person approves the intent before it can be released."
-                    : "This payment is not releasable."
-                }
-                action={
-                  stage === "released" ? (
-                    <Button
-                      size="sm"
-                      onPress={() =>
-                        router.replace(
-                          `/payments/sent?intent=${intentId}` as never,
-                        )
-                      }
-                    >
-                      Track the send
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </CardShell>
-          ) : null}
-          {disabled ? (
-            <Button
-              block
-              variant="secondary"
-              onPress={() => router.replace("/payments" as never)}
-            >
-              Back to payments
+              View payment
             </Button>
           ) : null}
         </View>
-      ) : null}
+      )}
     </ScreenShell>
   );
 }

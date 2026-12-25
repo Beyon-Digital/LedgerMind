@@ -10,25 +10,41 @@ import { stale } from "../../lib/query";
 
 const SHAPE = /^\d{4}(\d{2}(\d{2})?)?$/;
 
-async function search(q: string, kind: IndiaItemKind, signal: AbortSignal): Promise<PickerItem[]> {
-  const found = await indiaTaxApi.searchHsn({ q, kind, limit: 25 }, { signal });
-  const options = found.matches.map((m) => ({ id: m.code, label: m.code, detail: m.description }));
+/** Goods, services, or either where the form does not know which it is. */
+export type CodeKind = IndiaItemKind | "ANY";
+const NAMES: Record<CodeKind, string> = {
+  GOOD: "HSN code",
+  SERVICE: "SAC code",
+  ANY: "HSN or SAC code",
+};
+
+async function matches(q: string, kind: CodeKind, limit: number, signal: AbortSignal) {
+  const kinds: readonly IndiaItemKind[] = kind === "ANY" ? ["GOOD", "SERVICE"] : [kind];
+  const found = await Promise.all(
+    kinds.map((one) => indiaTaxApi.searchHsn({ q, kind: one, limit }, { signal })),
+  );
+  return found.flatMap((answer) => answer.matches);
+}
+
+async function search(q: string, kind: CodeKind, signal: AbortSignal): Promise<PickerItem[]> {
+  const found = await matches(q, kind, 25, signal);
+  const options = found.map((m) => ({ id: m.code, label: m.code, detail: m.description }));
   const typed = q.trim();
   if (!SHAPE.test(typed) || options.some((o) => o.id === typed)) return options;
-  const group = found.matches.find((m) => typed.startsWith(m.code));
+  const group = found.find((m) => typed.startsWith(m.code));
   return [{ id: typed, label: typed, detail: group?.description ?? "As typed" }, ...options];
 }
 
 /** What a code is, from its four-digit group. */
-function useCodeWords(code: string, kind: IndiaItemKind): string | null {
+function useCodeWords(code: string, kind: CodeKind): string | null {
   const group = code.slice(0, 4);
   const words = useQuery({
     queryKey: ["hsn", kind, group],
-    queryFn: ({ signal }) => indiaTaxApi.searchHsn({ q: group, kind, limit: 5 }, { signal }),
+    queryFn: ({ signal }) => matches(group, kind, 5, signal),
     staleTime: stale.taxPacks,
     enabled: SHAPE.test(code),
   });
-  return words.data?.matches.find((m) => m.code === group)?.description ?? null;
+  return words.data?.find((m) => m.code === group)?.description ?? null;
 }
 
 export function HsnField({
@@ -40,17 +56,16 @@ export function HsnField({
   required = false,
 }: {
   value: string;
-  kind: IndiaItemKind;
+  kind: CodeKind;
   onChange: (code: string) => void;
   error?: string | null;
   disabled?: boolean;
   required?: boolean;
 }): React.JSX.Element {
   const words = useCodeWords(value, kind);
-  const name = kind === "SERVICE" ? "SAC code" : "HSN code";
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <Field label={name} required={required} error={error}>
+      <Field label={NAMES[kind]} required={required} error={error}>
         {(control) => (
           <EntityPicker<PickerItem>
             {...control}

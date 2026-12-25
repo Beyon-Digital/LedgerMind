@@ -6,7 +6,10 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, PowerOff, RefreshCw } from "@finops/ui/icons";
 import {
+  INDIA_GST_PACK,
+  activeGstRegistrations,
   commandIdempotencyKey,
+  gstReturnsApi,
   taxV2Api,
   type TaxAccountRole,
   type TaxPack,
@@ -30,20 +33,31 @@ import {
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
+import { NumberSeriesDialog } from "./NumberSeriesDialog";
 
 type Action =
   | { kind: "enable" }
   | { kind: "disable"; registration: TaxRegistration }
+  | { kind: "default"; registration: TaxRegistration }
   | { kind: "upgrade"; registration: TaxRegistration };
 
 const label = (r: TaxRegistration) => r.display_name ?? r.pack_id;
 
-/** Jurisdictions of `country` that have a pack and no active registration yet. */
+/** Jurisdictions of `country` that have a pack and no active registration yet.
+ * India's GST may be held once for each state, so it stays, for another GSTIN. */
 export function enableOptions(
   packs: readonly TaxPack[],
   registrations: readonly TaxRegistration[],
   country: string,
-): Array<{ value: string; label: string; pack: TaxPack; jurisdiction: string; codes: number }> {
+): Array<{
+  value: string;
+  label: string;
+  pack: TaxPack;
+  jurisdiction: string;
+  codes: number;
+  /** One is already on: this adds another number of the same company. */
+  another: boolean;
+}> {
   const taken = new Set(
     registrations.filter((r) => r.is_active).map((r) => r.pack_id + ":" + r.jurisdiction),
   );
@@ -52,13 +66,17 @@ export function enableOptions(
   for (const pack of packs) {
     for (const j of pack.jurisdictions) {
       if (j.id !== prefix && !j.id.startsWith(prefix + "-")) continue;
-      if (taken.has(pack.pack_id + ":" + j.id)) continue;
+      const another = taken.has(pack.pack_id + ":" + j.id);
+      if (another && pack.pack_id !== INDIA_GST_PACK) continue;
       out.push({
         value: pack.pack_id + ":" + j.id,
-        label: `${pack.display_name} · ${j.name}`,
+        label: another
+          ? `${pack.display_name} · another ${pack.registration_label}`
+          : `${pack.display_name} · ${j.name}`,
         pack,
         jurisdiction: j.id,
         codes: j.code_count,
+        another,
       });
     }
   }
@@ -137,12 +155,19 @@ export function TaxRegistrations({
   const [picked, setPicked] = useState("");
   const [number, setNumber] = useState("");
   const [done, setDone] = useState<string | null>(null);
+  const [numbering, setNumbering] = useState<TaxRegistration | null>(null);
   const attempt = useRef("");
 
   const list = registrations.data?.registrations ?? [];
   const canConfigure = registrations.data?.can_configure ?? false;
   const options = enableOptions(packs.data?.packs ?? [], list, country);
   const chosen = options.find((o) => o.value === picked);
+  // Which GSTIN is the default, and the numbers each has, matter only when
+  // there are several to tell apart.
+  const gstins = activeGstRegistrations(list);
+  const several = gstins.length > 1;
+  const nameOf = (r: TaxRegistration) =>
+    several && gstins.includes(r) ? r.registration_number : label(r);
 
   const run = useMutation({
     mutationFn: async (a: Action) => {
@@ -157,6 +182,12 @@ export function TaxRegistrations({
           ...(number.trim() ? { registration_number: number.trim() } : {}),
         };
         result = await taxV2Api.enableRegistration(input, key("tax.registration.enable", input));
+      } else if (a.kind === "default") {
+        await gstReturnsApi.setDefaultRegistration(
+          a.registration.id,
+          key("tax.registration.set_default", a.registration.id),
+        );
+        return a;
       } else if (a.kind === "disable") {
         result = await taxV2Api.disableRegistration(
           a.registration.id,
@@ -178,9 +209,11 @@ export function TaxRegistrations({
       setDone(
         a.kind === "enable"
           ? `${chosen?.label ?? "Registration"} is on.`
-          : a.kind === "disable"
-            ? `${label(a.registration)} is turned off.`
-            : `${label(a.registration)} is updated.`,
+          : a.kind === "default"
+            ? `Documents use ${a.registration.registration_number} unless you choose another.`
+            : a.kind === "disable"
+              ? `${label(a.registration)} is turned off.`
+              : `${label(a.registration)} is updated.`,
       );
       setAction(null);
       setPicked("");
@@ -206,15 +239,26 @@ export function TaxRegistrations({
       return {
         title: "Enable a registration",
         description: chosen
-          ? `Creates ${chosen.codes} tax codes and any missing tax accounts.`
+          ? chosen.another
+            ? `Creates ${chosen.codes} tax codes and separate tax accounts for this ${chosen.pack.registration_label}.`
+            : `Creates ${chosen.codes} tax codes and any missing tax accounts.`
           : undefined,
         confirm: "Enable",
         variant: "primary" as const,
-        disabled: !chosen,
+        disabled: !chosen || (chosen.another && !number.trim()),
+      };
+    if (action.kind === "default")
+      return {
+        title: `Use ${action.registration.registration_number} by default?`,
+        description:
+          "New documents belong to it unless you choose another. Those already written stay as they are.",
+        confirm: "Make default",
+        variant: "primary" as const,
+        disabled: false,
       };
     if (action.kind === "disable")
       return {
-        title: `Turn off ${label(action.registration)}?`,
+        title: `Turn off ${nameOf(action.registration)}?`,
         description: `Turns off ${action.registration.active_code_count} tax codes.`,
         confirm: "Turn off",
         variant: "destructive-confirm" as const,
@@ -311,6 +355,27 @@ export function TaxRegistrations({
                 <Badge tone={r.is_active ? "success" : "neutral"}>
                   {r.is_active ? "On" : "Off"}
                 </Badge>
+                {several && r === gstins[0] ? <Badge tone="neutral">Default</Badge> : null}
+                {several && canConfigure && gstins.includes(r) ? (
+                  <>
+                    <Button
+                      size="compact"
+                      aria-label={`Document numbers for ${r.registration_number}`}
+                      onClick={() => setNumbering(r)}
+                    >
+                      Numbers
+                    </Button>
+                    {r === gstins[0] ? null : (
+                      <Button
+                        size="compact"
+                        aria-label={`Make ${r.registration_number} the default`}
+                        onClick={() => begin({ kind: "default", registration: r })}
+                      >
+                        Make default
+                      </Button>
+                    )}
+                  </>
+                ) : null}
                 {r.update_available && !(canConfigure && r.is_active) ? (
                   <Badge tone="neutral">Update available</Badge>
                 ) : null}
@@ -404,6 +469,13 @@ export function TaxRegistrations({
           </DialogContent>
         ) : null}
       </Dialog>
+      {numbering ? (
+        <NumberSeriesDialog
+          registration={numbering}
+          onClose={() => setNumbering(null)}
+          onDone={(words) => setDone(words)}
+        />
+      ) : null}
     </section>
   );
 }

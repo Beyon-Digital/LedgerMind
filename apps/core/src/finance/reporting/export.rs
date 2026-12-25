@@ -175,10 +175,15 @@ fn is_plain_amount(cell: &str) -> bool {
     }
 }
 
+/// Whether a spreadsheet that opens the cell would run it.
+pub(crate) fn runs_as_formula(cell: &str) -> bool {
+    cell.starts_with(['=', '+', '-', '@', '\t', '\r']) && !is_plain_amount(cell)
+}
+
 /// One quoted cell; text a spreadsheet would run as a formula is defused.
 fn push_cell(out: &mut String, cell: &str) {
     out.push('"');
-    if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) && !is_plain_amount(cell) {
+    if runs_as_formula(cell) {
         out.push('\'');
     }
     out.push_str(&cell.replace('"', "\"\""));

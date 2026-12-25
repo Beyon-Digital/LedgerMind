@@ -13,7 +13,7 @@ use core_lib::finance::commercial::documents::gst_facts;
 use core_lib::finance::commercial::documents::input_credit;
 use core_lib::finance::commercial::documents::types::{
     CancelReplaceSpec, DocumentKind, DraftLineSpec, DraftSpec, IssueSpec, ItcOverrideSpec,
-    TaxInputsSpec, WithholdingSpec,
+    SupplierInvoice, TaxInputsSpec, WithholdingSpec,
 };
 use core_lib::finance::commercial::documents::withholding as doc_withholding;
 use core_lib::finance::commercial::master_data::{
@@ -21,6 +21,8 @@ use core_lib::finance::commercial::master_data::{
     MasterDataError,
 };
 use core_lib::finance::copilot::{act_gate, presets, reach};
+use core_lib::finance::expenses::service as expenses;
+use core_lib::finance::expenses::types::LinePreviewSpec;
 use core_lib::finance::extensions::manifest::parse_manifest;
 use core_lib::finance::extensions::service as ext;
 use core_lib::finance::extensions::types::{
@@ -3783,4 +3785,285 @@ pub async fn a_vendor_advance_previews_what_it_withholds(reg: &DbRegistry, t: &T
         Err(section),
         advance(reg, t, party, bank, cash, "C1").await.map(|_| ())
     );
+}
+
+// ---------------------------------------------------------------------------
+// Expense claims
+// ---------------------------------------------------------------------------
+
+async fn preview_claim(
+    reg: &DbRegistry,
+    t: &Tenant,
+    amount: Decimal,
+    tax_code: Option<&str>,
+    purchase: &PurchaseFacts,
+    invoice: Option<&SupplierInvoice>,
+) -> Result<Json, String> {
+    let (_conn, tx) = begin(reg, t).await;
+    let spec = LinePreviewSpec {
+        party_id: t.party_id,
+        report_date: base::date(base::POST_DATE),
+        currency: "INR".into(),
+        amount,
+        tax_code: tax_code.map(str::to_string),
+        purchase: purchase.clone(),
+        supplier_invoice: invoice.cloned(),
+    };
+    expenses::preview_claim_line(&tx, &t.ctx, &spec)
+        .await
+        .map_err(|e| e.reason().to_string())
+}
+
+/// Property 3 (expense-credit): a claim's line is a bill's line. For any amount,
+/// tax code, item, code and answer, with a supplier's invoice or without one,
+/// what the preview says is claimed and goes to cost is what the claim's bill
+/// posts and what the read of it says; nothing is claimed without the invoice;
+/// the bill owes exactly what was claimed; and what the preview refuses, registering or
+/// submitting the claim refuses for the same reason.
+/// Validates: Requirements 6.1 to 6.4, 7.2, 7.3.
+pub async fn expense_credit_p3_a_claims_line_is_a_bills_line(reg: &DbRegistry, t: &Tenant) {
+    let p = paid(reg, t).await;
+    base::employ(reg, t).await;
+    let what = prop::sample::select(vec!["nothing", "car", "service", "8703", "998314", "9963"]);
+    let answer = prop_oneof![
+        3 => Just(None),
+        1 => Just(stated(ItcEligibility::Eligible, "Used to teach driving")),
+        1 => Just(stated(ItcEligibility::Ineligible, "Bought for staff use")),
+        1 => Just(stated(ItcEligibility::Eligible, "because")),
+    ];
+    let tax = prop::sample::select(vec![None, Some("GST5"), Some("GST18"), Some("GST40")]);
+    let p = &p;
+    check(
+        100,
+        (1i64..100_000_000, tax, what, answer, any::<bool>()),
+        |(units, tax, what, answer, named)| async move {
+            let amount = Decimal::new(units, 2);
+            let invoice = named.then(|| base::invoice_of(&format!("HR/{units}")));
+            let invoice = invoice.as_ref();
+            let purchase = PurchaseFacts {
+                catalog_item_id: match what {
+                    "car" => Some(p.car),
+                    "service" => Some(p.service),
+                    _ => None,
+                },
+                hsn_sac: match what {
+                    "nothing" | "car" | "service" => None,
+                    code => Some(code.into()),
+                },
+                itc_override: answer,
+            };
+            let said = preview_claim(reg, t, amount, tax, &purchase, invoice).await;
+            let line = base::claimed(amount, tax, &purchase, invoice);
+            let made = match base::register_claim(reg, t, vec![line]).await {
+                Ok(claim) => base::post_claim(reg, t, claim).await,
+                Err(refused) => Err(refused),
+            };
+            let (said, header) = match (said, made) {
+                (Ok(said), Ok(header)) => (said, header),
+                (Err(said), Err(made)) if said == made => return Ok(()),
+                (said, made) => return Err(format!("preview {said:?}, claim {made:?}")),
+            };
+            let (mut credit, mut to_cost) = (Decimal::ZERO, Decimal::ZERO);
+            for (account, debit, _, _) in posted_tax(reg, t, header).await {
+                match account.as_str() {
+                    "5000" => to_cost += debit,
+                    _ => credit += debit,
+                }
+            }
+            let money = |v: &Decimal| json!(core_lib::render::format_money(v));
+            let read = issued_credit(reg, t, header).await;
+            for (from, what) in [(&said, "preview"), (&read, "read")] {
+                if from["claimed"] != money(&credit) || from["to_cost"] != money(&to_cost) {
+                    return Err(format!("{what} {from}, posted {credit} and {to_cost}"));
+                }
+            }
+            if said["why"] != read["lines"][0]["why"] {
+                return Err(format!("preview {said}, read {read}"));
+            }
+            if !named && !credit.is_zero() {
+                return Err(format!("claimed without a supplier's invoice: {read}"));
+            }
+            let owed = format!(
+                "SELECT original_amount::text AS v FROM ap_open_items \
+                 WHERE origin_header_id = '{header}'"
+            );
+            let owed: Decimal = scalar(reg, &t.schema, &owed).await.parse().expect("owed");
+            match owed == amount {
+                true => Ok(()),
+                false => Err(format!("claimed {amount} and owed {owed}")),
+            }
+        },
+    );
+}
+
+/// Requirements 6.1 to 6.3 on one claim of several lines: each line's tax is
+/// claimed or sent to cost on its own, a code is kept on the bill, and an answer
+/// is refused from anyone but a person. Requirement 7: a supplier's invoice is
+/// checked for form, and a line without one goes to cost and says so.
+pub async fn a_claim_line_says_what_was_bought(reg: &DbRegistry, t: &Tenant) {
+    paid(reg, t).await;
+    base::employ(reg, t).await;
+    let amount = Decimal::from(1180);
+    let mut answered = code("8703");
+    answered.itc_override = stated(ItcEligibility::Eligible, "Used to teach driving");
+    let bought = [
+        (PurchaseFacts::default(), "UNDECIDED"),
+        (code("8703"), "RULE"),
+        (code("998314"), "NO_RULE_BLOCKS"),
+        (answered, "STATED_BY_PERSON"),
+    ];
+    let invoice = base::invoice_of("hr/1");
+    let mut lines: Vec<_> = bought
+        .iter()
+        .map(|(purchase, _)| base::claimed(amount, Some("GST18"), purchase, Some(&invoice)))
+        .collect();
+    lines.push(base::claimed(amount, Some("GST18"), &code("998314"), None));
+    let claim = base::register_claim(reg, t, lines).await;
+    let claim = claim.expect("registered");
+    let bill = base::post_claim(reg, t, claim).await.expect("posted");
+    let read = issued_credit(reg, t, bill).await;
+    assert_eq!(
+        (&read["claimed"], &read["to_cost"]),
+        (&json!("360.0000"), &json!("540.0000"))
+    );
+    let unnamed = &read["lines"][4];
+    assert_eq!(unnamed["why"], "NO_SUPPLIER_INVOICE");
+    assert_eq!(
+        unnamed["input_credit"]["reason"],
+        "supplier_invoice_missing"
+    );
+    for (i, (purchase, why)) in bought.iter().enumerate() {
+        let line = &read["lines"][i];
+        assert_eq!(
+            (&line["why"], &line["net"]),
+            (&json!(why), &json!("1000.0000"))
+        );
+        assert_eq!(line["hsn_sac"], json!(purchase.hsn_sac));
+    }
+    for (purchase, tax, reason) in [
+        (code("87"), Some("GST18"), "invalid_hsn_sac:1"),
+        (
+            PurchaseFacts {
+                catalog_item_id: Some(Uuid::new_v4()),
+                ..PurchaseFacts::default()
+            },
+            Some("GST18"),
+            "item_not_active:1",
+        ),
+        (
+            PurchaseFacts {
+                itc_override: stated(ItcEligibility::Eligible, "Used to teach driving"),
+                ..PurchaseFacts::default()
+            },
+            None,
+            "itc_override_needs_a_tax_code:1",
+        ),
+    ] {
+        let line = base::claimed(amount, tax, &purchase, None);
+        let refused = base::register_claim(reg, t, vec![line]).await;
+        assert_eq!(refused, Err(reason.to_string()));
+    }
+    let teaching = PurchaseFacts {
+        itc_override: stated(ItcEligibility::Eligible, "Used to teach driving"),
+        ..code("8703")
+    };
+    let wrong = |change: fn(&mut SupplierInvoice)| {
+        let mut invoice = base::invoice_of("HR/2");
+        change(&mut invoice);
+        Some(invoice)
+    };
+    for (invoice, reason) in [
+        (None, "itc_override_needs_supplier_invoice:2"),
+        (wrong(|i| i.gstin.truncate(14)), "supplier_gstin_invalid:2"),
+        (
+            wrong(|i| i.gstin = base::HOME_GSTIN.into()),
+            "supplier_gstin_is_your_own:2",
+        ),
+        (
+            wrong(|i| i.number = "  ".into()),
+            "supplier_invoice_number_invalid:2",
+        ),
+        (
+            wrong(|i| i.date = i.date + chrono::Days::new(1)),
+            "supplier_invoice_date_after_claim:2",
+        ),
+    ] {
+        let lines = vec![
+            base::claimed(amount, None, &PurchaseFacts::default(), None),
+            base::claimed(amount, Some("GST18"), &teaching, invoice.as_ref()),
+        ];
+        let refused = base::register_claim(reg, t, lines).await;
+        assert_eq!(refused, Err(reason.to_string()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What a customer is shown
+// ---------------------------------------------------------------------------
+
+/// A TAN names a deductor, never a seller. With only a withholding
+/// registration an invoice and a statement show no tax number and say it is
+/// missing; with a GST registration enabled after it, they show the GSTIN. An
+/// invoice that froze another number beside its tax is shown with its own.
+pub async fn a_tan_is_never_printed(reg: &DbRegistry, t: &Tenant) {
+    use core_lib::finance::documents_out::load;
+    enable_withholding(reg, t).await;
+    let june = ("2026-06-01", "2026-06-30");
+    let sell = || async move {
+        let line = base::tline(None, None);
+        let spec = base::tdraft(t, DocumentKind::Invoice, t.party_id, vec![line]);
+        let (header, version) = base::draft(reg, t, spec).await;
+        base::issue(reg, t, header, version, None).await;
+        header
+    };
+    let frozen = |header: Uuid| async move {
+        let facts = scalar(
+            reg,
+            &t.schema,
+            &format!(
+                "SELECT facts::text AS v FROM commercial_document_presentation \
+                 WHERE header_id = '{header}'"
+            ),
+        )
+        .await;
+        serde_json::from_str::<Json>(&facts).expect("facts")
+    };
+    let first = frozen(sell().await).await;
+    assert_eq!(first["seller"]["tax_id"], Json::Null);
+    let missing = first["missing"].as_array().expect("missing");
+    assert!(missing.contains(&json!("seller_tax_id")), "{first}");
+    let shown = base::statement_tax_id(reg, t, t.party_id, june).await;
+    assert_eq!(shown, (None, None));
+
+    enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let line = base::tline(Some(c.service_18), None);
+    let spec = base::tdraft(t, DocumentKind::Invoice, c.same_state, vec![line]);
+    let (header, version) = base::draft(reg, t, spec).await;
+    base::issue(reg, t, header, version, None).await;
+    let taxed = frozen(header).await;
+    assert_eq!(taxed["seller"]["tax_id"], base::HOME_GSTIN);
+    let gstin = (Some("GSTIN".into()), Some(base::HOME_GSTIN.to_string()));
+    let shown = base::statement_tax_id(reg, t, c.same_state, june).await;
+    assert_eq!(shown, gstin);
+
+    // As an earlier version froze it.
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "ALTER TABLE commercial_document_presentation DISABLE TRIGGER USER; \
+             UPDATE commercial_document_presentation \
+             SET facts = jsonb_set(facts, '{{seller,tax_id}}', '\"MUMA12345B\"') \
+             WHERE header_id = '{header}'; \
+             ALTER TABLE commercial_document_presentation ENABLE TRIGGER USER"
+        ),
+    )
+    .await;
+    let (_conn, tx) = begin(reg, t).await;
+    let view = load::document(&tx, &t.ctx.entity_id(), &header)
+        .await
+        .expect("the document");
+    tx.rollback().await.ok();
+    assert_eq!((view.seller.tax_id_label, view.seller.tax_id), gstin);
 }

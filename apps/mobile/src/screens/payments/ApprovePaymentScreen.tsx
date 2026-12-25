@@ -1,49 +1,47 @@
-//! screen.payment-approve (native) — approver's decision on a prepared
-//! intent. Self-approval is a designed blocked path (server returns
-//! `command:workflow:self_approval` FORBIDDEN — rendered verbatim). Reject
-//! requires nothing but keeps the reason verbatim.
+//! screen.payment-approve (native) — approve or reject a prepared payment. The
+//! account it goes to, and the name a bank file will state, stand above the
+//! buttons; without them there is nothing to approve. Afterwards a payment
+//! the person makes themselves is recorded, and one for a bank file waits here
+//! for a payment run.
 
 import React, { useState } from "react";
 import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Badge,
   Button,
-  CardShell,
   EmptyState,
+  ErrorState,
   FormField,
-  Kv,
-  MoneyText,
-  NText,
   Notice,
   RowSkeleton,
   TextField,
-  useTheme,
-  SectionTitle,
 } from "@finops/ui-native";
 
-import { stale, workspaceKeys } from "../../lib/query";
-import { useActiveTenant } from "../../lib/ui-hooks";
+import { ScreenShell } from "../../components/shell";
+import {
+  payeeKnown,
+  payeeShown,
+  stepRefusal,
+  wayOf,
+} from "../../lib/payment-words";
 import {
   approvePayload,
-  commandErrorText,
   getPaymentIntent,
   intentStage,
-  parseTargets,
   runV2Command,
 } from "../../lib/payments";
-import { ScreenShell } from "../../components/shell";
+import { stale, workspaceKeys } from "../../lib/query";
+import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { PayeeCheck, PaymentCard, usePaymentApproval } from "../paying/parts";
 
 export function ApprovePaymentScreen(): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const qc = useQueryClient();
   const { intent: intentId } = useLocalSearchParams<{ intent?: string }>();
   const tenant = useActiveTenant();
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
   const intentQ = useQuery({
     queryKey: workspaceKeys.paymentIntent(intentId ?? "none", tenant),
@@ -52,6 +50,10 @@ export function ApprovePaymentScreen(): React.JSX.Element {
     staleTime: stale.feed,
   });
   const intent = intentQ.data;
+  const approvalQ = usePaymentApproval(intent);
+  const way = wayOf(intent?.connector);
+  const payee = payeeShown(approvalQ.data);
+  const known = payeeKnown(payee, way);
   const stage = intentStage(intent?.lifecycle);
 
   const decide = useMutation({
@@ -67,116 +69,102 @@ export function ApprovePaymentScreen(): React.JSX.Element {
           },
         },
       ),
-    onSuccess: async (_out, decision) => {
-      setError(null);
-      await qc.invalidateQueries({
-        queryKey: workspaceKeys.paymentIntent(intentId ?? "none", tenant),
-      });
-      await qc.invalidateQueries({
-        queryKey: workspaceKeys.approvals("requested", tenant),
-      });
-      if (decision === "APPROVE")
+    onSuccess: async (out, decision) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: workspaceKeys.payments(tenant) }),
+        qc.invalidateQueries({
+          queryKey: [...workspaceKeys.tenant(tenant), "approvals"],
+        }),
+        qc.invalidateQueries({ queryKey: workspaceKeys.needsYou(tenant) }),
+      ]);
+      if (decision === "REJECT") router.replace("/payments" as never);
+      else if (way === "self" && out.result.lifecycle === "APPROVED")
         router.replace(`/payments/release?intent=${intentId}` as never);
-      else router.replace("/payments" as never);
     },
-    onError: (e) => setError(commandErrorText(e)),
+    // The payment may be what changed: show it as it is now.
+    onError: () => {
+      void intentQ.refetch();
+      void approvalQ.refetch();
+    },
   });
 
   if (!intentId) {
     return (
       <ScreenShell route="/payments" title="Approve payment">
-        <CardShell>
-          <EmptyState
-            icon="payments"
-            title="No payment selected"
-            body="Open a prepared payment from the payments queue."
-            action={
-              <Button
-                size="sm"
-                onPress={() => router.replace("/payments" as never)}
-              >
-                Open payments
-              </Button>
-            }
-          />
-        </CardShell>
+        <EmptyState
+          icon="payments"
+          title="No payment selected"
+          action={
+            <Button
+              size="sm"
+              onPress={() => router.replace("/payments" as never)}
+            >
+              Open payments
+            </Button>
+          }
+        />
       </ScreenShell>
     );
   }
 
   return (
     <ScreenShell route="/payments" title="Approve payment">
-      {intentQ.isLoading ? <RowSkeleton /> : null}
-      {intentQ.error ? (
-        <NText variant="small" color={colors.dangerDefault}>
-          {intentQ.error.message}
-        </NText>
-      ) : null}
-      {intent ? (
+      {intentQ.isLoading || approvalQ.isLoading ? (
+        <RowSkeleton />
+      ) : !intent ? (
+        <ErrorState
+          title={
+            intentQ.error ? "Couldn’t load the payment" : "Payment not found"
+          }
+          body={intentQ.error ? queryError(intentQ.error) : undefined}
+          onRetry={intentQ.error ? () => void intentQ.refetch() : undefined}
+        />
+      ) : (
         <View style={{ gap: 14 }}>
-          {error ? (
-            <Notice tone="danger" title="Decision not recorded">
-              {error}
+          <PaymentCard intent={intent} vendor={payee.vendor} />
+          {payee.account || payee.vendor ? (
+            <PayeeCheck payee={payee} way={way} />
+          ) : null}
+          {stage === "prepared" && !known ? (
+            approvalQ.error ? (
+              <Notice
+                tone="danger"
+                action={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onPress={() => void approvalQ.refetch()}
+                  >
+                    Try again
+                  </Button>
+                }
+              >
+                Couldn’t load the account it is paid to.
+              </Notice>
+            ) : (
+              <Notice tone="warning">
+                {stepRefusal(new Error("payee_name_not_shown"))}
+              </Notice>
+            )
+          ) : null}
+          {decide.error ? (
+            <Notice tone="danger" title="Not decided">
+              {stepRefusal(decide.error)}
             </Notice>
           ) : null}
-          <CardShell>
-            <SectionTitle
-              icon="payments"
-              title="Payment intent"
-              aside={
-                <Badge
-                  tone={
-                    stage === "prepared"
-                      ? "warning"
-                      : stage === "approved"
-                        ? "info"
-                        : "neutral"
-                  }
-                >
-                  {intent.lifecycle}
-                </Badge>
-              }
-            />
-            <View style={{ marginTop: 10, gap: 2 }}>
-              <Kv label="Intent" value={intent.intent_id} />
-              <Kv label="Value date" value={intent.value_date} />
-              <Kv label="Connector" value={intent.connector} />
-              {intent.total_amount ? (
-                <Kv
-                  label="Total"
-                  value={
-                    <MoneyText
-                      amount={intent.total_amount}
-                      currency={intent.currency ?? null}
-                      variant="strong"
-                    />
-                  }
-                />
-              ) : null}
-            </View>
-            {parseTargets(intent.targets).map((t) => (
-              <Kv
-                key={t.open_item_id}
-                label={`Bill ${t.open_item_id.slice(0, 8)}…`}
-                value={
-                  <MoneyText
-                    amount={t.amount}
-                    currency={intent.currency ?? null}
-                    variant="small"
-                  />
-                }
-              />
-            ))}
-          </CardShell>
-
-          {stage === "prepared" ? (
+          {stage === "prepared" && decide.data?.result.pending ? (
+            <Notice tone="info">
+              You approved it. Somebody else has to approve it too.
+            </Notice>
+          ) : stage === "prepared" ? (
             <>
               {rejecting ? (
-                <FormField label="Reason (optional)">
+                <FormField label="Reason">
                   <TextField
+                    accessibilityLabel="Reason"
+                    placeholder="Optional"
                     value={reason}
                     onChangeText={setReason}
-                    placeholder="Why reject it?"
                   />
                 </FormField>
               ) : null}
@@ -196,8 +184,8 @@ export function ApprovePaymentScreen(): React.JSX.Element {
                 <View style={{ flex: 1 }}>
                   <Button
                     block
-                    loading={decide.isPending}
-                    disabled={decide.isPending}
+                    loading={decide.isPending && decide.variables === "APPROVE"}
+                    disabled={decide.isPending || !known}
                     onPress={() => decide.mutate("APPROVE")}
                   >
                     Approve
@@ -205,39 +193,20 @@ export function ApprovePaymentScreen(): React.JSX.Element {
                 </View>
               </View>
             </>
-          ) : (
-            <CardShell>
-              <EmptyState
-                icon="payments"
-                title={
-                  stage === "approved"
-                    ? "Already approved"
-                    : `Payment is ${intent.lifecycle.toLowerCase()}`
-                }
-                body={
-                  stage === "approved"
-                    ? "It's ready to release."
-                    : "This intent is no longer waiting on a decision."
-                }
-                action={
-                  stage === "approved" ? (
-                    <Button
-                      size="sm"
-                      onPress={() =>
-                        router.replace(
-                          `/payments/release?intent=${intentId}` as never,
-                        )
-                      }
-                    >
-                      Go to release
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </CardShell>
-          )}
+          ) : stage === "approved" && way === "self" ? (
+            <Button
+              block
+              onPress={() =>
+                router.replace(`/payments/release?intent=${intentId}` as never)
+              }
+            >
+              Record payment
+            </Button>
+          ) : stage === "approved" ? (
+            <Notice tone="info">Payment runs are made on the web.</Notice>
+          ) : null}
         </View>
-      ) : null}
+      )}
     </ScreenShell>
   );
 }

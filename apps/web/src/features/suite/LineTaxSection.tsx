@@ -24,6 +24,7 @@ import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import type { DocumentLine } from "../money-in/api";
 import { CreditDialog } from "./CreditDialog";
+import { GstinRow } from "./GstinRow";
 import { PlaceOfSupplyRow } from "./PlaceOfSupplyRow";
 import { ReverseChargeRow } from "./ReverseChargeRow";
 import { TaxChoiceDialog } from "./TaxChoiceDialog";
@@ -392,6 +393,13 @@ export function LineTaxSection({
       {readOnly && readOnlyNote ? <p className="text-sm text-text-2">{readOnlyNote}</p> : null}
       {engaged ? (
         <div className="flex flex-col divide-y divide-border border-t border-border">
+          <GstinRow
+            header={data.tax}
+            target={target}
+            readOnly={readOnly}
+            onSaved={onChanged}
+            onReload={onReload}
+          />
           <PlaceOfSupplyRow
             header={data.tax}
             lines={data.lines}

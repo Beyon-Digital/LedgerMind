@@ -9,7 +9,7 @@ use rig::OneOrMany;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{begin, last_words, policy, Call, Place, Policy, Refusal, Tokens, CALLER};
+use super::{begin, policy, Call, Place, Policy, Refusal, Tokens, CALLER};
 use crate::db::DbRegistry;
 
 struct Recorder {
@@ -85,14 +85,12 @@ impl dsir::CallObserver for Recorder {
             return Ok(None); // an operator's connection test
         };
         let recorded = request_json(model, request);
-        let said = last_words(recorded.get("messages").unwrap_or(&Value::Null));
         let call = begin(
             self.registry.clone(),
             caller,
             Place::Workspace(tenant),
             model,
             &recorded,
-            &said,
         )
         .await?;
         Ok(Some(Box::new(Followed(call))))

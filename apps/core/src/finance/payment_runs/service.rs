@@ -30,7 +30,7 @@ use crate::finance::jobs::effects;
 use crate::finance::payables;
 use crate::finance::settlements::types::{IntentEventKind, IntentLifecycle, PaymentIntent};
 use crate::finance::settlements::{intents, rows as intent_rows};
-use crate::finance::vault::{self, BankDetailsInput, StoredDetails, VaultError};
+use crate::finance::vault::{self, BankDetailsInput, StoredDetails};
 
 pub const OP_CREATE: &str = "payments.run.create";
 pub const OP_REMOVE_LINE: &str = "payments.run.remove_line";
@@ -453,47 +453,6 @@ pub async fn cancel(
 // the vault
 // ---------------------------------------------------------------------------
 
-fn vault_key() -> Result<SecretBox, CommandError> {
-    match vault::secret_box_from_env() {
-        Ok(Some(key)) => Ok(key),
-        Ok(None) | Err(VaultError::NotConfigured) => {
-            Err(CommandError::feature_unavailable("bank_detail_vault"))
-        }
-        Err(_) => Err(CommandError::dependency("bank_detail_vault_key_invalid")),
-    }
-}
-
-/// Open sealed details. Called only while a file is being built; what it
-/// returns never leaves this module except as the file's bytes.
-async fn sealed_details(
-    tx: &DatabaseTransaction,
-    key: &SecretBox,
-    entity_id: Uuid,
-    secret_ref: &str,
-) -> Result<StoredDetails, CommandError> {
-    let row = tx
-        .query_one(stmt(
-            "SELECT ciphertext, nonce FROM bank_detail_secrets \
-             WHERE secret_ref = $1 AND entity_id = $2::uuid",
-            vec![secret_ref.into(), entity_id.to_string().into()],
-        ))
-        .await
-        .map_err(CommandError::storage)?
-        .ok_or_else(|| CommandError::dependency("bank_detail_missing"))?;
-    let bytes = |column: &str| -> Result<Vec<u8>, CommandError> {
-        row.try_get("", column).map_err(CommandError::storage)
-    };
-    vault::open(
-        key,
-        entity_id,
-        secret_ref,
-        &bytes("ciphertext")?,
-        &bytes("nonce")?,
-    )
-    .map(|(_, details)| details)
-    .map_err(|_| CommandError::dependency("bank_detail_vault_crypto"))
-}
-
 fn account_of(details: &StoredDetails) -> Account {
     Account {
         number: details.account_number.clone(),
@@ -514,7 +473,7 @@ pub async fn store_account_details(
     require_user_principal(ctx)?;
     require_a_screen(ctx)?;
     require(ctx, cap::BANK_IMPORT)?;
-    let key = vault_key()?;
+    let key = vault::required_key()?;
     let fingerprint = vault::details_fingerprint(&key, &input).map_err(vault::invalid)?;
     let env = envelope(
         ctx,
@@ -531,7 +490,8 @@ pub async fn store_account_details(
             funding_account(tx, entity_id, bank_account_id).await?;
             let secret_ref = vault::new_secret_ref();
             let display =
-                vault::insert_sealed(tx, &inv, &vault_key()?, &secret_ref, &input).await?;
+                vault::insert_sealed(tx, &inv, &vault::required_key()?, &secret_ref, &input)
+                    .await?;
             tx.execute(stmt(
                 "UPDATE bank_accounts SET secret_ref = $2, updated_at = NOW(), \
                    row_version = row_version + 1 WHERE bank_account_id = $1::uuid",
@@ -589,7 +549,7 @@ pub async fn export(
     require_user_principal(ctx)?;
     require_a_screen(ctx)?;
     require(ctx, cap::PAYMENT_RELEASE)?;
-    vault_key()?;
+    vault::required_key()?;
     let env = envelope(
         ctx,
         OP_EXPORT,
@@ -637,8 +597,8 @@ pub async fn export(
                 }));
             }
 
-            let key = vault_key()?;
-            let payer_details = sealed_details(tx, &key, entity_id, &payer_ref).await?;
+            let key = vault::required_key()?;
+            let payer_details = vault::opened(tx, &key, entity_id, &payer_ref).await?;
             payee::check(&account_of(&payer_details), &run.currency, run.format)
                 .map_err(|e| CommandError::forbidden(format!("paying_account:{e}")))?;
             let mut pins = Vec::with_capacity(lines.len());
@@ -864,9 +824,11 @@ async fn bills_have_room(
     Ok(())
 }
 
-/// What the file will say about a line: with its approved payment, what bills it
-/// pays; without one, that it is a salary. The inner error is a reason the line
-/// cannot be written.
+/// What the file will say about a line. For a payment of bills: the account and
+/// the name its approver was shown. For a salary: the employee's own name, which
+/// is the one the person exporting sees, never another the bank details hold.
+/// The payee row is locked by then (`intents::verify_and_consume`,
+/// `salaries::problems`). The inner error is a reason the line cannot be written.
 async fn pin(
     tx: &DatabaseTransaction,
     key: &SecretBox,
@@ -882,7 +844,9 @@ async fn pin(
     let bills = intent.map(targets).transpose()?.unwrap_or_default();
     let row = tx
         .query_one(stmt(
-            "SELECT p.display_name, d.secret_ref, \
+            "SELECT p.display_name, d.secret_ref, d.account_display, \
+                    (SELECT a.impact_preview->>'payee_name' FROM approvals a \
+                      WHERE a.approval_id = $4::uuid) AS approved_name, \
                     (SELECT string_agg(COALESCE(b.vendor_reference, o.document_number), ', ' \
                                        ORDER BY o.document_number) \
                        FROM ap_open_items o LEFT JOIN ap_bills b ON b.bill_id = o.bill_id \
@@ -899,22 +863,40 @@ async fn pin(
                     .collect::<Vec<_>>()
                     .join(",")
                     .into(),
+                intent
+                    .and_then(|i| i.approval_id)
+                    .map(|id| id.to_string())
+                    .into(),
             ],
         ))
         .await
         .map_err(CommandError::storage)?
         .ok_or_else(|| CommandError::not_found("beneficiary_details", beneficiary_id))?;
     let secret_ref = req_str(&row, "secret_ref")?;
-    if !vault::is_vault_ref(&secret_ref) {
-        return Ok(Err("payee_details_not_in_vault"));
+    let shown = req_str(&row, "account_display")?;
+    if let Some(problem) = vault::problem_of(tx, entity_id, &secret_ref, &shown)
+        .await
+        .map_err(CommandError::storage)?
+    {
+        return Ok(Err(problem));
     }
-    let details = sealed_details(tx, key, entity_id, &secret_ref).await?;
+    let details = vault::opened(tx, key, entity_id, &secret_ref).await?;
+    if vault::mask(&details.account_number) != shown {
+        return Ok(Err(vault::ACCOUNT_MISMATCH));
+    }
     if let Err(why) = payee::check(&account_of(&details), &run.currency, run.format) {
         return Ok(Err(why));
     }
-    let payee_name = match details.account_holder {
-        Some(holder) => holder,
-        None => req_str(&row, "display_name")?,
+    let own_name = req_str(&row, "display_name")?;
+    let payee_name = if intent.is_none() {
+        own_name
+    } else {
+        let stated = vault::name_in_file(&details, &own_name);
+        match opt_str(&row, "approved_name")? {
+            None => return Ok(Err(vault::NAME_NOT_SHOWN)),
+            Some(approved) if approved != stated => return Ok(Err(vault::NAME_CHANGED)),
+            Some(_) => stated,
+        }
     };
     if text::latin(&payee_name, 70).is_empty() {
         return Ok(Err("payee_name_unreadable"));
@@ -949,10 +931,10 @@ async fn rebuild(
     header: &Header,
     pins: &[Pin],
 ) -> Result<Vec<u8>, CommandError> {
-    let payer = sealed_details(tx, key, entity_id, &header.payer_secret_ref).await?;
+    let payer = vault::opened(tx, key, entity_id, &header.payer_secret_ref).await?;
     let mut lines = Vec::with_capacity(pins.len());
     for pin in pins {
-        let details = sealed_details(tx, key, entity_id, &pin.payee_secret_ref).await?;
+        let details = vault::opened(tx, key, entity_id, &pin.payee_secret_ref).await?;
         lines.push(PayLine {
             line_id: pin.line.line_id,
             reference: pin.line.payment_reference.clone(),
@@ -1010,7 +992,7 @@ pub async fn download(
     require_user_principal(ctx)?;
     require_a_screen(ctx)?;
     require(ctx, cap::PAYMENT_RELEASE)?;
-    let key = vault_key()?;
+    let key = vault::required_key()?;
     let env = envelope(
         ctx,
         OP_DOWNLOAD,

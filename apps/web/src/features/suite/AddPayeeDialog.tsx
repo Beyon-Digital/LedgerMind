@@ -214,7 +214,15 @@ function AddPayeeForm({
     } catch (reason) {
       attempted.current = true;
       const message = reason instanceof Error ? reason.message : "";
-      if (alive.current) {
+      // What is stored is not what the payee would show: only storing it again helps.
+      const mismatched = /payee_account_mismatch|payee_details_not_in_vault/.test(message);
+      if (alive.current && mismatched) {
+        attemptKey.current = newAttemptKey("bank-detail");
+        attempted.current = false;
+        setStored(null);
+        setSubmitted(false);
+        setError("The stored account doesn’t match this payee. Enter the account number again.");
+      } else if (alive.current) {
         setError(
           isVaultUnavailable(message)
             ? VAULT_UNAVAILABLE_MESSAGE

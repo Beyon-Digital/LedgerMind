@@ -77,6 +77,7 @@ jest.mock("../src/lib/finance", () => ({
   usePrimaryBook: () => ({ data: "book-1" }),
 }));
 jest.mock("../src/lib/standard-hooks", () => ({
+  useTaxName: () => "GST",
   useBankSummaries: () => ({
     data: [
       {

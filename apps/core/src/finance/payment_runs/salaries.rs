@@ -17,6 +17,7 @@ use crate::finance::banking::rowutil::stmt;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Invocation;
 use crate::finance::payroll::{access, pay};
+use crate::finance::vault;
 
 /// What the bank is told a salary is for.
 pub const REMITTANCE: &str = "Salary";
@@ -174,7 +175,12 @@ pub(super) async fn problems(
                 None => "employee_unknown",
                 // Everything in open runs, this one included, is owed.
                 Some(o) if o.in_payment_run > o.outstanding => "salary_not_owed",
-                Some(o) if o.bank_problem.is_some() => "payee_retired",
+                Some(o) if o.bank_problem.is_some() => match o.bank_problem.as_deref() {
+                    Some("payee_account_mismatch") => vault::ACCOUNT_MISMATCH,
+                    Some("payee_details_not_in_vault") => vault::NOT_IN_VAULT,
+                    Some("no_bank_details") => "payee_changed",
+                    _ => "payee_retired",
+                },
                 Some(o)
                     if o.beneficiary_id != line.beneficiary_id
                         || o.beneficiary_revision != line.beneficiary_revision =>

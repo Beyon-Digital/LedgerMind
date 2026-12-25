@@ -33,6 +33,13 @@ import { ScreenShell } from "../../components/shell";
 import { answered, attemptKey, useEntryKey } from "../../lib/attempt-key";
 import { confirmPayment } from "../../lib/payment-confirm";
 import { usePrimaryBook } from "../../lib/finance";
+import {
+  NOTHING_SAID,
+  creditOutcome,
+  purchaseRefusal,
+  useCreditPreview,
+  type Bought,
+} from "../../lib/purchase-facts";
 import { fetchMatch, matchNeedsDecision } from "../../lib/payments";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import {
@@ -41,10 +48,11 @@ import {
   matchRecordedEntry,
   oneStepRefusal,
   reviewQueue,
-  ruleAccounts,
+  ruleOutcomes,
   paymentOf,
   ruleOf,
   type ReviewLine,
+  type RuleOutcome,
 } from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
@@ -57,13 +65,16 @@ import { BANK_LINE_ORDERS, useListOrder } from "../../lib/list-order";
 function LineCard({
   line,
   bookId,
-  ruleAccount,
+  ruled,
+  reading,
   onCategorize,
 }: {
   line: ReviewLine;
   bookId: string | null;
-  /** The name of the account this line's rule posts to. */
-  ruleAccount: string | undefined;
+  /** Where this line's rule sends it. */
+  ruled: RuleOutcome | undefined;
+  /** Still reading the rules, so what this one says is not known yet. */
+  reading: boolean;
   onCategorize: () => void;
 }): React.JSX.Element {
   const { colors } = useTheme();
@@ -158,6 +169,24 @@ function LineCard({
     onError: (error) => paymentEntry.settle(error),
   });
   const rule = ruleOf(line);
+  // What the rule says was bought decides whether its GST is claimed.
+  const bought: Bought =
+    rule && out && ruled?.tax_code
+      ? {
+          taxCode: ruled.tax_code,
+          itemId: ruled.catalog_item_id ?? "",
+          code: ruled.hsn_sac ?? "",
+          answer: null,
+        }
+      : NOTHING_SAID;
+  const credit = useCreditPreview(
+    { kind: "line", bankLineId: line.bank_line_id },
+    bought,
+    ruled?.party_id ?? "",
+  );
+  const outcome = credit.data
+    ? creditOutcome(credit.data, bought, "GST")
+    : null;
   const ruleKey = useRef<string | null>(null);
   const accept = useMutation({
     meta: { success: "Posted" },
@@ -224,7 +253,21 @@ function LineCard({
         {pay.error ? <RefusalNotice error={pay.error} /> : null}
         {rule ? (
           <NText variant="label" color={colors.textSecondary}>
-            {`Rule: ${[rule.name, ruleAccount].filter(Boolean).join(" · ")}`}
+            {`Rule: ${[rule.name, ruled?.account_name].filter(Boolean).join(" · ")}`}
+          </NText>
+        ) : null}
+        {outcome ? (
+          <NText
+            variant="small"
+            color={
+              outcome.undecided ? colors.warningDefault : colors.textSecondary
+            }
+          >
+            {`${outcome.tax.label} ${formatAmount(outcome.tax.amount, line.currency)}. ${outcome.undecided ? "Added to the cost: the rule doesn’t say enough about what was bought." : outcome.why}`}
+          </NText>
+        ) : credit.error ? (
+          <NText variant="small" color={colors.warningDefault}>
+            {purchaseRefusal(credit.error) ?? "Couldn’t work out its GST."}
           </NText>
         ) : null}
         {accept.error ? <RefusalNotice error={accept.error} /> : null}
@@ -271,7 +314,7 @@ function LineCard({
             <Button
               icon="check"
               loading={accept.isPending}
-              disabled={busy || !bookId}
+              disabled={busy || !bookId || reading || credit.pending}
               accessibilityLabel={`Accept ${rule.name}: ${name}`}
               onPress={() => accept.mutate()}
             >
@@ -345,10 +388,22 @@ export function ReviewScreen(): React.JSX.Element {
   const summaries = accounts.data ?? [];
   // A suggestion names its account by id; the rules know its name.
   const rules = useQuery({
-    queryKey: [...workspaceKeys.banking(tenant), "rule-accounts"],
+    // Read again when a rule changed since.
+    queryKey: [
+      ...workspaceKeys.banking(tenant),
+      "rule-outcomes",
+      [
+        ...new Set(
+          lines.flatMap((line) => {
+            const rule = ruleOf(line);
+            return rule ? [`${rule.rule_id}:${rule.row_version}`] : [];
+          }),
+        ),
+      ].sort(),
+    ],
     staleTime: stale.accounts,
     enabled: lines.some((line) => ruleOf(line) !== null),
-    queryFn: ({ signal }) => ruleAccounts({ signal }),
+    queryFn: ({ signal }) => ruleOutcomes({ signal }),
   });
 
   return (
@@ -397,7 +452,8 @@ export function ReviewScreen(): React.JSX.Element {
               key={line.bank_line_id}
               line={line}
               bookId={bookId}
-              ruleAccount={rules.data?.[ruleOf(line)?.rule_id ?? ""]}
+              ruled={rules.data?.[ruleOf(line)?.rule_id ?? ""]}
+              reading={rules.isFetching && !rules.data}
               onCategorize={() => setCategorizing(line)}
             />
           ))}

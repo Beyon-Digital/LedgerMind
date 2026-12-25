@@ -266,7 +266,8 @@ export function isTerminalRunEvent(eventType: string): boolean {
 export type TriggerKind =
   | "DOCUMENT_REGISTERED"
   | "BANK_IMPORT_COMMITTED"
-  | "DAILY_SWEEP";
+  | "DAILY_SWEEP"
+  | "TAX_RETURN_PREP";
 
 /** The states an automatic run is listed in (`GET /copilot/trigger-runs?status=`). */
 export type TriggerRunStatus = "awaiting_approval" | "failed" | "completed";

@@ -45,6 +45,12 @@ export type PaymentProblem =
   | "payee_retired"
   | "payee_changed"
   | "payee_details_not_in_vault"
+  /** The payee shows another account than the one stored behind it. */
+  | "payee_account_mismatch"
+  /** Nobody who approved it was shown the name the file will state. */
+  | "payee_name_not_shown"
+  /** The file would state another name than the one approved. Export only. */
+  | "payee_name_changed"
   | "bill_on_hold"
   | "bill_not_open"
   /** Another payment of the bill is in an exported file. */
@@ -66,6 +72,10 @@ export interface PaymentRunCandidate {
   pay_date: string;
   /** Masked. */
   payee_account: string | null;
+  /** The name the bank file states, as its approver saw it. */
+  payee_name: string | null;
+  /** Whether that name is not the vendor's. */
+  payee_name_differs: boolean;
   /** The bills it pays, as document numbers. */
   bills: string | null;
   approval_expires_at: string | null;
@@ -119,6 +129,10 @@ export interface PaymentRunLine {
   party_name: string;
   /** Masked. */
   payee_account: string | null;
+  /** The name the bank file states, as its approver saw it. */
+  payee_name: string | null;
+  /** Whether that name is not the vendor's. */
+  payee_name_differs: boolean;
   amount: MoneyString;
   method: "NEFT" | "RTGS" | "TRANSFER";
   /** Sent to the bank; usually comes back in the statement line. */

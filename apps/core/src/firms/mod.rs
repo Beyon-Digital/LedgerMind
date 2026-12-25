@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::db::DbRegistry;
 use crate::finance::authorization::roles::{capabilities_for, BASE_OF_CHOSEN};
-use crate::workspaces::members::default_scopes;
+use crate::workspaces::members::{self as workspace_members, default_scopes, Grant};
 use crate::workspaces::{bind_profile, sql, token_hash, WorkspaceError};
 
 /// Firm errors are workspace errors: the same five outcomes, the same HTTP
@@ -98,26 +98,38 @@ pub fn role_within(role: &str, highest: &str) -> bool {
         .all(|capability| allowed.contains(capability))
 }
 
-/// [`role_within`] for a role the workspace defined: every capability it gives
-/// is among those of the firm's highest role.
-pub fn capabilities_within(capabilities: &[String], highest: &str) -> bool {
+/// [`role_within`] for a role the workspace defined: every capability it gives,
+/// and every scope it adds by name (tax work and Copilot have no capability), is
+/// among those of the firm's highest role.
+pub fn custom_within(capabilities: &[String], extra_scopes: &[String], highest: &str) -> bool {
     if !CLIENT_ROLES.contains(&highest) {
         return false;
     }
-    let allowed = capabilities_for(highest, &default_scopes(highest));
+    let scopes = default_scopes(highest);
+    let allowed = capabilities_for(highest, &scopes);
     capabilities.iter().all(|c| allowed.contains(c))
+        && extra_scopes.iter().all(|s| scopes.contains(s))
+}
+
+/// Whether what a member is given fits under a firm's highest role.
+fn grant_within(grant: &Grant, highest: &str) -> bool {
+    if grant.custom_role_id.is_some() {
+        return custom_within(&grant.capabilities, &grant.extra_scopes, highest);
+    }
+    let allowed = default_scopes(highest);
+    role_within(&grant.role, highest) && grant.scopes.iter().all(|s| allowed.contains(s))
 }
 
 const ABOVE_CEILING: FirmError =
     FirmError::Conflict("this role can do more than the firm's highest role allows");
 
-/// Refuse a custom role for a member who is here through a firm, when it can do
-/// more than that firm may. Anybody else passes.
+/// Refuse access for a member who is here through a firm, when it can do more
+/// than that firm may. Anybody else passes.
 pub(crate) async fn ensure_within_ceiling(
     tx: &DatabaseTransaction,
     tenant_id: Uuid,
     membership_id: Uuid,
-    capabilities: &[String],
+    grant: &Grant,
 ) -> Result<(), FirmError> {
     let highest = tx
         .query_one(sql(
@@ -132,7 +144,7 @@ pub(crate) async fn ensure_within_ceiling(
         return Ok(());
     };
     let highest: String = row.try_get("", "highest_role")?;
-    if capabilities_within(capabilities, &highest) {
+    if grant_within(grant, &highest) {
         Ok(())
     } else {
         Err(ABOVE_CEILING)
@@ -161,6 +173,7 @@ pub(crate) async fn ensure_role_fits_ceilings(
     tenant_id: Uuid,
     role_id: Uuid,
     capabilities: &[String],
+    extra_scopes: &[String],
 ) -> Result<(), FirmError> {
     let ceilings = tx
         .query_all(sql(
@@ -173,7 +186,8 @@ pub(crate) async fn ensure_role_fits_ceilings(
         ))
         .await?;
     for row in ceilings {
-        if !capabilities_within(capabilities, &row.try_get::<String>("", "highest_role")?) {
+        let highest: String = row.try_get("", "highest_role")?;
+        if !custom_within(capabilities, extra_scopes, &highest) {
             return Err(ABOVE_CEILING);
         }
     }
@@ -722,12 +736,13 @@ pub async fn change_member_role(
 /// how many ended.
 async fn end_firm_memberships(
     tx: &DatabaseTransaction,
+    actor: Uuid,
     firm_id: Uuid,
     tenant_id: Option<Uuid>,
     user: Option<Uuid>,
 ) -> Result<u64, FirmError> {
     let ended = tx
-        .execute(sql(
+        .query_all(sql(
             "UPDATE global_catalog.entity_memberships m \
                 SET status = 'ENDED', authorization_version = authorization_version + 1, \
                     version = version + 1, updated_at = NOW() \
@@ -735,10 +750,19 @@ async fn end_firm_memberships(
                 AND ($2::uuid IS NULL OR m.entity_id IN ( \
                        SELECT entity_id FROM global_catalog.legal_entity_directory \
                         WHERE tenant_id = $2::uuid)) \
-                AND ($3::uuid IS NULL OR m.user_id = $3::uuid)",
+                AND ($3::uuid IS NULL OR m.user_id = $3::uuid) \
+              RETURNING m.user_id, \
+                        (SELECT e.tenant_id FROM global_catalog.legal_entity_directory e \
+                          WHERE e.entity_id = m.entity_id) AS tenant_id",
             vec![firm_id.into(), tenant_id.into(), user.into()],
         ))
         .await?;
+    for row in &ended {
+        // Keys from when they owned the workspace, before it passed to its client.
+        let (user, tenant): (Uuid, Uuid) =
+            (row.try_get("", "user_id")?, row.try_get("", "tenant_id")?);
+        crate::enterprise::api_keys::end_made_by(tx, tenant, user, actor).await?;
+    }
     tx.execute(sql(
         "DELETE FROM global_catalog.tenant_assignments \
           WHERE firm_id = $1 \
@@ -747,7 +771,7 @@ async fn end_firm_memberships(
         vec![firm_id.into(), tenant_id.into(), user.into()],
     ))
     .await?;
-    Ok(ended.rows_affected())
+    Ok(ended.len() as u64)
 }
 
 /// Remove a person from the firm. Every workspace membership they hold through
@@ -770,7 +794,7 @@ pub async fn remove_member(
         vec![firm_id.into(), user.into()],
     ))
     .await?;
-    let ended = end_firm_memberships(&tx, firm_id, None, Some(user)).await?;
+    let ended = end_firm_memberships(&tx, actor, firm_id, None, Some(user)).await?;
     audit(
         &tx,
         firm_id,
@@ -872,7 +896,8 @@ pub async fn attach_with_link(
 
 /// Attach the caller's own firm to a workspace the caller owns: a workspace a
 /// partner or manager created for a client. The highest role starts at
-/// FINANCE_MANAGER; ownership passes to the client through the owner invite.
+/// FINANCE_MANAGER; ownership passes to the client through the owner invite
+/// ([`pass_ownership`]).
 pub async fn attach_own(
     registry: &DbRegistry,
     actor: Uuid,
@@ -885,6 +910,19 @@ pub async fn attach_own(
         return Err(FirmError::Forbidden);
     }
     insert_attachment(&tx, firm_id, tenant_id, actor, "FINANCE_MANAGER").await?;
+    tx.execute(sql(
+        "UPDATE global_catalog.firm_clients c SET created_by_firm = TRUE \
+          WHERE c.firm_id = $1 AND c.tenant_id = $2 AND c.status = 'ACTIVE' \
+            AND EXISTS (SELECT 1 FROM global_catalog.tenants t \
+                         LEFT JOIN global_catalog.legal_entity_directory e ON e.tenant_id = t.id \
+                         LEFT JOIN global_catalog.provisioning_operations o \
+                                ON o.id = e.provisioning_operation_id \
+                        WHERE t.id = $2 AND $3 IN (t.provisioning_owner, o.requester_identity))",
+        vec![firm_id.into(), tenant_id.into(), actor.into()],
+    ))
+    .await?;
+    // The client may have been made an owner first.
+    pass_ownership(&tx, tenant_id).await?;
     tx.commit().await?;
     Ok(json!({
         "firm_id": firm_id.to_string(),
@@ -893,7 +931,157 @@ pub async fn attach_own(
     }))
 }
 
-/// The firms attached to a workspace, for its owner.
+/// Let the firm's people go from a workspace one of them created, once somebody
+/// outside the firm owns it (requirement 2.3). Whatever they held of their own
+/// becomes the firm's, under the client's ceiling, so ending the firm ends it;
+/// somebody who has left the firm keeps nothing, and the invitations they had
+/// open are withdrawn. Happens once for an attachment, in the transaction that
+/// makes the client an owner; anything else calls it to no effect.
+pub(crate) async fn pass_ownership(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+) -> Result<(), FirmError> {
+    let waiting = tx
+        .query_all(sql(
+            "SELECT firm_id, highest_role FROM global_catalog.firm_clients \
+             WHERE tenant_id = $1 AND status = 'ACTIVE' AND created_by_firm \
+               AND handed_over_at IS NULL ORDER BY firm_id FOR UPDATE",
+            vec![tenant_id.into()],
+        ))
+        .await?;
+    for row in waiting {
+        let firm_id: Uuid = row.try_get("", "firm_id")?;
+        let highest: String = row.try_get("", "highest_role")?;
+        let client = tx
+            .query_one(sql(
+                "SELECT m.user_id FROM global_catalog.entity_memberships m \
+                 JOIN global_catalog.legal_entity_directory e ON e.entity_id = m.entity_id \
+                 WHERE e.tenant_id = $1 AND m.status = 'ACTIVE' AND m.firm_id IS NULL \
+                   AND m.user_id IS NOT NULL \
+                   AND m.role = 'COMPANY_OWNER'::global_catalog.user_role \
+                   AND NOT EXISTS (SELECT 1 FROM global_catalog.firm_members f \
+                                    WHERE f.firm_id = $2 AND f.user_id = m.user_id) \
+                 ORDER BY m.updated_at, m.id LIMIT 1",
+                vec![tenant_id.into(), firm_id.into()],
+            ))
+            .await?;
+        let Some(client) = client else {
+            continue;
+        };
+        let client: Uuid = client.try_get("", "user_id")?;
+        let held = tx
+            .query_all(sql(
+                "SELECT m.id, m.user_id, m.role::text AS role, m.custom_role_id, \
+                        m.granted_scopes, (f.status = 'ACTIVE') AS in_firm \
+                 FROM global_catalog.entity_memberships m \
+                 JOIN global_catalog.legal_entity_directory e ON e.entity_id = m.entity_id \
+                 JOIN global_catalog.firm_members f ON f.firm_id = $1 AND f.user_id = m.user_id \
+                 WHERE e.tenant_id = $2 AND m.status = 'ACTIVE' AND m.firm_id IS NULL \
+                 ORDER BY m.id FOR UPDATE OF m",
+                vec![firm_id.into(), tenant_id.into()],
+            ))
+            .await?;
+        for person in &held {
+            let user: Uuid = person.try_get("", "user_id")?;
+            let from: String = person.try_get("", "role")?;
+            let mut role = from.clone();
+            let mut custom: Option<Uuid> = person.try_get("", "custom_role_id")?;
+            let mut scopes: Vec<String> = person.try_get("", "granted_scopes")?;
+            if !fits(tx, tenant_id, &role, custom, &scopes, &highest).await? {
+                (role, custom, scopes) = (highest.clone(), None, default_scopes(&highest));
+            }
+            let stays = person.try_get::<bool>("", "in_firm")?;
+            tx.execute(sql(
+                "UPDATE global_catalog.entity_memberships \
+                    SET role = $2::global_catalog.user_role, granted_scopes = $3, \
+                        custom_role_id = $4, firm_id = $5, \
+                        status = CASE WHEN $6 THEN status \
+                                      ELSE 'ENDED'::global_catalog.membership_status END, \
+                        authorization_version = authorization_version + 1, \
+                        version = version + 1, updated_at = NOW() \
+                  WHERE id = $1",
+                vec![
+                    person.try_get::<Uuid>("", "id")?.into(),
+                    role.clone().into(),
+                    scopes.clone().into(),
+                    custom.into(),
+                    firm_id.into(),
+                    stays.into(),
+                ],
+            ))
+            .await?;
+            if stays {
+                tx.execute(sql(
+                    "UPDATE global_catalog.tenant_assignments \
+                        SET assigned_role = $3::global_catalog.user_role, granted_scopes = $4, \
+                            firm_id = $5 \
+                      WHERE user_id = $1 AND tenant_id = $2",
+                    vec![
+                        user.into(),
+                        tenant_id.into(),
+                        role.clone().into(),
+                        scopes.into(),
+                        firm_id.into(),
+                    ],
+                ))
+                .await?;
+            } else {
+                tx.execute(sql(
+                    "DELETE FROM global_catalog.tenant_assignments \
+                     WHERE user_id = $1 AND tenant_id = $2",
+                    vec![user.into(), tenant_id.into()],
+                ))
+                .await?;
+                crate::enterprise::api_keys::end_made_by(tx, tenant_id, user, client).await?;
+            }
+            // The workspace's own log says it too: its owner reads that one.
+            workspace_members::audit(
+                tx,
+                tenant_id,
+                Some(client),
+                Some(user),
+                if stays {
+                    "MEMBER_ROLE_CHANGED"
+                } else {
+                    "MEMBER_ENDED"
+                },
+                json!({ "from": from, "to": role, "firm_id": firm_id.to_string() }),
+            )
+            .await?;
+        }
+        let withdrawn = tx
+            .execute(sql(
+                "UPDATE global_catalog.workspace_invite_links l SET revoked_at = NOW() \
+                  WHERE l.tenant_id = $1 AND l.accepted_at IS NULL AND l.revoked_at IS NULL \
+                    AND EXISTS (SELECT 1 FROM global_catalog.firm_members f \
+                                 WHERE f.firm_id = $2 AND f.user_id = l.created_by)",
+                vec![tenant_id.into(), firm_id.into()],
+            ))
+            .await?
+            .rows_affected();
+        tx.execute(sql(
+            "UPDATE global_catalog.firm_clients SET handed_over_at = NOW() \
+             WHERE firm_id = $1 AND tenant_id = $2 AND status = 'ACTIVE'",
+            vec![firm_id.into(), tenant_id.into()],
+        ))
+        .await?;
+        audit(
+            tx,
+            firm_id,
+            Some(tenant_id),
+            client,
+            None,
+            "OWNERSHIP_PASSED",
+            json!({ "people": held.len(), "invitations_withdrawn": withdrawn }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The firms attached to a workspace, for its owner. `direct` lists the firm's
+/// people who hold a membership of their own, which ending the firm leaves as it
+/// is (requirement 2.5): the owner ends those in the member list.
 pub async fn firms_of_workspace(
     registry: &DbRegistry,
     owner: Uuid,
@@ -906,13 +1094,46 @@ pub async fn firms_of_workspace(
         &registry.catalog,
         "SELECT f.id::text AS firm_id, f.name, c.highest_role, c.attached_at, \
                 (SELECT count(*) FROM global_catalog.tenant_assignments ta \
-                  WHERE ta.firm_id = c.firm_id AND ta.tenant_id = c.tenant_id)::int AS people \
+                  WHERE ta.firm_id = c.firm_id AND ta.tenant_id = c.tenant_id)::int AS people, \
+                COALESCE((SELECT jsonb_agg(jsonb_build_object( \
+                                   'membership_id', m.id, 'user_id', m.user_id, \
+                                   'role', m.role::text) ORDER BY m.created_at, m.id) \
+                            FROM global_catalog.entity_memberships m \
+                            JOIN global_catalog.legal_entity_directory e \
+                              ON e.entity_id = m.entity_id \
+                            JOIN global_catalog.firm_members p \
+                              ON p.firm_id = c.firm_id AND p.user_id = m.user_id \
+                           WHERE e.tenant_id = c.tenant_id AND m.status = 'ACTIVE' \
+                             AND m.firm_id IS NULL AND m.user_id <> $2), '[]'::jsonb) AS direct \
          FROM global_catalog.firm_clients c \
          JOIN global_catalog.firms f ON f.id = c.firm_id \
          WHERE c.tenant_id = $1 AND c.status = 'ACTIVE' ORDER BY c.attached_at",
-        vec![tenant_id.into()],
+        vec![tenant_id.into(), owner.into()],
     )
     .await
+}
+
+/// Whether what a member holds, a built-in role or the workspace's own, and
+/// the scopes granted with it, is within `highest`.
+async fn fits(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+    role: &str,
+    custom: Option<Uuid>,
+    scopes: &[String],
+    highest: &str,
+) -> Result<bool, FirmError> {
+    let allowed = default_scopes(highest);
+    if !scopes.iter().all(|s| allowed.contains(s)) {
+        return Ok(false);
+    }
+    Ok(match custom {
+        Some(id) => {
+            let role = crate::enterprise::roles::shared(tx, tenant_id, id).await?;
+            custom_within(&role.capabilities, &role.extra_scopes, highest)
+        }
+        None => role_within(role, highest),
+    })
 }
 
 /// Change the highest role, by the workspace's owner. Assignments above the
@@ -942,7 +1163,7 @@ pub async fn set_highest_role(
     // rule is `role_within` and nothing else.
     let held = tx
         .query_all(sql(
-            "SELECT m.id, m.user_id, m.role::text AS role, m.custom_role_id \
+            "SELECT m.id, m.user_id, m.role::text AS role, m.custom_role_id, m.granted_scopes \
              FROM global_catalog.entity_memberships m \
              JOIN global_catalog.legal_entity_directory e ON e.entity_id = m.entity_id \
              WHERE m.firm_id = $1 AND e.tenant_id = $2 AND m.status = 'ACTIVE' FOR UPDATE OF m",
@@ -954,14 +1175,8 @@ pub async fn set_highest_role(
     for row in held {
         let role: String = row.try_get("", "role")?;
         let custom: Option<Uuid> = row.try_get("", "custom_role_id")?;
-        let fits = match custom {
-            Some(id) => {
-                let role = crate::enterprise::roles::shared(&tx, tenant_id, id).await?;
-                capabilities_within(&role.capabilities, highest_role)
-            }
-            None => role_within(&role, highest_role),
-        };
-        if fits {
+        let granted: Vec<String> = row.try_get("", "granted_scopes")?;
+        if fits(&tx, tenant_id, &role, custom, &granted, highest_role).await? {
             continue;
         }
         let membership: Uuid = row.try_get("", "id")?;
@@ -1030,6 +1245,8 @@ pub async fn end_client(
     attachment(&tx, firm_id, tenant_id)
         .await?
         .ok_or(FirmError::NotFound)?;
+    // A client who became an owner before ownership was recorded as passing.
+    pass_ownership(&tx, tenant_id).await?;
     tx.execute(sql(
         "UPDATE global_catalog.firm_clients \
             SET status = 'ENDED', ended_by = $3, ended_at = NOW() \
@@ -1037,7 +1254,7 @@ pub async fn end_client(
         vec![firm_id.into(), tenant_id.into(), actor.into()],
     ))
     .await?;
-    let ended = end_firm_memberships(&tx, firm_id, Some(tenant_id), None).await?;
+    let ended = end_firm_memberships(&tx, actor, firm_id, Some(tenant_id), None).await?;
     // With no firm left, the workspace's summary is nobody's to see.
     tx.execute(sql(
         "DELETE FROM global_catalog.firm_client_summary s \
@@ -1118,7 +1335,7 @@ pub async fn custom_roles(
     let roles = crate::enterprise::roles::active(&tx, tenant_id).await?;
     Ok(roles
         .iter()
-        .filter(|role| capabilities_within(&role.capabilities, &highest))
+        .filter(|role| custom_within(&role.capabilities, &role.extra_scopes, &highest))
         .map(|role| {
             json!({
                 "id": role.id.to_string(),
@@ -1148,10 +1365,15 @@ async fn place(
     }
     let tx = registry.catalog.begin().await?;
     require_role(&tx, firm_id, actor, &["PARTNER", "MANAGER"]).await?;
-    // The person must be in the firm.
-    firm_role(&tx, firm_id, user)
-        .await
-        .map_err(|_| FirmError::Invalid("that person is not in the firm"))?;
+    // The person must be in the firm, and stay in it until this is done: taking
+    // them out of the firm ends the memberships it finds.
+    tx.query_one(sql(
+        "SELECT 1 AS one FROM global_catalog.firm_members \
+         WHERE firm_id = $1 AND user_id = $2 AND status = 'ACTIVE' FOR SHARE",
+        vec![firm_id.into(), user.into()],
+    ))
+    .await?
+    .ok_or(FirmError::Invalid("that person is not in the firm"))?;
     let highest = attachment(&tx, firm_id, tenant_id)
         .await?
         .ok_or(FirmError::NotFound)?;
@@ -1164,7 +1386,7 @@ async fn place(
         }
         Place::Custom(id) => {
             let custom = crate::enterprise::roles::shared(&tx, tenant_id, id).await?;
-            if !capabilities_within(&custom.capabilities, &highest) {
+            if !custom_within(&custom.capabilities, &custom.extra_scopes, &highest) {
                 return Err(FirmError::Forbidden);
             }
             (BASE_OF_CHOSEN, custom.scopes(), Some(id))
@@ -1286,7 +1508,7 @@ pub async fn unassign(
 ) -> Result<(), FirmError> {
     let tx = registry.catalog.begin().await?;
     require_role(&tx, firm_id, actor, &["PARTNER", "MANAGER"]).await?;
-    let ended = end_firm_memberships(&tx, firm_id, Some(tenant_id), Some(user)).await?;
+    let ended = end_firm_memberships(&tx, actor, firm_id, Some(tenant_id), Some(user)).await?;
     if ended == 0 {
         return Err(FirmError::NotFound);
     }

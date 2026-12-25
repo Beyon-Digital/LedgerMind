@@ -1,7 +1,7 @@
 //! Bank rules on the wire (`.kiro/specs/bank-rules/`): what a rule is, the lines
 //! it would match, and the four commands. Money is text both ways.
 
-import type { CallOptions, JsonRecord } from "@finops/api-client";
+import type { CallOptions, JsonRecord, RuleCredit } from "@finops/api-client";
 
 import { workspaceKeys } from "../../../lib/query";
 import { read } from "../../suite/api";
@@ -26,6 +26,10 @@ export interface BankRule {
   account_number: string | null;
   account_name: string | null;
   tax_code: string | null;
+  /** What was bought: an item or a code, never both. */
+  catalog_item_id?: string | null;
+  catalog_item_label?: string | null;
+  hsn_sac?: string | null;
   party_id: string | null;
   party_name: string | null;
   memo: string | null;
@@ -70,6 +74,9 @@ export interface PreviewPage {
   /** Lines looked at, matching or not. */
   scanned: number;
   next_cursor: string | null;
+  /** What becomes of the tax on a line filed by the rule; null when it makes no
+   * bill. */
+  input_credit?: RuleCredit | null;
 }
 
 export const ruleKeys = {
@@ -109,6 +116,7 @@ export async function previewRule(
     items: page.items ?? [],
     scanned: page.scanned ?? 0,
     next_cursor: page.next_cursor ?? null,
+    input_credit: page.input_credit ?? null,
   };
 }
 

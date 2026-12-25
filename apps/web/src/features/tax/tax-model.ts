@@ -212,22 +212,23 @@ export function rulesInput(
   };
 }
 
-export type TaxTabKey = "gst" | "setup";
+export type TaxTabKey = "returns" | "papers" | "setup";
 
 /**
- * The two areas of the tax page. Returns is GST preparation, which is
- * India-only, so it renders only once the country is known to be India — never
- * while it is still loading, and never for a workspace whose country is
- * something else.
+ * The areas of the tax page. Returns come from the books; working papers are a
+ * month put together by hand, for records that are not in them. Both are GST,
+ * which is India's, so they render only once the country is known to be India:
+ * never while it is still loading, and never for any other country.
  */
 export function taxTabs(
   country: string | null | undefined,
   loading: boolean,
-): Array<{ key: TaxTabKey; label: string; icon: "tax" | "settings" }> {
-  const tabs: Array<{ key: TaxTabKey; label: string; icon: "tax" | "settings" }> = [
-    { key: "setup", label: "Tax setup", icon: "settings" },
-  ];
+): Array<{ key: TaxTabKey; label: string; icon: "tax" | "document" | "settings" }> {
+  const tabs: ReturnType<typeof taxTabs> = [{ key: "setup", label: "Tax setup", icon: "settings" }];
   if (!loading && country?.toUpperCase() === "IN")
-    tabs.unshift({ key: "gst", label: "Returns", icon: "tax" });
+    tabs.unshift(
+      { key: "returns", label: "Returns", icon: "tax" },
+      { key: "papers", label: "Working papers", icon: "document" },
+    );
   return tabs;
 }

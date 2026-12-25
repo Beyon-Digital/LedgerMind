@@ -477,6 +477,7 @@ fn trigger_kind_words(kind: TriggerKind) -> &'static str {
         TriggerKind::DocumentRegistered => "supplier bill uploaded",
         TriggerKind::BankImportCommitted => "bank import",
         TriggerKind::DailySweep => "daily review",
+        TriggerKind::TaxReturnPrep => "GST return",
     }
 }
 

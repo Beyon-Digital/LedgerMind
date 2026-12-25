@@ -11,12 +11,14 @@
 //! deletion. Schedule/credit/payment/fulfillment concerns live in
 //! separate tables, not in this enum.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::finance::commercial::master_data::validate::normalize_identity_value;
 use crate::finance::context::AccountingDate;
-use crate::tax::gst::ItcEligibility;
+use crate::tax::gst::{valid_gstin, ItcEligibility};
 use crate::tax::types::TaxMode;
 
 use super::determine::TaxCarry;
@@ -641,6 +643,43 @@ pub struct LineTaxIntent {
     /// The HSN or SAC code of what a purchase line without an item is for
     /// (`expense-credit` requirement 1.1).
     pub hsn_sac: Option<String>,
+    /// The supplier's invoice behind a line whose document is owed to somebody
+    /// else (`expense-credit` requirement 7.1). Internal only: a claim states
+    /// it, never a payload of a document.
+    pub supplier_invoice: Option<SupplierInvoice>,
+}
+
+/// The invoice a purchase was made on, as GSTR-2B knows it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplierInvoice {
+    pub gstin: String,
+    pub number: String,
+    pub date: NaiveDate,
+}
+
+impl SupplierInvoice {
+    /// The invoice in the form it is kept, or why it cannot be one. `by` is the
+    /// day it was handed in, before which it was written.
+    pub fn checked(&self, by: NaiveDate) -> Result<Self, &'static str> {
+        let gstin = normalize_identity_value(&self.gstin);
+        if !valid_gstin(&gstin) {
+            return Err("supplier_gstin_invalid");
+        }
+        let number = self.number.trim().to_string();
+        let length = number.chars().count();
+        if !(1..=100).contains(&length) || number.chars().any(char::is_control) {
+            return Err("supplier_invoice_number_invalid");
+        }
+        if self.date > by {
+            return Err("supplier_invoice_date_after_claim");
+        }
+        Ok(SupplierInvoice {
+            gstin,
+            number,
+            date: self.date,
+        })
+    }
 }
 
 /// Whether the tax of a purchase line may be claimed as credit, as a person

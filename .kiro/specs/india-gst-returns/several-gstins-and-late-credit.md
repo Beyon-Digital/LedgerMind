@@ -61,7 +61,7 @@ A series may belong to a registration (`tax.registration.assign_series`). When n
 
 ### A.5 Printing
 
-`presentation.rs` belongs to another change and is not edited. The issue compares the GSTIN it would print with the one the document was issued under. When they differ it freezes the facts itself, with the right GSTIN and that registration's saved seller details. A customer statement still shows the first registration.
+`documents_out/presentation.rs` takes the seller's number from the registration the document is taxed under, wherever the block is built: at issue, when an older document is captured, in the draft's preview and in a statement. With several GSTINs it also takes that registration's saved name and address. A document that froze another number beside its tax is shown with the GSTIN frozen with the tax. A customer statement shows the registration its documents were issued under, and each of them when there are several. A document that names none shows the default GSTIN, or nothing when the workspace is registered for several taxes. A TAN is never shown.
 
 ### A.6 The working-paper draft
 

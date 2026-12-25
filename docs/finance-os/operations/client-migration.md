@@ -44,5 +44,6 @@ items, tax codes (a tax balance comes over on its account).
 
 - Needs file storage with the same settings on the API and `core-worker`. Excel needs a build with document reading (`ocr`); others say to save as CSV.
 - The lane `setup.imports` works beside the worker's pass: one task a workspace, two workspaces at once. Reading holds a 10-minute lease and posting a 60-minute one; if a worker stops, the step runs again and posting answers with its first result.
+- Files are read in the isolated document process, like uploaded documents: two at a time on a worker, 100 seconds each. A file that stops its reader three times ends as failed.
 - Posting is one transaction, so a large import holds the chart of accounts against other changes while it runs.
 - An import stuck in `posting` with a lease in the past means no worker is serving the workspace.

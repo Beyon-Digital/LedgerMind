@@ -1,34 +1,97 @@
-//! Payments landing (native) — the approver's queue plus the entry into
-//! prepare. Mirrors web `PaymentsPage` / `PaymentApprovalQueue`.
+//! Payments landing (native) — what waits for approval, what a person paid and
+//! has yet to record, and what waits for a payment run on the web.
 
 import React from "react";
 import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
+import { formatAmount } from "@finops/api-client";
+import type { IconName } from "@finops/icons";
 import {
   CardShell,
   EmptyState,
+  ErrorState,
   ListRow,
-  MoneyText,
-  NText,
-  useTheme,
+  RowSkeleton,
 } from "@finops/ui-native";
 
-import { stale, workspaceKeys } from "../../lib/query";
-import { useActiveTenant } from "../../lib/ui-hooks";
-import { isPaymentApproval, listApprovals } from "../../lib/payments";
 import { ScreenShell } from "../../components/shell";
+import { paidTo, payeeShown, wayOf } from "../../lib/payment-words";
+import {
+  isPaymentApproval,
+  listApprovals,
+  type ApprovalRow,
+} from "../../lib/payments";
+import { stale, workspaceKeys } from "../../lib/query";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+
+/** The two ways, by what the approver was shown. */
+const wayOfApproval = (approval: ApprovalRow) => {
+  const wire = approval.impact_preview?.connector;
+  return wayOf(typeof wire === "string" ? wire : null);
+};
+
+function Payments({
+  icon,
+  title,
+  rows,
+  step,
+}: {
+  icon: IconName;
+  title: string;
+  rows: readonly ApprovalRow[];
+  step: "approve" | "release";
+}): React.JSX.Element | null {
+  const router = useRouter();
+  if (rows.length === 0) return null;
+  return (
+    <CardShell icon={icon} title={title}>
+      {rows.map((approval) => {
+        const day = approval.impact_preview?.value_date;
+        return (
+          <ListRow
+            key={approval.approval_id}
+            icon="payments"
+            title={paidTo(payeeShown(approval).vendor)}
+            subtitle={
+              typeof day === "string" ? `Pay date ${shortDate(day)}` : undefined
+            }
+            trailingTop={
+              approval.amount
+                ? formatAmount(approval.amount, approval.currency)
+                : undefined
+            }
+            onPress={() =>
+              router.push(
+                `/payments/${step}?intent=${approval.source_id ?? ""}` as never,
+              )
+            }
+          />
+        );
+      })}
+    </CardShell>
+  );
+}
 
 export function PaymentsScreen(): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const tenant = useActiveTenant();
-  const approvals = useQuery({
+  const waiting = useQuery({
     queryKey: workspaceKeys.approvals("requested", tenant),
     queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
     staleTime: stale.feed,
   });
-  const queue = (approvals.data?.items ?? []).filter(isPaymentApproval);
+  // An approval is spent when its payment is recorded or goes into a file.
+  const approved = useQuery({
+    queryKey: workspaceKeys.approvals("approved", tenant),
+    queryFn: ({ signal }) => listApprovals("APPROVED", { signal }),
+    staleTime: stale.feed,
+  });
+  const of = (query: typeof waiting) =>
+    (query.data?.items ?? []).filter(isPaymentApproval);
+  const toApprove = of(waiting);
+  const done = of(approved);
+  const error = waiting.error ?? approved.error;
 
   return (
     <ScreenShell
@@ -48,47 +111,38 @@ export function PaymentsScreen(): React.JSX.Element {
       ]}
     >
       <View style={{ gap: 14 }}>
-        <CardShell icon="clock" title="Waiting for approval">
-          {queue.length ? (
-            queue.map((a) => (
-              <ListRow
-                key={a.approval_id}
-                icon="payments"
-                title={
-                  a.beneficiary_id
-                    ? `Pay ${a.beneficiary_id.slice(0, 8)}…`
-                    : "Payment"
-                }
-                subtitle={a.currency ? undefined : a.approval_id.slice(0, 12)}
-                trailingTop={
-                  a.amount && a.currency ? (
-                    <MoneyText
-                      amount={a.amount}
-                      currency={a.currency}
-                      variant="strong"
-                    />
-                  ) : undefined
-                }
-                onPress={() =>
-                  router.push(
-                    `/payments/approve?intent=${a.source_id ?? ""}&approval=${a.approval_id}` as never,
-                  )
-                }
-              />
-            ))
-          ) : (
-            <EmptyState icon="payments" title="Nothing waiting" />
-          )}
-          {approvals.error ? (
-            <NText
-              variant="small"
-              color={colors.dangerDefault}
-              style={{ marginTop: 8 }}
-            >
-              {approvals.error.message}
-            </NText>
-          ) : null}
-        </CardShell>
+        <Payments
+          icon="clock"
+          title="Waiting for approval"
+          rows={toApprove}
+          step="approve"
+        />
+        <Payments
+          icon="check"
+          title="To record"
+          rows={done.filter((each) => wayOfApproval(each) === "self")}
+          step="release"
+        />
+        <Payments
+          icon="documents"
+          title="Waiting for a payment run"
+          rows={done.filter((each) => wayOfApproval(each) === "file")}
+          step="approve"
+        />
+        {waiting.isLoading || approved.isLoading ? (
+          <RowSkeleton />
+        ) : error ? (
+          <ErrorState
+            title="Couldn’t load payments"
+            body={queryError(error)}
+            onRetry={() => {
+              void waiting.refetch();
+              void approved.refetch();
+            }}
+          />
+        ) : toApprove.length + done.length === 0 ? (
+          <EmptyState icon="payments" title="Nothing waiting" />
+        ) : null}
       </View>
     </ScreenShell>
   );

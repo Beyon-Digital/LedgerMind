@@ -11,11 +11,13 @@
 pub mod books;
 pub mod calendar;
 pub mod classify;
+pub mod copilot;
 pub mod export;
 pub mod filing;
 pub mod gstr2b;
 pub mod late_credit;
 pub mod liability;
+pub mod operator;
 pub mod preferences;
 pub mod prepare;
 #[cfg(test)]

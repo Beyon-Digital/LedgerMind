@@ -1,6 +1,8 @@
 //! Plain words for what can refuse a one-step bank or expense entry, and the
 //! way forward where there is one.
 
+import { indiaTaxRefusal } from "@finops/api-client";
+
 import { Refused } from "../../lib/attempt";
 
 const RULES: ReadonlyArray<[RegExp, string]> = [
@@ -19,6 +21,15 @@ const RULES: ReadonlyArray<[RegExp, string]> = [
   [/line_already_categorised_differently/, "This line was already categorized."],
   [/line_not_in_session/, "This line is not in the open reconciliation yet. Open Reconcile."],
   [/line_(already_resolved|not_awaiting_review)/, "This line was already dealt with."],
+  [/purchase_facts_need_a_bill/, "Say what was bought only with a vendor or a tax code."],
+  [
+    /party_role_required:VENDOR/,
+    "That contact is not a vendor. Choose one, or make them a vendor.",
+  ],
+  [/itc_override_needs_a_tax_code/, "Choose a tax code before you decide its credit."],
+  [/item_not_active/, "That item is not in use. Choose another."],
+  [/item_or_code_not_both/, "Give the item or the code, not both."],
+  [/decided_for_each_line/, "Credit is decided on each line, not in a rule."],
   [/tax_code_changes_total/, "That tax code changes the total. Choose another."],
   [/account_is_the_bank_account/, "Choose an account other than the bank account."],
   [/PERIOD_CLOSED|period_closed/, "That period is closed."],
@@ -58,7 +69,7 @@ const RULES: ReadonlyArray<[RegExp, string]> = [
 
 /** The words for a server reason, or `fallback` when it is not known. */
 export const refusalWords = (text: string, fallback = text): string =>
-  RULES.find(([pattern]) => pattern.test(text))?.[1] ?? fallback;
+  RULES.find(([pattern]) => pattern.test(text))?.[1] ?? indiaTaxRefusal(text) ?? fallback;
 
 export class EntryRefused extends Refused {
   /** The entry that already records this payment. */

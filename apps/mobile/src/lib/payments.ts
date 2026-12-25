@@ -1,5 +1,5 @@
 //! Dependent-actions wire surface for the native app (UX v2.0.1 Phase 4):
-//! payments (prepare → approve → release → sent → settled) and the bank
+//! payments (prepare → approve → record, or a bank file) and the bank
 //! recon session/match lane.
 //!
 //! Same contract as `apps/web/src/features/payments/paymentsLib.ts`:
@@ -52,10 +52,12 @@ export interface PaymentIntent {
   value_date: string;
   connector: string;
   targets: PaymentTarget[] | JsonValue;
-  /** PREPARED | APPROVED | REJECTED | CANCELLED | RELEASED_SANDBOX | RELEASE_DISABLED */
+  /** In words by `stateWords`. */
   lifecycle: string;
-  total_amount?: string | null;
-  currency?: string | null;
+  total: string;
+  currency: string;
+  approval_id?: string | null;
+  payment_id?: string | null;
   row_version: number;
   [k: string]: unknown;
 }
@@ -66,7 +68,10 @@ export interface PaymentRecord {
   settlement_id?: string | null;
   journal_id?: string | null;
   provider_ref?: string | null;
-  status?: string;
+  book_id?: string | null;
+  channel?: string;
+  /** REVERSED once it was taken back. */
+  lifecycle?: string;
   amount?: string;
   currency?: string;
   accounting_date?: string | null;
@@ -89,6 +94,8 @@ export interface ApprovalRow {
   expires_at?: string | null;
   state: string;
   decision_reason?: string | null;
+  /** What the approver is shown; for a payment, who it goes to. */
+  impact_preview?: JsonRecord;
   row_version: number;
   [k: string]: unknown;
 }
@@ -272,6 +279,20 @@ export function listOpenItems(
   );
 }
 
+export function getOpenItem(
+  openItemId: string,
+  bookId: string | null,
+  options: CallOptions = {},
+) {
+  return readFound<OpenItem>(
+    "/api/v2/finance/reads/payables/get_open_item",
+    { open_item_id: openItemId },
+    bookId
+      ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
+      : options,
+  );
+}
+
 export function listContacts(
   kind: "VENDOR" | "CUSTOMER",
   options: CallOptions = {},
@@ -443,6 +464,10 @@ export function intentStage(lifecycle: string | null | undefined) {
       return "approved";
     case "RELEASED_SANDBOX":
       return "released";
+    case "RELEASED_TO_FILE":
+    case "PAID":
+    case "FILE_RETURNED":
+      return "file";
     case "RELEASE_DISABLED":
       return "parked";
     case "REJECTED":

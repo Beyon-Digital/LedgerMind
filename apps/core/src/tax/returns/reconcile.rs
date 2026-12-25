@@ -1,8 +1,9 @@
 //! Purchases against GSTR-2B (`india-gst-returns` requirements 3.4 to 3.6).
 //!
 //! A bill is known to a statement by its supplier's GSTIN and the supplier's
-//! own number and date, never by the number our books gave it. A document
-//! matches at most one row and a row at most one document. A match alone
+//! own number and date, never by the number our books gave it. An expense claim
+//! can hold several suppliers' invoices, each compared on its own. An invoice
+//! matches at most one row and a row at most one invoice. A match alone
 //! claims nothing: credit also needs the portal to call it available, an
 //! ordinary charge, and a person's attestation that does not leave it out. Every
 //! doubt is settled towards less credit.
@@ -13,13 +14,14 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::books::SupplierRef;
+use super::books::{BookRecord, SupplierRef};
 use super::classify::Reported;
 use super::gstr2b::{Row, RowKind, Statement};
 use super::late_credit::{can_claim, claim_by, is_lost_in, is_near, OlderRow};
 use super::review::{Decisions, NoteLink};
 use super::values::{paise, DocKind, Exception, Heads};
 use super::TaxPeriod;
+use crate::finance::commercial::documents::types::SupplierInvoice;
 use crate::render::format_money;
 
 /// One month's statement as preparation reads it.
@@ -181,8 +183,12 @@ struct Parts {
 }
 
 fn parts(doc: &Reported) -> Parts {
+    parts_of(doc.records.iter().map(|x| &x.record))
+}
+
+fn parts_of<'r>(records: impl Iterator<Item = &'r BookRecord>) -> Parts {
     let mut p = Parts::default();
-    for r in doc.records.iter().map(|x| &x.record) {
+    for r in records {
         if r.reverse_charge {
             p.own += r.tax;
             p.own_blocked += r.blocked;
@@ -194,6 +200,50 @@ fn parts(doc: &Reported) -> Parts {
         }
     }
     p
+}
+
+/// One supplier's invoice in the books: a bill, or a part of an expense claim.
+struct Invoice<'d> {
+    doc: &'d Reported,
+    gstin: Option<&'d str>,
+    reference: Option<SupplierRef>,
+    parts: Parts,
+    /// Whether it is of an earlier return.
+    late: bool,
+}
+
+/// The invoices of a purchase. What a claim holds without its supplier's invoice
+/// went to cost, so there is nothing of it to look for.
+fn invoices<'d>(doc: &'d Reported, late: bool, decisions: &Decisions) -> Vec<Invoice<'d>> {
+    let records = || doc.records.iter().map(|x| &x.record);
+    let suppliers: BTreeSet<Option<&SupplierInvoice>> =
+        records().map(|r| r.supplier.as_ref()).collect();
+    suppliers
+        .into_iter()
+        .map(|supplier| {
+            let mut parts = parts_of(records().filter(|r| r.supplier.as_ref() == supplier));
+            let (gstin, reference) = match supplier {
+                Some(s) => {
+                    let reference = SupplierRef {
+                        number: s.number.clone(),
+                        date: s.date,
+                    };
+                    (Some(s.gstin.as_str()), Some(reference))
+                }
+                None => (doc.gstin.as_deref(), decisions.supplier_ref(doc)),
+            };
+            if doc.is_claim && supplier.is_none() && parts.ordinary == parts.blocked {
+                (parts.ordinary, parts.blocked) = Default::default();
+            }
+            Invoice {
+                doc,
+                gstin,
+                reference,
+                parts,
+                late,
+            }
+        })
+        .collect()
 }
 
 struct Rows<'s> {
@@ -293,6 +343,18 @@ fn compared(doc: &Reported, kind: RowKind, books: Heads) -> Compared {
     }
 }
 
+/// A purchase on its own supplier's invoice. A claim's party did not supply it,
+/// and the name of who did is only on the statement.
+fn bill_line(i: &Invoice<'_>) -> Compared {
+    let mut line = compared(i.doc, RowKind::Invoice, i.parts.ordinary);
+    line.reference = i.reference.clone();
+    if i.doc.is_claim {
+        line.gstin = i.gstin.map(str::to_string);
+        line.supplier = String::new();
+    }
+    line
+}
+
 /// Compare the purchases of a period, and the bills that still wait, with the
 /// statements, and work out the credit.
 pub fn reconcile(input: &Purchases<'_>) -> Reconciled {
@@ -333,27 +395,33 @@ pub fn reconcile(input: &Purchases<'_>) -> Reconciled {
     }
     let attested = !decisions.claim_no_credit && decisions.is_attested();
     let mut rows = Rows::of(input);
-    // Each bill with whether it is of an earlier return.
-    let bills: Vec<(&Reported, Option<SupplierRef>, bool)> = documents
+    let bought: Vec<Invoice<'_>> = documents
         .iter()
         .map(|d| (d, false))
         .chain(earlier.iter().map(|d| (d, true)))
         .filter(|(d, _)| d.kind == DocKind::Bill)
-        .map(|(d, late)| (d, decisions.supplier_ref(d), late))
+        .flat_map(|(d, late)| invoices(d, late, decisions))
         .collect();
-    let key_of = |d: &Reported, r: &Option<SupplierRef>| -> Option<Key> {
-        let gstin = d.gstin.as_deref().filter(|g| *g != own_gstin)?;
-        let r = r.as_ref()?;
+    let key_of = |i: &Invoice<'_>| -> Option<Key> {
+        let gstin = i.gstin.filter(|g| *g != own_gstin)?;
+        let r = i.reference.as_ref()?;
         Some(key(gstin, &r.number, r.date, false))
     };
     let mut copies: HashMap<Key, usize> = HashMap::new();
-    for k in bills.iter().filter_map(|(d, r, _)| key_of(d, r)) {
+    for k in bought.iter().filter_map(key_of) {
         *copies.entry(k).or_default() += 1;
     }
 
     let mut waiting = false;
-    for (doc, reference, late) in &bills {
-        let p = parts(doc);
+    for invoice_of in &bought {
+        let Invoice {
+            doc,
+            gstin,
+            reference,
+            parts: p,
+            late,
+        } = invoice_of;
+        let wanted = key_of(invoice_of);
         let about = |e: Exception| e.about(doc.header_id, &doc.number);
         if (p.ordinary + p.own).is_zero() {
             continue;
@@ -372,12 +440,11 @@ pub fn reconcile(input: &Purchases<'_>) -> Reconciled {
                     ),
                 )));
                 if !p.ordinary.is_zero() {
-                    let mut line = compared(doc, RowKind::Invoice, p.ordinary);
+                    let mut line = bill_line(invoice_of);
                     line.outcome = Outcome::CreditTimeLimitPassed;
-                    line.reference = reference.clone();
                     line.claim_by = Some(last);
                     // Its row is not one the books lack.
-                    if let Some((month, row)) = key_of(doc, reference).and_then(|k| rows.take(&k)) {
+                    if let Some((month, row)) = wanted.as_ref().and_then(|k| rows.take(k)) {
                         line.statement = Some(row.tax);
                         line.month = Some(month.to_string());
                     }
@@ -427,8 +494,7 @@ pub fn reconcile(input: &Purchases<'_>) -> Reconciled {
         if p.ordinary.is_zero() {
             continue;
         }
-        let mut line = compared(doc, RowKind::Invoice, p.ordinary);
-        line.reference = reference.clone();
+        let mut line = bill_line(invoice_of);
         line.claim_by = Some(last);
         if *late {
             line.outcome = Outcome::WaitingForSupplier;
@@ -440,24 +506,24 @@ pub fn reconcile(input: &Purchases<'_>) -> Reconciled {
                  claims no credit.",
             )));
         }
-        let wanted = key_of(doc, reference);
         let twice = wanted
             .as_ref()
             .is_some_and(|k| copies.get(k).copied() > Some(1));
         if twice {
-            line.reason = Some("Another bill has the same supplier and number.".into());
+            line.reason = Some("Another purchase has the same supplier and number.".into());
             out.exceptions.push(about(Exception::warning(
                 "duplicate_supplier_reference",
-                "Two bills carry this supplier's number and date. Neither claims credit.",
+                "Two purchases, bills or expense claims, carry this supplier's number and date. \
+                 Neither claims credit.",
             )));
-        } else if doc.gstin.as_deref() == Some(own_gstin) {
+        } else if *gstin == Some(own_gstin) {
             line.reason = Some("The supplier has your own GSTIN.".into());
         } else if wanted.as_ref().is_some_and(|k| taken.contains(k)) {
             line.reason = Some("An earlier return claimed this supplier invoice.".into());
             out.exceptions.push(about(Exception::warning(
                 "credit_already_claimed",
                 "A filed return has already taken the credit of this supplier invoice for \
-                 another bill, so it is not claimed again.",
+                 another purchase, so it is not claimed again.",
             )));
         } else if wanted.as_ref().is_some_and(|k| rows.is_ambiguous(k)) {
             line.reason = Some("The statements list this supplier invoice twice.".into());
@@ -465,6 +531,9 @@ pub fn reconcile(input: &Purchases<'_>) -> Reconciled {
             line.statement = Some(row.tax);
             line.month = Some(month.to_string());
             line.kind = row.kind;
+            if line.supplier.is_empty() {
+                line.supplier = row.supplier.clone().unwrap_or_default();
+            }
             line.reason = difference(p.ordinary, false, row);
             line.outcome = if line.reason.is_some() {
                 Outcome::AmountMismatch

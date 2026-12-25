@@ -13,6 +13,7 @@ import { ApiError, type MediaObject } from "@finops/api-client";
 import { uuid } from "./attempt-key";
 import { readAccessToken } from "./auth";
 import type { PickedDocument } from "./documents";
+import type { Bought } from "./purchase-facts";
 
 const KEY = "ledgermind.device_drafts";
 
@@ -24,6 +25,8 @@ export interface ExpenseDraft {
   accountId: string;
   vendorId: string;
   memo: string;
+  /** Missing from drafts kept before an expense had tax. */
+  bought?: Bought;
   receipt: {
     file: PickedDocument;
     media?: MediaObject;

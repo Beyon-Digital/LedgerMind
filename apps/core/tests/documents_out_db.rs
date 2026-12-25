@@ -561,6 +561,19 @@ enum LinkState {
     Unknown,
     Forged,
     Voided,
+    Suspended,
+}
+
+/// Suspend a workspace or open it again, as an operator does.
+async fn set_status(w: &World, tenant: Uuid, status: &str) {
+    w.registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.legal_entity_directory SET status = '{status}' \
+             WHERE tenant_id = '{tenant}'"
+        ))
+        .await
+        .expect("workspace status");
 }
 
 /// Property 28: one answer for every closed link.
@@ -589,6 +602,7 @@ async fn property_28_every_closed_link_looks_the_same() {
         Just(LinkState::Unknown),
         Just(LinkState::Forged),
         Just(LinkState::Voided),
+        Just(LinkState::Suspended),
     ];
     check((state, 0usize..86), async |(state, at)| {
         let header = w.invoice(b, party, "1180").await;
@@ -620,11 +634,18 @@ async fn property_28_every_closed_link_looks_the_same() {
                 token.replace_range(at..=at, other);
             }
             LinkState::Voided => w.void(b, header).await,
+            LinkState::Suspended => set_status(&w, b.tenant, "SUSPENDED").await,
         }
         if !matches!(state, LinkState::Live) {
             for (method, rest) in [("GET", ""), ("GET", "/pdf"), ("POST", "/stop-reminders")] {
                 let seen = w.seen(method, &token, rest).await;
                 assert_eq!(seen, malformed, "{state:?} {method} {rest}");
+            }
+            if matches!(state, LinkState::Suspended) {
+                // Open again, the same link opens again.
+                set_status(&w, b.tenant, "ACTIVE").await;
+                let page = w.public("GET", &token, "").await;
+                assert_eq!(page.status, StatusCode::OK, "{}", page.json());
             }
             return;
         }

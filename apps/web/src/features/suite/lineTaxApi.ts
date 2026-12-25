@@ -68,6 +68,8 @@ export interface DraftTaxPatch {
   lines?: JsonRecord[];
   tax_date?: string;
   place_of_supply?: { value: string; reason?: string };
+  /** One of the workspace's own GSTINs; `auto` takes an earlier choice back. */
+  tax_registration_id?: string;
   /** What a person says about reverse charge, tax withheld or tax collected. */
   tax_inputs?: DocumentTaxInputs;
 }
@@ -86,6 +88,7 @@ export async function saveDraftTax(
     ...(patch.lines ? { lines: patch.lines } : {}),
     ...(patch.tax_date ? { tax_date: patch.tax_date } : {}),
     ...(patch.place_of_supply ? { place_of_supply: patch.place_of_supply } : {}),
+    ...(patch.tax_registration_id ? { tax_registration_id: patch.tax_registration_id } : {}),
     ...(patch.tax_inputs ? { tax_inputs: patch.tax_inputs as unknown as JsonRecord } : {}),
   };
   const headers = target.bookId ? { "x-book-id": target.bookId, ...options.headers } : undefined;

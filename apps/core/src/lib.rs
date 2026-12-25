@@ -30,6 +30,7 @@ pub mod render;
 pub mod tax;
 pub mod vault;
 pub mod workspaces;
+mod xml_limits;
 
 use std::sync::Arc;
 

@@ -1,6 +1,7 @@
 import { financeV2Api, unwrapV2Read } from "./finance-v2";
 import type { JsonRecord, JsonValue } from "./finance-v2";
 import { requestJson } from "./http";
+import type { DocumentGstRegistration } from "./gst-returns";
 import type { IndiaDraftTaxHeader, LineInputCredit } from "./india-tax";
 import type { CallOptions } from "./http";
 
@@ -296,6 +297,8 @@ export interface DraftTaxHeader extends Partial<IndiaDraftTaxHeader> {
     reason: string;
     set_by: string;
   } | null;
+  /** Which of the workspace's GSTINs it belongs to; only when it has several. */
+  registration?: DocumentGstRegistration | null;
 }
 
 /** One calculated draft line with its tax settlement. Money is exact text. */

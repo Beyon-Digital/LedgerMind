@@ -56,6 +56,7 @@ describe("Back", () => {
     ["/app/tools/reports/budgets", "/app/tools/reports"],
     ["/app/setup/import", "/app/setup"],
     ["/app/setup/import/i1", "/app/setup/import"],
+    ["/app/tools/tax/returns/r1/gstr1/2026-11", "/app/tools/tax"],
     ["/app/tools/reports/budgets/b1", "/app/tools/reports/budgets"],
     ["/app/settings", "/app/home"],
     ["/app/tools/journal", "/app/tools/accounting"],

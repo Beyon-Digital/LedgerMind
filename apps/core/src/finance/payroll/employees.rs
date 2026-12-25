@@ -366,13 +366,16 @@ pub const EMPLOYEES: &str = "SELECT e.employee_id::text AS employee_id, e.employ
         b.account_display AS bank_account, \
         CASE WHEN r.beneficiary_id IS NULL THEN 'no_bank_details' \
              WHEN b.status <> 'ACTIVE' THEN 'payee_retired' \
-             WHEN b.secret_ref !~ '^bds_[0-9a-f]{32}$' THEN 'payee_details_not_in_vault' \
+             WHEN k.secret_ref IS NULL THEN 'payee_details_not_in_vault' \
+             WHEN k.account_display <> b.account_display THEN 'payee_account_mismatch' \
         END AS bank_problem \
    FROM payroll_employees e \
    JOIN parties p ON p.party_id = e.party_id \
    JOIN LATERAL (SELECT x.* FROM payroll_employee_revisions x \
                   WHERE x.employee_id = e.employee_id ORDER BY x.revision DESC LIMIT 1) r ON TRUE \
    LEFT JOIN beneficiary_details b ON b.beneficiary_id = r.beneficiary_id \
+   LEFT JOIN bank_detail_secrets k ON k.secret_ref = b.secret_ref \
+         AND k.entity_id = b.entity_id AND k.retired_at IS NULL \
   WHERE e.entity_id = $1::uuid ORDER BY e.employee_code";
 
 /// The employees as the register's checks need them.

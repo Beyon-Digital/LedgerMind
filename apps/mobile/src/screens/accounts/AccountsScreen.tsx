@@ -93,7 +93,6 @@ function NewAccountSheet({
     <Sheet
       open={open}
       title="New account"
-      subtitle="Adds a live account to the chart of accounts."
       onClose={onClose}
       footer={
         <>

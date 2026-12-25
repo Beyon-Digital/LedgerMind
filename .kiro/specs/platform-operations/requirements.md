@@ -136,7 +136,7 @@ Words: a **record** is one call to a model: what was asked, what came back, who 
 
 14.1 WHEN a model is called for a workspace THEN the system SHALL store the whole request as text and, once it arrives, the whole answer, encrypted, in that workspace's own storage.
 14.2 WHEN the relay forwards a call THEN the system SHALL store the request and the answer, encrypted, under the account that made it. A relayed call names no workspace.
-14.3 A file sent with a request SHALL be recorded by its type, size and digest, not by its contents.
+14.3 A file sent with a request SHALL be recorded by its type, size and digest, not by its contents. A file is what a message carries in the place of one and is encoded as one; text that only looks like a file SHALL be recorded as it was sent.
 14.4 Each workspace and each account SHALL have its own encryption key, itself encrypted with the platform's master key. A record moved to another workspace, or changed, SHALL NOT open.
 14.5 WHILE recording is required THEN a call whose request cannot be recorded SHALL be refused before it is sent, and an answer that cannot be recorded SHALL be withheld and the call reported as failed.
 14.6 Recording SHALL be required unless an operator has chosen otherwise, or no master key was ever set up. IF a master key is set but cannot be used THEN calls SHALL be refused.
@@ -167,6 +167,7 @@ Words: a **record** is one call to a model: what was asked, what came back, who 
 17.2 WHEN a check finds a category at or above its score THEN the system SHALL put an item in the operators' queue. It SHALL hold the categories and scores and SHALL NOT hold any text.
 17.3 WHILE requests are blocked THEN a flagged request SHALL NOT be sent to the model. WHILE answers are blocked THEN a flagged answer SHALL NOT be shown, and no answer SHALL be shown before it was checked.
 17.4 IF content cannot be checked WHILE it is being blocked THEN the call SHALL be refused. WHILE it is only flagged THEN the call SHALL go on.
+17.5 A check of a workspace's request SHALL read the person's own last words. A check of a relayed request SHALL read every text of every message in it, whatever role each message claims.
 
 ### 18. Moderation
 

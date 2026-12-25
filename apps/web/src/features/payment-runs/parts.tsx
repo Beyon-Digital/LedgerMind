@@ -1,7 +1,8 @@
 //! Pieces the payment run screens share.
 
 import { useQuery } from "@tanstack/react-query";
-import type { VendorTotal } from "@finops/api-client";
+import type { PaymentRunCandidate, VendorTotal } from "@finops/api-client";
+import { TriangleAlert } from "@finops/ui/icons";
 import { SectionTitle } from "@finops/ui/primitives";
 
 import { getCapabilityScope } from "../../lib/preferences";
@@ -27,6 +28,31 @@ export function useMay(): (capability: string) => boolean {
     staleTime: stale.tenants,
   });
   return (capability) => scope.data?.granted_capabilities.includes(capability) ?? true;
+}
+
+type Payee = Pick<
+  PaymentRunCandidate,
+  "party_name" | "payee_account" | "payee_name" | "payee_name_differs"
+>;
+
+/** The account and the name the bank file states for a payee. A name that is
+ * the vendor's own needs no second mention; another one is said plainly. */
+export function PayeeWords({ payee }: { payee: Payee }): React.JSX.Element | null {
+  const { payee_account: account, payee_name: name } = payee;
+  if (!account && !name) return null;
+  return (
+    <span className="flex min-w-0 flex-col gap-1">
+      <span className="break-words text-sm text-text-2">
+        {["To", name, account].filter(Boolean).join(" ")}
+      </span>
+      {name && payee.payee_name_differs ? (
+        <span className="flex items-start gap-1 text-sm font-medium text-text">
+          <TriangleAlert aria-hidden="true" className="mt-px size-4 shrink-0 stroke-icon" />
+          <span className="min-w-0 break-words">This name isn’t the vendor’s</span>
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 /** What each vendor gets. */

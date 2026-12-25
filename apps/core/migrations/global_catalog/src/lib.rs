@@ -34,6 +34,7 @@ mod m20261225_000035_moderation;
 mod m20261225_000036_ai_blocks;
 mod m20261225_000038_workspace_access;
 mod m20261225_000039_workspace_access_log;
+mod m20261225_000045_firm_handover;
 
 use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
 
@@ -75,6 +76,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000036_ai_blocks::Migration),
             Box::new(m20261225_000038_workspace_access::Migration),
             Box::new(m20261225_000039_workspace_access_log::Migration),
+            Box::new(m20261225_000045_firm_handover::Migration),
         ]
     }
 }

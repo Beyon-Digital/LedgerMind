@@ -57,7 +57,9 @@ all tables in one `REPEATABLE READ, READ ONLY` transaction, then documents about
 whose lease was lost cannot finish, and file names are fixed, so a repeated step
 writes the same files. Five failures in a row end the export as failed.
 
-Tables are CSV with every value as Postgres prints it, so amounts stay exact.
+Tables are CSV with every value as Postgres prints it, so amounts stay exact. Text
+that a spreadsheet would run as a formula, or that starts with `'`, has one `'`
+added in front: taking one leading `'` off gives every value back.
 Tables are found from the schema, so a new table is exported without being
 listed. Binary columns and the columns and tables in `exports::SECRET_*` are left
 out; the manifest names them. Files are ZIP without compression, written by
@@ -118,7 +120,7 @@ added.
 4. Narrowing a context by token scopes never adds a capability, for built-in and custom roles alike. (1.3)
 5. The duty report names exactly the rules whose capabilities are all held. (2.1)
 6. No key can be given a refused capability, and every floor or excluded operation is refused to a key. (4.2, 4.3)
-7. A ZIP lists back every file with its bytes, and a CSV parses back to the same values. (3.2)
+7. A ZIP lists back every file with its bytes, and a CSV parses back to the same values once one leading `'` is taken off; no field would run as a formula. (3.2, 3.7)
 8. A signature verifies for its own time, body and secret only. (5.3)
 9. Waits never shrink, and the eighth failure is the last. (5.4)
 10. A key never gets more than its rate in any minute, and the wait it is told is enough. (4.7)

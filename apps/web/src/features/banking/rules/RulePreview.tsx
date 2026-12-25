@@ -10,10 +10,12 @@ import { Button, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitiv
 import { stale } from "../../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../../lib/ui-hooks";
 import { inWords } from "../../common/list";
+import { whyWords } from "../../india/PurchaseCredit";
 import { refusalWords } from "../entryWords";
 import { previewRule, ruleKeys } from "./api";
 
 const PAUSE_MS = 300;
+const PROBLEM = "Lines filed by this rule would be refused. Check the vendor and the tax code.";
 
 /** `value`, once it has stopped changing. */
 function useSettled<T>(value: T): T {
@@ -52,6 +54,7 @@ export function RulePreview({
   const looked = pages.reduce((sum, page) => sum + page.scanned, 0);
   const waiting = candidate !== settled || preview.isPlaceholderData;
   const more = preview.hasNextPage;
+  const credit = pages[0]?.input_credit ?? null;
 
   return (
     <section
@@ -86,6 +89,13 @@ export function RulePreview({
                     more ? `the newest ${lines(looked)}` : lines(looked)
                   } to review`}
           </p>
+          {credit ? (
+            <p className="m-0 text-sm text-text">
+              {"problem" in credit
+                ? refusalWords(credit.problem, PROBLEM)
+                : `GST: ${whyWords(credit.why, credit.input_credit)}`}
+            </p>
+          ) : null}
           {matched.length > 0 ? (
             <ul
               aria-label="Matching lines"

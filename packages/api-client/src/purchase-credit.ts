@@ -3,8 +3,10 @@
 //! saved, what an issued bill claimed, and the tax a vendor advance would
 //! withhold. Money is a decimal string with four digits, never a number.
 //!
-//! `purchases.expense.record` and `banking.line.categorize` take the fields of
-//! {@link PurchaseFacts} beside their own. A bank rule takes `catalog_item_id` or
+//! `purchases.expense.record`, `banking.line.categorize` and each line of
+//! `expenses.claim.register` take the fields of {@link PurchaseFacts} beside
+//! their own. A claim's line also takes `supplier_invoice`
+//! ({@link SupplierInvoice}). A bank rule takes `catalog_item_id` or
 //! `hsn_sac`, never `itc_override`: whoever files a line decides that line.
 
 import { unwrapV2Read } from "./finance-v2";
@@ -31,6 +33,16 @@ export interface PurchaseFacts {
   } | null;
 }
 
+/** The supplier's own invoice behind a line of an expense claim, all of it or
+ * none. Without it the line's tax goes to cost, because nothing else finds it in
+ * GSTR-2B. */
+export interface SupplierInvoice {
+  gstin: string;
+  number: string;
+  /** `YYYY-MM-DD`, not after the claim's report date. */
+  date: string;
+}
+
 /** Why the tax is claimed or goes to cost. */
 export type CreditWhy =
   /** There is no tax. */
@@ -41,6 +53,8 @@ export type CreditWhy =
   | "NO_RULE_BLOCKS"
   /** To cost: a rule blocks it, `input_credit.reason` says which. */
   | "RULE"
+  /** To cost: a claim's line without its {@link SupplierInvoice}. */
+  | "NO_SUPPLIER_INVOICE"
   /** Nobody has said what was bought, or the code is too short to tell. */
   | "UNDECIDED"
   | "COMPOSITION"
@@ -139,6 +153,8 @@ const WHY_WORDS: Record<CreditWhy, string> = {
   NOT_CHECKED: "Claimed. The tax registration has no credit rules to check.",
   NO_RULE_BLOCKS: "Claimed as input credit.",
   RULE: "Added to the cost: this kind of purchase cannot be claimed.",
+  NO_SUPPLIER_INVOICE:
+    "Added to the cost. To claim it, enter the supplier's GSTIN, invoice number and date.",
   UNDECIDED:
     "Added to the cost until you say what was bought. Choose an item or enter its HSN or SAC code.",
   COMPOSITION: "Added to the cost: the composition scheme claims nothing.",
@@ -216,6 +232,23 @@ export const purchaseCredit = {
     options: CallOptions = {},
   ): Promise<LinePreview> =>
     ask<LinePreview>("banking/preview_line", { ...input }, options),
+
+  /** What a line of `expenses.claim.register` would claim. */
+  previewClaimLine: (
+    input: PurchaseFacts & {
+      /** Who is owed the money: the employee, or the card provider. */
+      party_id: UuidString;
+      /** The claim's report date. */
+      report_date: string;
+      currency: string;
+      /** The amount on the receipt, tax included. */
+      amount: MoneyString;
+      tax_code?: string | null;
+      supplier_invoice?: SupplierInvoice | null;
+    },
+    options: CallOptions = {},
+  ): Promise<PurchasePreview> =>
+    ask<PurchasePreview>("expenses/preview_claim_line", { ...input }, options),
 
   /** What became of the tax on an issued bill or debit note, line by line. */
   issued: (

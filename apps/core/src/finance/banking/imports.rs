@@ -331,12 +331,14 @@ pub async fn parse(
     }
 
     let content = import_content(tx, import_id).await?;
-    let report = parsers::parse(
-        &import.parser_name,
-        import.parser_version,
-        &content,
-        &import.mapping,
-    )?;
+    // A few megabytes take a while to read: on a thread of its own, so that the
+    // other requests this runtime serves go on.
+    let (name, version) = (import.parser_name.clone(), import.parser_version);
+    let mapping = import.mapping.clone();
+    let report =
+        tokio::task::spawn_blocking(move || parsers::parse(&name, version, &content, &mapping))
+            .await
+            .map_err(|_| BankingError::dependency("statement_reader_stopped"))??;
 
     let mut parsed = 0i64;
     let mut malformed = 0i64;

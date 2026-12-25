@@ -14,11 +14,14 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::finance::commands::uow::Invocation;
-use crate::finance::commercial::master_data::types::{BeneficiaryStatus, PartyRoleKind};
+use crate::finance::commercial::master_data::types::{
+    BeneficiaryDetail, BeneficiaryStatus, PartyRoleKind,
+};
 use crate::finance::commercial::master_data::{beneficiaries, parties};
 use crate::finance::jobs::types::Lease;
 use crate::finance::jobs::{effects, NewExternalEffect};
 use crate::finance::payables;
+use crate::finance::vault;
 use crate::finance::workflow::approval::{self, DecideOutcome};
 use crate::finance::workflow::types::NewWorkItem;
 use crate::finance::workflow::types::{
@@ -116,12 +119,9 @@ pub async fn prepare(
 
     // Party role + beneficiary pin — the payee's current revision is
     // bound into the digest AND the approval.
-    require_vendor(tx, &entity, &spec.party_id).await?;
-    let ben = beneficiaries::get(tx, spec.beneficiary_id)
-        .await
-        .map_err(SettlementError::from)?
-        .ok_or_else(|| SettlementError::not_found("beneficiary_details", spec.beneficiary_id))?;
-    if ben.entity_id != entity || ben.party_id != spec.party_id {
+    let vendor_name = require_vendor(tx, &entity, &spec.party_id).await?;
+    let ben = payee(tx, entity, spec.beneficiary_id).await?;
+    if ben.party_id != spec.party_id {
         return Err(SettlementError::not_found(
             "beneficiary_details",
             spec.beneficiary_id,
@@ -130,6 +130,19 @@ pub async fn prepare(
     if ben.status != BeneficiaryStatus::Active {
         return Err(SettlementError::forbidden("beneficiary_inactive"));
     }
+    // What a payment file will call the payee, for the approver to see. A
+    // sandbox payment never reaches a file, so nothing is opened for it.
+    let payee_name = match spec.connector {
+        IntentConnector::Live => {
+            let key = vault::required_key()?;
+            let details = vault::opened(tx, &key, entity, &ben.secret_ref).await?;
+            if vault::mask(&details.account_number) != ben.account_display {
+                return Err(SettlementError::forbidden(vault::ACCOUNT_MISMATCH));
+            }
+            Some(vault::name_in_file(&details, &vendor_name))
+        }
+        IntentConnector::Sandbox => None,
+    };
 
     let targets_json: Vec<Value> = targets
         .iter()
@@ -166,6 +179,12 @@ pub async fn prepare(
         "targets": preview_targets,
         "beneficiary_id": spec.beneficiary_id.to_string(),
         "beneficiary_revision": ben.current_revision,
+        "payee_account": ben.account_display,
+        "payee_name": payee_name,
+        "payee_name_differs": payee_name
+            .as_deref()
+            .is_some_and(|name| vault::names_differ(name, &vendor_name)),
+        "vendor_name": vendor_name,
         "funding_account_id": spec.funding_account_id.to_string(),
         "value_date": spec.value_date.to_db_string(),
         "connector": spec.connector.as_str(),
@@ -261,11 +280,29 @@ pub async fn prepare(
     })
 }
 
+/// The payee of a payment, held as it is until the transaction ends. Refused
+/// unless the account it shows is the one sealed behind it.
+async fn payee(
+    tx: &DatabaseTransaction,
+    entity: Uuid,
+    beneficiary_id: Uuid,
+) -> Result<BeneficiaryDetail, SettlementError> {
+    let ben = beneficiaries::get_for_share(tx, beneficiary_id)
+        .await?
+        .filter(|ben| ben.entity_id == entity)
+        .ok_or_else(|| SettlementError::not_found("beneficiary_details", beneficiary_id))?;
+    match vault::problem_of(tx, entity, &ben.secret_ref, &ben.account_display).await? {
+        Some(problem) => Err(SettlementError::forbidden(problem)),
+        None => Ok(ben),
+    }
+}
+
+/// The vendor's name.
 async fn require_vendor(
     tx: &DatabaseTransaction,
     entity: &Uuid,
     party_id: &Uuid,
-) -> Result<(), SettlementError> {
+) -> Result<String, SettlementError> {
     let party = parties::get(tx, *party_id)
         .await
         .map_err(SettlementError::from)?
@@ -279,7 +316,7 @@ async fn require_vendor(
     if !roles.iter().any(|r| r.role == PartyRoleKind::Vendor) {
         return Err(SettlementError::forbidden("party_role_required:VENDOR"));
     }
-    Ok(())
+    Ok(party.display_name)
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +367,18 @@ pub async fn approve(
 
     let decision = ApprovalStepDecision::parse(&spec.decision)
         .ok_or_else(|| SettlementError::forbidden("decision_invalid"))?;
+    // A rejection always goes through; an approval is of the payee as shown.
+    if decision == ApprovalStepDecision::Approve {
+        let ben = payee(tx, entity, intent.beneficiary_id).await?;
+        if ben.current_revision != intent.beneficiary_revision {
+            return Err(SettlementError::approval_stale("beneficiary_moved"));
+        }
+        if intent.connector == IntentConnector::Live
+            && !approval_row.impact_preview["payee_name"].is_string()
+        {
+            return Err(SettlementError::forbidden(vault::NAME_NOT_SHOWN));
+        }
+    }
     let out = approval::decide(tx, ctx, inv, &approval_id, decision, spec.reason.as_deref())
         .await
         .map_err(SettlementError::from)?;
@@ -498,17 +547,12 @@ pub async fn verify_and_consume(
         .ok_or_else(|| SettlementError::dependency("intent_effect_missing"))?;
 
     // Binding re-verified under the approval row's lock: digest +
-    // operation + source pin; beneficiary revision observed now.
+    // operation + source pin; the payee as it is now, locked so that it cannot
+    // change between this check and the money leaving.
+    let ben = payee(tx, intent.entity_id, intent.beneficiary_id).await?;
     let observed = ObservedFacts {
         source_version: None,
-        beneficiary_revision: Some(
-            beneficiaries::current_revision(tx, intent.beneficiary_id)
-                .await
-                .map_err(SettlementError::from)?
-                .ok_or_else(|| {
-                    SettlementError::not_found("beneficiary_details", intent.beneficiary_id)
-                })?,
-        ),
+        beneficiary_revision: Some(ben.current_revision),
     };
     let approval_row =
         approval::verify_binding(tx, ctx, inv, &approval_id, &intent.intent_digest, &observed)

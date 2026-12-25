@@ -305,40 +305,98 @@ pub fn key_state() -> KeyState {
 // What is recorded
 // ---------------------------------------------------------------------------
 
-/// Replace the contents of every file in a request by its size and digest. The
-/// file itself is kept where the person put it; a copy inside each model turn
-/// that mentions it would be many times its size.
+/// Replace the contents of every file in a request or an answer by its size and
+/// digest. The file itself is kept where the person put it; a copy inside each
+/// model turn that mentions it would be many times its size.
+///
+/// A file is what a message carries in the place of one, and is encoded as one.
+/// Anything else, whatever it looks like, is text, and stays as it was sent.
 pub fn without_files(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            let is_file = matches!(
-                map.get("type").and_then(Value::as_str),
-                Some("base64" | "raw")
-            );
-            if is_file {
-                if let Some(content) = map.remove("value") {
-                    map.insert("removed".into(), fingerprint(&content));
+    if let Some(messages) = value.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.iter_mut().for_each(files_of_message);
+    }
+    // A relayed answer in the provider's own shape; ours is a message itself.
+    if let Some(choices) = value.get_mut("choices").and_then(Value::as_array_mut) {
+        for message in choices.iter_mut().filter_map(|c| c.get_mut("message")) {
+            files_of_message(message);
+        }
+    }
+    files_of_message(value);
+}
+
+fn files_of_message(message: &mut Value) {
+    for place in ["content", "images"] {
+        if let Some(parts) = message.get_mut(place).and_then(Value::as_array_mut) {
+            parts.iter_mut().for_each(file_of_part);
+        }
+    }
+}
+
+fn file_of_part(part: &mut Value) {
+    let kind = part.get("type").and_then(Value::as_str).unwrap_or_default();
+    match kind {
+        "toolresult" | "tool_result" => files_of_message(part),
+        "image_url" => {
+            if let Some(url) = part.pointer_mut("/image_url/url") {
+                remove_data_url(url);
+            }
+        }
+        "file" => {
+            if let Some(data) = part.pointer_mut("/file/file_data") {
+                remove_data_url(data);
+            }
+        }
+        "input_audio" => {
+            if let Some(data) = part.pointer_mut("/input_audio/data") {
+                if data.as_str().is_some_and(is_base64) {
+                    *data = json!({ "removed": fingerprint(data) });
                 }
             }
-            map.values_mut().for_each(without_files);
         }
-        Value::Array(items) => items.iter_mut().for_each(without_files),
-        // An OpenAI-shaped request carries files as data URLs.
-        Value::String(text) if is_data_url(text) => {
-            let kind = text.split([';', ',']).next().unwrap_or("data:").to_string();
-            let content = Value::String(std::mem::take(text));
-            *value = json!({ "type": kind, "removed": fingerprint(&content) });
+        // The model client's own shape. A picture in an answer has no `type`.
+        "" | "image" | "audio" | "video" | "document" => {
+            let Some(data) = part.get_mut("data").and_then(Value::as_object_mut) else {
+                return;
+            };
+            let is_file = match (data.get("type").and_then(Value::as_str), data.get("value")) {
+                (Some("base64"), Some(Value::String(text))) => is_base64(text),
+                (Some("raw"), Some(Value::Array(bytes))) => bytes
+                    .iter()
+                    .all(|byte| byte.as_u64().is_some_and(|byte| byte <= 255)),
+                _ => false,
+            };
+            if is_file {
+                if let Some(content) = data.remove("value") {
+                    data.insert("removed".into(), fingerprint(&content));
+                }
+            }
         }
         _ => {}
     }
 }
 
-fn is_data_url(text: &str) -> bool {
-    text.starts_with("data:")
+/// An OpenAI-shaped request carries files as data URLs.
+fn remove_data_url(value: &mut Value) {
+    let kind = value
+        .as_str()
+        .and_then(|text| text.split_once(";base64,"))
+        .filter(|(kind, data)| {
+            kind.starts_with("data:")
+                && kind.len() <= 200
+                && !kind.contains(char::is_whitespace)
+                && is_base64(data)
+        })
+        .map(|(kind, _)| kind.split(';').next().unwrap_or(kind).to_string());
+    if let Some(kind) = kind {
+        *value = json!({ "type": kind, "removed": fingerprint(value) });
+    }
+}
+
+fn is_base64(text: &str) -> bool {
+    !text.is_empty()
         && text
-            .get(..200.min(text.len()))
-            .unwrap_or(text)
-            .contains(";base64,")
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_' | b'='))
 }
 
 fn fingerprint(content: &Value) -> Value {
@@ -351,8 +409,45 @@ fn fingerprint(content: &Value) -> Value {
     json!({ "encoded_bytes": bytes.len(), "sha256_of_encoded": hex })
 }
 
-/// The last thing the person said in a request, for a content check. Tool
-/// results and our own instructions are not theirs.
+/// What a content check reads of a recorded request.
+///
+/// In a workspace the request is ours but for the person's own words. A relayed
+/// one is the caller's from end to end, whatever role each message claims.
+pub fn checked_text(place: Place, request: &Value) -> String {
+    let messages = request.get("messages").unwrap_or(&Value::Null);
+    match place {
+        Place::Workspace(_) => last_words(messages),
+        Place::Account(_) => every_word(messages),
+    }
+}
+
+/// Every text in every message, the newest message first. Files were taken out
+/// before, and the names of a message's own parts say nothing.
+fn every_word(messages: &Value) -> String {
+    fn collect<'a>(value: &'a Value, words: &mut Vec<&'a str>) {
+        match value {
+            Value::String(text) => words.push(text),
+            Value::Array(items) => items.iter().for_each(|item| collect(item, words)),
+            Value::Object(map) => map
+                .iter()
+                .filter(|(name, _)| !matches!(name.as_str(), "role" | "type" | "removed"))
+                .for_each(|(_, item)| collect(item, words)),
+            _ => {}
+        }
+    }
+    let mut words = Vec::new();
+    match messages {
+        Value::Array(messages) => messages
+            .iter()
+            .rev()
+            .for_each(|message| collect(message, &mut words)),
+        other => collect(other, &mut words),
+    }
+    words.join("\n")
+}
+
+/// The last thing the person said in a request. Tool results and our own
+/// instructions are not theirs.
 pub fn last_words(messages: &Value) -> String {
     let Some(messages) = messages.as_array() else {
         return String::new();
@@ -415,7 +510,6 @@ async fn begin(
     place: Place,
     model: &str,
     request: &Value,
-    said: &str,
 ) -> Result<Call, Refusal> {
     if let Some(person) = caller.user_id {
         match moderation::is_blocked(&registry, person).await {
@@ -454,7 +548,7 @@ async fn begin(
         record,
         must,
     };
-    if let Err(refusal) = call.check_request(said).await {
+    if let Err(refusal) = call.check_request(&checked_text(place, request)).await {
         if let Some(record) = &call.record {
             let ended = store::finish(
                 &call.registry,
@@ -482,7 +576,6 @@ pub async fn relay_begin(
 ) -> Result<Call, Refusal> {
     let mut request = body.clone();
     without_files(&mut request);
-    let said = last_words(request.get("messages").unwrap_or(&Value::Null));
     let caller = Caller {
         user_id: Some(account),
         purpose: crate::copilot::metering::PURPOSE_RELAY,
@@ -494,7 +587,6 @@ pub async fn relay_begin(
         Place::Account(account),
         model,
         &request,
-        &said,
     )
     .await
 }

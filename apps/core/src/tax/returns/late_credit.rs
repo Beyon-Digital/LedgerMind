@@ -118,6 +118,25 @@ pub fn taken_by<'c>(rows: impl Iterator<Item = &'c Compared>) -> BTreeSet<Key> {
         .collect()
 }
 
+/// The supplier invoices a filed return claimed on each document. An expense
+/// claim can hold several, which reach GSTR-2B in their own months.
+pub type Claimed = BTreeSet<(Uuid, Key)>;
+
+/// An expense claim some of whose credit was taken, with what is left of it:
+/// the lines of supplier invoices no return has claimed. Tax the business
+/// assessed on itself needs no statement, so it is not looked for again.
+pub fn unclaimed(mut doc: Doc, claimed: &Claimed) -> Doc {
+    let id = doc.header_id;
+    doc.lines.retain(|line| {
+        !line.taxes.iter().any(|t| t.reverse_charge)
+            && line.supplier.as_ref().is_some_and(|s| {
+                let key = key(&s.gstin, &s.number, s.date, false);
+                !claimed.contains(&(id, key))
+            })
+    });
+    doc
+}
+
 /// Decisions of earlier reviews that still speak for a bill in this one: its
 /// supplier's number, and that a person left it out. This period's own review
 /// comes first.
@@ -166,6 +185,7 @@ pub async fn load(
         ]
     };
     if !filed.is_empty() {
+        let mut claimed = Claimed::new();
         for row in tx
             .query_all(stmt(
                 "SELECT r.value::text AS row \
@@ -184,7 +204,11 @@ pub async fn load(
             .map_err(CommandError::storage)?
         {
             let compared: Compared = parsed(&col::<String>(&row, "row")?, "reconciliation")?;
-            out.taken.extend(taken_by(std::iter::once(&compared)));
+            let taken = taken_by(std::iter::once(&compared));
+            if let Some(id) = compared.header_id {
+                claimed.extend(taken.iter().map(|k| (id, k.clone())));
+            }
+            out.taken.extend(taken);
         }
         out.waiting = waiting(
             tx,
@@ -194,6 +218,7 @@ pub async fn load(
             preferences,
             &filed,
             from,
+            &claimed,
         )
         .await?;
     }
@@ -210,12 +235,17 @@ pub async fn load(
         .iter()
         .chain(&out.waiting)
         .filter(|d| d.kind == DocKind::Bill)
-        .filter_map(|d| {
-            d.supplier_ref
+        .flat_map(|d| {
+            let own = d
+                .supplier_ref
                 .as_ref()
-                .or_else(|| decisions.supplier_refs.get(&d.header_id))
+                .or_else(|| decisions.supplier_refs.get(&d.header_id));
+            let of_lines = d.lines.iter().filter_map(|l| l.supplier.as_ref());
+            own.map(|r| &r.number)
+                .into_iter()
+                .chain(of_lines.map(|s| &s.number))
         })
-        .map(|r| r.number.trim().to_ascii_uppercase())
+        .map(|number| number.trim().to_ascii_uppercase())
         .collect();
     let mut values = base();
     values.push(month_text(period.start()).into());
@@ -256,6 +286,7 @@ pub async fn load(
 
 /// The bills of filed returns that still wait for their credit, when `period`
 /// is the first return open after theirs.
+#[allow(clippy::too_many_arguments)]
 async fn waiting(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
@@ -264,8 +295,10 @@ async fn waiting(
     preferences: &[Preference],
     filed: &BTreeSet<TaxPeriod>,
     from: NaiveDate,
+    claimed: &Claimed,
 ) -> Result<Vec<Doc>, CommandError> {
     let mut ids = Vec::new();
+    let mut partly = BTreeSet::new();
     for row in tx
         .query_all(stmt(
             "WITH filed AS ( \
@@ -279,14 +312,18 @@ async fn waiting(
              credited AS ( \
                  SELECT DISTINCT k.id FROM filed f \
                  CROSS JOIN LATERAL jsonb_object_keys(COALESCE(f.credits, '{}'::jsonb)) AS k(id)) \
-             SELECT d.header_id::text AS header_id, f.period_start, f.period_months \
+             SELECT d.header_id::text AS header_id, f.period_start, f.period_months, \
+                    c.id IS NOT NULL AS credited \
              FROM filed f \
              CROSS JOIN LATERAL unnest(f.document_ids) AS d(header_id) \
              JOIN commercial_headers_v2 h ON h.header_id = d.header_id \
                   AND h.entity_id = $1::uuid AND h.status = 'ISSUED' \
                   AND h.document_kind = 'BILL' \
              LEFT JOIN credited c ON c.id = d.header_id::text \
-             WHERE f.period_start >= $3 AND c.id IS NULL \
+             WHERE f.period_start >= $3 \
+               AND (c.id IS NULL OR EXISTS ( \
+                        SELECT 1 FROM commercial_lines_v2 l WHERE l.header_id = h.header_id \
+                        AND l.detail->'supplier_invoice' IS NOT NULL)) \
                AND EXISTS (SELECT 1 FROM commercial_line_taxes t \
                            WHERE t.header_id = h.header_id AND t.tax_amount > 0) \
              ORDER BY d.header_id",
@@ -304,17 +341,23 @@ async fn waiting(
             i64::from(col::<i32>(&row, "period_months")?),
         )?;
         if first_open(preferences, filed, &of, of.start())? == *period {
-            ids.push(uuid_of(&col::<String>(&row, "header_id")?, "header_id")?);
+            let id = uuid_of(&col::<String>(&row, "header_id")?, "header_id")?;
+            if col::<bool>(&row, "credited")? {
+                partly.insert(id);
+            }
+            ids.push(id);
         }
     }
-    books::load(
-        tx,
-        entity_id,
-        registration,
-        &[DocKind::Bill],
-        &Which::These(ids),
-    )
-    .await
+    let which = Which::These(ids);
+    let docs = books::load(tx, entity_id, registration, &[DocKind::Bill], &which).await?;
+    Ok(docs
+        .into_iter()
+        .map(|d| match partly.contains(&d.header_id) {
+            true => unclaimed(d, claimed),
+            false => d,
+        })
+        .filter(|d| !d.lines.is_empty())
+        .collect())
 }
 
 #[cfg(test)]

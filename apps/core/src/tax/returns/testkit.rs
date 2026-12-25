@@ -177,6 +177,7 @@ pub fn doc(n: usize, g: &DocGen) -> Doc {
                 is_service: Some(true),
                 category: l.category.map(str::to_string),
                 taxes,
+                supplier: None,
             }
         })
         .collect();
@@ -235,6 +236,7 @@ pub fn doc(n: usize, g: &DocGen) -> Doc {
             number: format!("S/{n}"),
             date: at(g.issued),
         }),
+        is_claim: false,
         derived: BTreeSet::new(),
         lines,
     }

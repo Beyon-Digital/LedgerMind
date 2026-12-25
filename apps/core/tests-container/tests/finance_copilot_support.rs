@@ -188,6 +188,33 @@ pub async fn scripted_engine_probe(
     )
 }
 
+/// Whether each text reached the model, and only inside the answers of tools:
+/// never as a rule, a request or the model's own words.
+pub fn shown_only_as_data(model: &dsir::TestCompletionModel, texts: &[&str]) -> Result<(), String> {
+    let request = model.last_request().ok_or("the model saw no request")?;
+    let rules = request.preamble.unwrap_or_default();
+    for text in texts {
+        if rules.contains(text) {
+            return Err(format!("the rules say {text}"));
+        }
+        let mut shown = false;
+        for message in request.chat_history.iter() {
+            let said = format!("{message:?}");
+            if !said.contains(text) {
+                continue;
+            }
+            if !said.contains("ToolResult") {
+                return Err(format!("{text} was shown outside a tool's answer: {said}"));
+            }
+            shown = true;
+        }
+        if !shown {
+            return Err(format!("{text} never reached the model"));
+        }
+    }
+    Ok(())
+}
+
 pub fn req(mode: &str, message: &str) -> StartRunRequest {
     StartRunRequest {
         message: message.to_string(),

@@ -199,10 +199,14 @@ fn actor_id(admin: &AdminPrincipal) -> Result<Uuid, AdminError> {
         .map_err(|_| AdminError::Internal("operator subject is not a uuid".to_string()))
 }
 
-/// The flagged text: the person's last words, or the answer.
-fn excerpt_of(surface: &str, record: &store::Opened) -> String {
-    let text = if surface == moderation::PROMPT {
-        ai_records::last_words(record.request.get("messages").unwrap_or(&JsonValue::Null))
+/// The flagged text: what was checked of the request, or the answer.
+fn excerpt_of(item: &Item, record: &store::Opened) -> String {
+    let text = if item.surface == moderation::PROMPT {
+        let place = match (item.tenant_id, item.user_id) {
+            (None, Some(account)) => Place::Account(account),
+            (tenant, _) => Place::Workspace(tenant.unwrap_or_default()),
+        };
+        ai_records::checked_text(place, &record.request)
     } else {
         let answer = record.answer.as_ref().unwrap_or(&JsonValue::Null);
         match answer.pointer("/choices/0/message/content") {
@@ -288,12 +292,11 @@ pub async fn open(
     )
     .await?;
     let opened = fetch(registry, &item, operator, &reason).await?;
+    let excerpt = opened.as_ref().map(|record| excerpt_of(&item, record));
     let mut view = item.json;
     // No text: the call was not recorded, or its record is no longer kept.
-    view["excerpt_available"] = json!(opened.is_some());
-    view["excerpt"] = json!(opened
-        .map(|record| excerpt_of(&item.surface, &record))
-        .unwrap_or_default());
+    view["excerpt_available"] = json!(excerpt.is_some());
+    view["excerpt"] = json!(excerpt.unwrap_or_default());
     Ok(Json(view))
 }
 

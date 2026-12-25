@@ -35,6 +35,11 @@
 //! day with nothing overdue completes the job (`nothing_due`). A day with
 //! something overdue starts the run and raises its review work item.
 //!
+//! The GST return operator's daily job is another: it makes no run at all. It
+//! raises the day's reminders and queues one job for each return to prepare
+//! (`tax::returns::operator`). Each of those is an ordinary first job whose run
+//! makes one gated write of its own before a model sees it (`Inner::prepare`).
+//!
 //! No transaction is held across a model call: the lane's own reads and the
 //! runner's calls are each short, and the long part is a provider request with
 //! nothing open.
@@ -52,10 +57,12 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::config::AgentRunSettings;
 use crate::copilot::conversations::dispatch;
-use crate::copilot::conversations::runner::RunnerEngine;
+use crate::copilot::conversations::runner::{OwnWrite, RunnerEngine};
 use crate::copilot::conversations::store;
 use crate::copilot::conversations::sweep::{self, Exceptions, SweepError};
-use crate::copilot::conversations::types::{error_code, Run, RunStatus, TriggerKind};
+use crate::copilot::conversations::types::{
+    error_code, ProposalStatus, Run, RunStatus, TriggerKind,
+};
 use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{open_routing_target, ResolvedExecutionContext, ResolvedRoute};
@@ -65,6 +72,8 @@ use crate::finance::copilot::enterprise::{self, DailySubject, Trigger};
 use crate::finance::jobs::host::{LaneReport, PerEntityLane};
 use crate::finance::jobs::queue::{self, AGENT_RUN_HANDLER};
 use crate::finance::jobs::{ClaimSpec, Failure, FailureClass, JobRow, JobsError, Lease};
+use crate::tax::returns::calendar::today_ist;
+use crate::tax::returns::operator::{self, ReturnSubject};
 
 /// How long a claimed `agent.run` lease lasts without a heartbeat.
 pub const LEASE_MS: i64 = 60_000;
@@ -192,6 +201,7 @@ fn trigger_kind_of(trigger: Trigger) -> TriggerKind {
         Trigger::DocumentRegistered => TriggerKind::DocumentRegistered,
         Trigger::BankImportCommitted => TriggerKind::BankImportCommitted,
         Trigger::DailySweep => TriggerKind::DailySweep,
+        Trigger::TaxReturnPrep => TriggerKind::TaxReturnPrep,
     }
 }
 
@@ -1023,6 +1033,36 @@ impl Inner {
             }
         }
 
+        // The return operator's daily job plans the day and makes no run.
+        if let (TriggerKind::TaxReturnPrep, None, Some(subject)) = (kind, &existing, &first) {
+            if DailySubject::parse(subject).is_some() {
+                return match self.plan_returns(scope, &person_ctx, automation_id).await {
+                    Ok(result) => JobOutcome::Complete(result),
+                    Err(SweepError::Forbidden(why)) => {
+                        tracing::warn!(job_id = %job.job_id, "agent.run tax read refused: {why}");
+                        self.unauthorized(
+                            scope,
+                            job,
+                            existing,
+                            first,
+                            automation_id,
+                            kind,
+                            person,
+                            entry,
+                        )
+                        .await
+                    }
+                    Err(SweepError::Unavailable(why)) => {
+                        tracing::warn!(job_id = %job.job_id, "agent.run tax pass failed: {why}");
+                        JobOutcome::Fail(retryable("tax_return_pass"))
+                    }
+                };
+            }
+            if ReturnSubject::parse(subject).is_none() {
+                return JobOutcome::Fail(permanent(vocab::FORBIDDEN, "job_input:return_invalid"));
+            }
+        }
+
         let run = match existing {
             Some(run) => run,
             None => {
@@ -1074,9 +1114,26 @@ impl Inner {
             }
         };
 
+        // A return is prepared by the operator's code, under the workspace's
+        // policy; the model only explains one that was.
+        let explain = match kind {
+            TriggerKind::TaxReturnPrep => match self
+                .prepare(scope, &ctx, &person_ctx, automation_id, &run)
+                .await
+            {
+                Ok(explain) => explain,
+                Err(why) => {
+                    tracing::warn!(run_id = %run.id, "agent.run could not prepare a return: {why}");
+                    false
+                }
+            },
+            _ => true,
+        };
         // A missing provider stops the run inside `execute`: its effective
         // provider is recorded (`none`) and it fails `model_not_configured`.
-        self.runner.execute(&ctx, run.id).await;
+        if explain {
+            self.runner.execute(&ctx, run.id).await;
+        }
 
         // A segment ends parked or finished. Anything else would be a run
         // stranded `running` with no job left to resume it: end it visibly,
@@ -1097,6 +1154,113 @@ impl Inner {
             settled = self.settled(&ctx, run.id).await;
         }
         segment_outcome(run.id, &settled.0, settled.1.as_deref())
+    }
+
+    /// The return operator's day: raise the reminders, queue a run for each
+    /// return to prepare. Doing either again changes nothing, so a retried or
+    /// reclaimed job is safe.
+    async fn plan_returns(
+        &self,
+        scope: &Scope,
+        person: &ResolvedExecutionContext,
+        automation_id: Uuid,
+    ) -> Result<Value, SweepError> {
+        let today = today_ist();
+        let plan = operator::precheck(&self.registry, person, automation_id, today).await?;
+        let (reminders, returns) = (plan.reminders.len(), plan.submit.len());
+        for item in plan.reminders {
+            sweep::queue_for_review(&self.registry, &scope.worker, item).await?;
+        }
+        operator::submit(&self.registry, &scope.worker, automation_id, plan.submit).await?;
+        if reminders == 0 && returns == 0 {
+            return Ok(sweep::nothing_due_result(today));
+        }
+        Ok(json!({
+            "date": today.to_string(),
+            "reminders": reminders,
+            "returns": returns,
+        }))
+    }
+
+    /// Have the return of a run prepared, and raise its work item. Whether there
+    /// is something for a model to explain: a version was made, by this segment
+    /// or by a person's approval before it. A run that has none waits for that
+    /// person, or is finished here with the reason.
+    async fn prepare(
+        &self,
+        scope: &Scope,
+        ctx: &TenantContext,
+        person: &ResolvedExecutionContext,
+        automation_id: Uuid,
+        run: &Run,
+    ) -> Result<bool, String> {
+        let of = run.trigger_subject.as_ref().and_then(ReturnSubject::parse);
+        let of = of.ok_or("the run names no return")?;
+        let refused = if run.status == RunStatus::Queued {
+            let write_ctx = TenantContext {
+                scopes: dispatch::own_write_scopes(TriggerKind::TaxReturnPrep)
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+                ..ctx.clone()
+            };
+            let version = operator::latest_version(&self.registry, person, &of)
+                .await
+                .map_err(|e| e.to_string())?;
+            let made = self
+                .runner
+                .own_write(
+                    ctx,
+                    &write_ctx,
+                    run.id,
+                    operator::PREPARE_TOOL,
+                    of.arguments(automation_id, version),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            match made {
+                OwnWrite::Done => None,
+                OwnWrite::Held | OwnWrite::Lost => return Ok(false),
+                OwnWrite::Refused(why) => Some(format!("The return was not prepared: {why}.")),
+            }
+        } else {
+            let decided =
+                store::list_proposals_for_conversation(&self.registry, ctx, run.conversation_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let executed = ProposalStatus::Executed.as_str();
+            let made = decided
+                .iter()
+                .any(|p| p.run_id == run.id && p.status == executed);
+            (!made).then(|| "The return was not prepared.".to_string())
+        };
+        if let Some(why) = refused {
+            self.runner
+                .finish_with_text(ctx, run.id, &why)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        let item = operator::ready_item(
+            &self.registry,
+            person,
+            automation_id,
+            &of,
+            run.conversation_id,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(item) = item else {
+            self.runner
+                .finish_with_text(ctx, run.id, "The return was prepared again since.")
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(false);
+        };
+        sweep::queue_for_review(&self.registry, &scope.worker, item)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     /// Raise the sweep's review item. `None` means it exists. A failure retries

@@ -3,7 +3,7 @@
 //! details printed on portal files, GST's unit codes, and the sections for tax
 //! withheld or collected.
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   COMPOSITION_LABELS,
@@ -311,10 +311,13 @@ function Liability({
 function SchemeGroup({
   tenant,
   registration,
+  named,
   canConfigure,
 }: {
   tenant: string;
   registration: TaxRegistration;
+  /** Its GSTIN, when the workspace has several. */
+  named: string | null;
   canConfigure: boolean;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
@@ -330,7 +333,7 @@ function SchemeGroup({
   return (
     <SetupGroup
       icon="tax"
-      title="GST scheme"
+      title={named ? `GST scheme · ${named}` : "GST scheme"}
       summary={
         query.isPending
           ? "Loading…"
@@ -529,9 +532,12 @@ function DetailsDialog({
 function DetailsGroup({
   tenant,
   registration,
+  named,
 }: {
   tenant: string;
   registration: TaxRegistration;
+  /** Its GSTIN, when the workspace has several. */
+  named: string | null;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -544,7 +550,7 @@ function DetailsGroup({
   return (
     <SetupGroup
       icon="workspace"
-      title="Business details for e-invoices"
+      title={named ? `Business details · ${named}` : "Business details for e-invoices"}
       summary={
         query.isPending
           ? "Loading…"
@@ -756,13 +762,22 @@ export function IndiaSetup({
   if (!india.visible) return null;
   return (
     <>
-      {india.gst ? (
-        <>
-          <SchemeGroup tenant={tenant} registration={india.gst} canConfigure={canConfigure} />
-          <DetailsGroup tenant={tenant} registration={india.gst} />
-          <UnitsGroup tenant={tenant} />
-        </>
-      ) : null}
+      {india.gstins.map((registration) => {
+        // Named only when there is more than one to tell apart.
+        const named = india.gstins.length > 1 ? registration.registration_number : null;
+        return (
+          <Fragment key={registration.id}>
+            <SchemeGroup
+              tenant={tenant}
+              registration={registration}
+              named={named}
+              canConfigure={canConfigure}
+            />
+            <DetailsGroup tenant={tenant} registration={registration} named={named} />
+          </Fragment>
+        );
+      })}
+      {india.gst ? <UnitsGroup tenant={tenant} /> : null}
       {india.withholding ? <SectionsGroup tenant={tenant} /> : null}
     </>
   );

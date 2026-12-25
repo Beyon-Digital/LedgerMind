@@ -756,8 +756,10 @@ async fn manifest_step(
         "requested_at": format_utc_isoformat(job.requested_at),
         "files": files,
         "contents": job.notes,
-        "format": "CSV files in UTF-8 with every value as stored: amounts are exact decimals, an \
-                   empty field is a missing value and \"\" is an empty text.",
+        "format": "CSV files in UTF-8: amounts are exact decimals, an empty field is a missing \
+                   value and \"\" is an empty text. A value that a spreadsheet would run as a \
+                   formula, or that starts with ', has one ' added in front. Take one leading ' \
+                   off and every value is as stored.",
     });
     if job.kind == Kind::Workspace {
         manifest["left_out_tables"] = SECRET_TABLES

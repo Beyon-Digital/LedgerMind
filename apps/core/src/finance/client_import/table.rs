@@ -23,6 +23,8 @@ use super::{
 pub type Grid = Vec<Vec<String>>;
 
 const MAX_ROWS: usize = 60_000;
+/// Most cells, counted before a text table is split into them.
+const MAX_CELLS: usize = 3_000_000;
 /// Rows looked at for the heading row: reports start with a title block.
 const TITLE_ROWS: usize = 20;
 /// Problems and skipped rows kept as words; the rest are counted.
@@ -1012,6 +1014,10 @@ pub fn grid(bytes: &[u8]) -> Result<Grid, String> {
     let text = decode(bytes)
         .filter(|text| !text.contains('\0'))
         .ok_or("This file is not text that can be read. Save it as CSV in UTF-8.")?;
+    let marks = text.bytes().filter(|b| matches!(b, b',' | b'\t' | b'\n'));
+    if marks.count() > MAX_CELLS {
+        return Err("The file has too many cells. Split it.".to_string());
+    }
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let tabbed = first.contains('\t') && !first.contains(',');
     let grid = if tabbed {

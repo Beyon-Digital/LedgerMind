@@ -85,7 +85,9 @@ export interface SavePayrollSettingsInput {
 export type SalaryBankProblem =
   | "no_bank_details"
   | "payee_retired"
-  | "payee_details_not_in_vault";
+  | "payee_details_not_in_vault"
+  /** The number shown is not the one kept: enter it again. */
+  | "payee_account_mismatch";
 
 export interface EmployeeProfile {
   joined_on?: string | null;

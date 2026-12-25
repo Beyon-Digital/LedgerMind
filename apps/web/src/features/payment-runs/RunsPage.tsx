@@ -11,7 +11,7 @@ import { stale } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { LoadFailed, Loading } from "../setup/parts";
-import { WaitingPayments } from "./WaitingPayments";
+import { WaitingPayments } from "./WaitingToRecord";
 import { runKeys } from "./parts";
 import { groupKey, money, payDate, payments, runHref, RUNS, runWords, vendorCount } from "./words";
 

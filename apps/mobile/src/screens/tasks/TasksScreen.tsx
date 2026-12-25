@@ -9,7 +9,7 @@ import { ScreenShell } from "../../components/shell";
 import { DoneForYou } from "../home/DoneForYou";
 import { NeedsYouList } from "./NeedsYouList";
 import { SetupNeeds, useSetupNeeds } from "./SetupNeeds";
-import { WaitingPayments, useWaitingPayments } from "./WaitingPayments";
+import { WaitingPayments, useWaitingPayments } from "./WaitingToRecord";
 
 /** Inbox (requirement 2.3) — two tabs. "Needs you" is the full list from the
  * one server read: approvals the person may decide, work they can act on, their

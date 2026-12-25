@@ -5,7 +5,7 @@
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import {
   INDIA_WITHHOLDING_PACK,
-  activeGstRegistration,
+  activeGstRegistrations,
   checksInputCredit,
   indiaControlsVisible,
   taxV2Api,
@@ -19,8 +19,11 @@ import { useActiveTenant } from "../../lib/ui-hooks";
 export interface India {
   /** An India registration is active. */
   visible: boolean;
-  /** The active GST registration, when there is one. */
+  /** The GST registration documents use when nothing says otherwise. */
   gst: TaxRegistration | null;
+  /** Every active GST registration, the default first. More than one is rare:
+   * whatever tells them apart shows only then. */
+  gstins: readonly TaxRegistration[];
   /** Its rules decide whether input tax can be claimed. */
   checksCredit: boolean;
   /** Sections for tax withheld or collected are set up. */
@@ -45,10 +48,12 @@ const inIndia = (country: string | undefined) => country?.toUpperCase() === "IN"
 function read(query: Parameters<typeof indiaControlsVisible>[0]): Omit<India, "settled"> {
   const visible = indiaControlsVisible(query);
   const registrations = visible ? (query.data?.registrations ?? []) : [];
-  const gst = activeGstRegistration(registrations);
+  const gstins = activeGstRegistrations(registrations);
+  const gst = gstins[0] ?? null;
   return {
     visible,
     gst,
+    gstins,
     checksCredit: gst !== null && checksInputCredit(gst),
     withholding: registrations.some((r) => r.is_active && r.pack_id === INDIA_WITHHOLDING_PACK),
   };

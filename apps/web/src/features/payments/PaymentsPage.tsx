@@ -22,10 +22,10 @@ import {
   getPaymentIntent,
   intentStage,
   isPaymentApproval,
-  lifecycleLabel,
   listApprovals,
   type PaymentIntent,
 } from "./paymentsLib";
+import { stateWords, wayOf } from "../paying/paymentWords";
 
 /** Classify each approved payment approval by its intent lifecycle —
  * the only "what's waiting for release" signal the API exposes (there is
@@ -52,23 +52,12 @@ function useApprovedIntents() {
   });
 }
 
-function stageTarget(stage: ReturnType<typeof intentStage>): string {
-  switch (stage) {
-    case "approved":
-      return "Ready to record";
-    case "released":
-      return "Recorded";
-    case "parked":
-      return "Not recorded";
-    default:
-      return "Decided";
-  }
-}
-
 function stageIcon(stage: ReturnType<typeof intentStage>) {
   switch (stage) {
     case "approved":
       return "check" as const;
+    case "filed":
+      return "file" as const;
     case "released":
       return "send" as const;
     case "parked":
@@ -78,26 +67,25 @@ function stageIcon(stage: ReturnType<typeof intentStage>) {
   }
 }
 
-function rowHref(stage: ReturnType<typeof intentStage>, intentId: string): string {
-  switch (stage) {
-    case "approved":
-      return `/app/money/payments/release?intent=${intentId}`;
-    case "released":
-      return `/app/money/payments/sent?intent=${intentId}`;
-    default:
-      return `/app/money/payments/settled?intent=${intentId}`;
-  }
-}
+/** A payment the person makes themself goes to where it is recorded. Any other
+ * opens on where it stands. */
+const rowHref = (intent: PaymentIntent): string =>
+  intent.lifecycle === "APPROVED" && wayOf(intent.connector) === "self"
+    ? `/app/money/payments/release?intent=${intent.intent_id}`
+    : `/app/money/payments/sent?intent=${intent.intent_id}`;
 
 export function PaymentsPage(): React.JSX.Element {
   const approved = useApprovedIntents();
   const waiting = usePaymentApprovals();
   const india = useIndia();
-  const names = useVendorNames((approved.data ?? []).map(({ intent }) => intent?.party_id));
+  // A payment that can't be read has nothing to show or open.
+  const decided = (approved.data ?? []).flatMap(({ approval, intent }) =>
+    intent ? [{ approval, intent }] : [],
+  );
+  const names = useVendorNames(decided.map(({ intent }) => intent.party_id));
   // A list with nothing in it gets no heading. When both are empty, one sentence says so.
   const waitingShown = waiting.queue.isLoading || !!waiting.queue.error || waiting.rows.length > 0;
-  const pastApprovalShown =
-    approved.isLoading || !!approved.error || (approved.data?.length ?? 0) > 0;
+  const pastApprovalShown = approved.isLoading || !!approved.error || decided.length > 0;
 
   return (
     <div className="lm-page">
@@ -134,33 +122,27 @@ export function PaymentsPage(): React.JSX.Element {
       {pastApprovalShown ? (
         <Card style={{ marginTop: 12 }}>
           <SectionTitle icon="send" className="mb-3">
-            Approved and recorded
+            Approved
           </SectionTitle>
           {approved.isLoading ? <RowSkeleton /> : null}
           {approved.error ? (
             <ErrorState error={approved.error} onRetry={() => approved.refetch()} />
           ) : null}
-          {approved.data?.map(({ approval, intent }) => {
-            const intentId = intent?.intent_id ?? approval.source_id ?? "";
-            const stage = intentStage(intent?.lifecycle);
+          {decided.map(({ approval, intent }) => {
+            const stage = intentStage(intent.lifecycle);
             return (
               <div key={approval.approval_id} style={{ marginBottom: 8 }}>
                 <TaskRow
                   icon={stageIcon(stage)}
-                  title={paidTo(names.get(intent?.party_id ?? ""))}
-                  subtitle={[
-                    formatDate(intent?.value_date, { dateStyle: "medium" }),
-                    stageTarget(stage),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                  title={paidTo(names.get(intent.party_id))}
+                  subtitle={formatDate(intent.value_date, { dateStyle: "medium" }) ?? undefined}
                   status={{
-                    label: lifecycleLabel(intent?.lifecycle),
+                    label: stateWords(intent.lifecycle, wayOf(intent.connector)),
                     tone: stage === "released" ? "success" : "accent",
                   }}
-                  amount={intent?.total}
-                  currency={intent?.currency ?? null}
-                  onClick={() => navigate(rowHref(stage, intentId))}
+                  amount={intent.total}
+                  currency={intent.currency}
+                  onClick={() => navigate(rowHref(intent))}
                 />
               </div>
             );

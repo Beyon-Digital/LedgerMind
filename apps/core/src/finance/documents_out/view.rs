@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::{printed, text};
 use crate::finance::commands::error::CommandError;
+use crate::finance::commercial::documents::gst_facts::is_outward_reverse_charge;
 use crate::render::{format_money, format_money_printed};
 
 /// The sender or the customer.
@@ -136,15 +137,42 @@ pub(super) fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The tax numbers of a seller who issued under several, in words, and what
+/// they are called. `None` when there are not several.
+fn tax_ids(seller: &Value) -> Option<(String, String)> {
+    let list = seller["tax_ids"].as_array().filter(|l| l.len() > 1)?;
+    let label = own(&list[0], "label").unwrap_or_default();
+    let same = list.iter().all(|t| text(t, "label") == Some(&label));
+    let shown: Vec<String> = list
+        .iter()
+        .filter_map(|t| {
+            let mut words = own(t, "tax_id")?;
+            if let (false, Some(label)) = (same, text(t, "label")) {
+                words = format!("{label} {words}");
+            }
+            if let Some(place) = text(t, "place") {
+                words = format!("{words} ({place})");
+            }
+            Some(words)
+        })
+        .collect();
+    let label = if same { label } else { "Tax ID".to_string() };
+    Some((label, shown.join(", ")))
+}
+
 pub(super) fn seller(facts: &Value) -> Contact {
     let s = &facts["seller"];
     let name = own(s, "business_name").unwrap_or_default();
+    let (tax_id_label, tax_id) = match tax_ids(s) {
+        Some((label, numbers)) => (Some(label), Some(numbers)),
+        None => (own(s, "tax_id_label"), own(s, "tax_id")),
+    };
     Contact {
         legal_name: own(s, "legal_name").filter(|legal| *legal != name),
         name,
         address_lines: strings(&s["address_lines"]),
-        tax_id_label: own(s, "tax_id_label"),
-        tax_id: own(s, "tax_id"),
+        tax_id_label,
+        tax_id,
         phone: own(s, "phone"),
         email: own(s, "reply_to_email"),
     }
@@ -196,10 +224,6 @@ impl Components {
     }
 }
 
-/// The bundled India pack's zero-rate code for a sale whose customer pays the
-/// tax. It is how such a sale is marked when nothing determined it.
-const CUSTOMER_PAYS_CODE: &str = "RCM-OUT";
-
 /// What one HSN or SAC and set of rates adds up to.
 struct Group {
     hsn_sac: Option<String>,
@@ -237,7 +261,7 @@ impl DocumentView {
             let discount = number(l, "line_discount")? + number(l, "doc_discount_share")?;
             let reversed = text(l, "charge_basis").is_some();
             by_recipient |= reversed
-                || text(l, "tax_code") == Some(CUSTOMER_PAYS_CODE)
+                || text(l, "tax_code").is_some_and(is_outward_reverse_charge)
                 || l["tax_determination"]["reverse_charge"] == Value::Bool(true);
             include_tax |= text(l, "tax_mode") == Some("INCLUSIVE");
             let mut taxes = Vec::new();

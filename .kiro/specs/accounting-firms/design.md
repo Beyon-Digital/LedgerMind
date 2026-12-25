@@ -15,7 +15,7 @@ Decided with the owner on 2026-12-25. Requirements: `requirements.md`. Decision 
 | `firms` | `id`, `name`, `status` (ACTIVE, CLOSED), `created_by` |
 | `firm_members` | `firm_id`, `user_id`, `firm_role` (PARTNER, MANAGER, STAFF), `status`; unique (`firm_id`, `user_id`) |
 | `firm_links` | `firm_id`, `kind` (MEMBER, CLIENT), `token_hash`, `firm_role` (MEMBER only), `expires_at`, `used_at`, `revoked_at`, `created_by` |
-| `firm_clients` | `firm_id`, `tenant_id`, `highest_role`, `status` (ACTIVE, ENDED), `attached_by`, `ended_by`; one ACTIVE row per (`firm_id`, `tenant_id`) |
+| `firm_clients` | `firm_id`, `tenant_id`, `highest_role`, `status` (ACTIVE, ENDED), `attached_by`, `ended_by`, `created_by_firm`, `handed_over_at` (requirement 2.3.1); one ACTIVE row per (`firm_id`, `tenant_id`) |
 | `firm_client_summary` | `tenant_id` (key), `needs_you`, `bank_lines_to_review`, `receivables_overdue_count`, `receivables_overdue_total`, `payables_overdue_count`, `payables_overdue_total`, `currency`, `close_state`, `refreshed_at` |
 
 Totals are `NUMERIC(28,4)` and render through `render::format_money`.

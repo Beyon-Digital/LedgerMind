@@ -5,6 +5,8 @@
 //! is far below the format's 4 GiB and 65,535-file limits, and adding past
 //! them is refused.
 
+use crate::finance::reporting::export::runs_as_formula;
+
 /// An archive being written.
 #[derive(Default)]
 pub struct Zip {
@@ -112,8 +114,10 @@ impl Zip {
 /// One CSV line (RFC 4180). A missing value is an empty field and an empty text
 /// is `""`, so the two stay apart.
 ///
-/// Values are written exactly as stored. Text that starts like a formula is not
-/// changed: this is a copy of the books to be read back, not a sheet to print.
+/// Text a spreadsheet would run as a formula gets a `'` in front, as in the
+/// report exports, and so does text that starts with one: whoever reads the file
+/// back takes one leading `'` off and has every value exactly as stored.
+/// Amounts are never touched.
 pub fn csv_line<'a>(fields: impl IntoIterator<Item = Option<&'a str>>) -> String {
     let mut line = String::new();
     for (n, field) in fields.into_iter().enumerate() {
@@ -121,11 +125,18 @@ pub fn csv_line<'a>(fields: impl IntoIterator<Item = Option<&'a str>>) -> String
             line.push(',');
         }
         let Some(text) = field else { continue };
+        let guard = if text.starts_with('\'') || runs_as_formula(text) {
+            "'"
+        } else {
+            ""
+        };
         if text.is_empty() || text.contains([',', '"', '\n', '\r']) {
             line.push('"');
+            line.push_str(guard);
             line.push_str(&text.replace('"', "\"\""));
             line.push('"');
         } else {
+            line.push_str(guard);
             line.push_str(text);
         }
     }

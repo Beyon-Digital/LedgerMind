@@ -984,6 +984,28 @@ proptest! {
                         },
                     )
                 }
+                "tax.prepare_return" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("form".into(), json!("GSTR3B"));
+                    display.insert("period".into(), json!("2026-06"));
+                    display.insert("place".into(), json!("Karnataka"));
+                    display.insert("latest_version".into(), json!(1));
+                    display.insert("documents".into(), json!(12));
+                    (
+                        json!({
+                            "registration_id": party_id,
+                            "form": "GSTR3B",
+                            "period_start": "2026-06",
+                            "period_months": 1,
+                            "expected_version": 1,
+                            "automation_id": open_item,
+                        }),
+                        ToolFacts {
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
                 other => panic!("no generator for the reach tool {other}: add one here"),
             };
             assert_total(&tool.readable(&payload, &facts), &payload)?;

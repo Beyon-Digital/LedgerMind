@@ -1,4 +1,5 @@
-//! Supervise untrusted PDF/image parsing in a disposable copy of this binary.
+//! Supervise untrusted document parsing in a disposable copy of this binary:
+//! PDFs, images and Office files, and the exports a client import is read from.
 //!
 //! Only document bytes and a small, bounded header cross stdin. The child has
 //! no database/provider credentials, does not receive an input path, and must
@@ -16,12 +17,15 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::finance::client_import::{table, work, Read as ImportRead, Role};
 use crate::ocr::{self, DocumentText, OcrError};
 
 const WORKER_ARGUMENT: &str = "--document-extraction-worker";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_CONTENT_TYPE_BYTES: usize = 256;
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+/// An import of the most rows a file may have, as JSON.
+const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
 const PROCESSING_DEADLINE: Duration = Duration::from_secs(100);
 // Retain the permit in the supervisor, even if the requesting task is dropped.
 // This bounds active parser processes in both media routes and durable jobs.
@@ -34,6 +38,35 @@ struct RequestHeader {
     content_type: String,
     data_dir: Option<PathBuf>,
     byte_len: usize,
+    /// Set when the bytes are an export to import, not a document to extract.
+    #[serde(default)]
+    import: Option<ImportRequest>,
+}
+
+/// How an export is to be read.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportRequest {
+    role: String,
+    settings: table::Settings,
+}
+
+/// What [`work::understand`] answered.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ImportResponse {
+    Read {
+        layout: table::Layout,
+        read: ImportRead,
+    },
+    Refused(String),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply {
+    Document(WorkerResponse),
+    Import(ImportResponse),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -127,6 +160,40 @@ pub async fn extract_document_nowait(
     run_extraction(data_dir, content_type, bytes, host, false).await
 }
 
+/// An export's layout and rows, or why it cannot be read, in words.
+pub type Understood = Result<(table::Layout, ImportRead), String>;
+
+/// Read an export of another product in the isolated process. The outer error is
+/// the process's own: busy, out of time, over a limit, or stopped. `trusted_host`
+/// is as in [`extract_document_with_host`]; `None` is this program.
+pub async fn read_import(
+    role: Role,
+    settings: table::Settings,
+    bytes: Vec<u8>,
+    trusted_host: Option<PathBuf>,
+) -> Result<Understood, OcrError> {
+    let host = match trusted_host {
+        Some(host) => host,
+        None => std::env::current_exe().map_err(|_| process_error())?,
+    };
+    let header = RequestHeader {
+        parser_version: ocr::PARSER_VERSION.into(),
+        content_type: "application/octet-stream".into(),
+        data_dir: None,
+        byte_len: bytes.len(),
+        import: Some(ImportRequest {
+            role: role.as_str().into(),
+            settings,
+        }),
+    };
+    let reply = run(header, bytes, host, true, MAX_IMPORT_BYTES).await?;
+    match serde_json::from_slice(&reply).map_err(|_| process_error())? {
+        ImportResponse::Read { layout, read } => Ok(Ok((layout, read))),
+        ImportResponse::Refused(why) if why.len() <= 2048 => Ok(Err(why)),
+        ImportResponse::Refused(_) => Err(process_error()),
+    }
+}
+
 async fn run_extraction(
     data_dir: Option<PathBuf>,
     content_type: String,
@@ -134,13 +201,26 @@ async fn run_extraction(
     trusted_host: PathBuf,
     wait_for_slot: bool,
 ) -> Result<DocumentText, OcrError> {
-    let deadline = Instant::now() + PROCESSING_DEADLINE;
     let header = RequestHeader {
         parser_version: ocr::PARSER_VERSION.into(),
         content_type,
         data_dir,
         byte_len: bytes.len(),
+        import: None,
     };
+    let reply = run(header, bytes, trusted_host, wait_for_slot, MAX_OUTPUT_BYTES).await?;
+    decode_response(&reply)
+}
+
+/// Send one request to a new process and give back what it wrote.
+async fn run(
+    header: RequestHeader,
+    bytes: Vec<u8>,
+    trusted_host: PathBuf,
+    wait_for_slot: bool,
+    max_output: usize,
+) -> Result<Vec<u8>, OcrError> {
+    let deadline = Instant::now() + PROCESSING_DEADLINE;
     let encoded_header = encode_header(&header)?;
     if !trusted_host.is_absolute() || !trusted_host.is_file() {
         return Err(process_error());
@@ -160,6 +240,7 @@ async fn run_extraction(
             encoded_header,
             bytes,
             deadline,
+            max_output,
         )
     })
     .await
@@ -286,7 +367,8 @@ fn supervise(
     encoded_header: Vec<u8>,
     bytes: Vec<u8>,
     deadline: Instant,
-) -> Result<DocumentText, OcrError> {
+    max_output: usize,
+) -> Result<Vec<u8>, OcrError> {
     if Instant::now() >= deadline {
         return Err(busy_error());
     }
@@ -303,7 +385,7 @@ fn supervise(
         .spawn(move || {
             let mut output = Vec::new();
             let result = stdout
-                .take((MAX_OUTPUT_BYTES + 1) as u64)
+                .take((max_output + 1) as u64)
                 .read_to_end(&mut output)
                 .map(|_| output);
             let _ = output_tx.send(result);
@@ -340,7 +422,7 @@ fn supervise(
                 return Err(timeout_error());
             }
             match output_rx.try_recv() {
-                Ok(Ok(bytes)) if bytes.len() > MAX_OUTPUT_BYTES => {
+                Ok(Ok(bytes)) if bytes.len() > max_output => {
                     return Err(OcrError::Limit(
                         "document processor output exceeded its limit".into(),
                     ));
@@ -369,7 +451,7 @@ fn supervise(
                 }
                 if input_done {
                     if let Some(bytes) = output.take() {
-                        return decode_response(&bytes);
+                        return Ok(bytes);
                     }
                 }
             }
@@ -444,15 +526,28 @@ fn worker_io(input: impl Read, output: impl Write) -> io::Result<()> {
         if input.read(&mut extra).map_err(|_| process_error())? != 0 {
             return Err(process_error());
         }
+        if let Some(import) = header.import {
+            let role = Role::parse(&import.role).ok_or_else(process_error)?;
+            return Ok(Reply::Import(
+                match work::understand(&bytes, role, &import.settings) {
+                    Ok((layout, read)) => ImportResponse::Read { layout, read },
+                    Err(why) => ImportResponse::Refused(why),
+                },
+            ));
+        }
         ocr::extract_document_bytes(header.data_dir.as_deref(), &header.content_type, &bytes)
+            .map(|document| Reply::Document(WorkerResponse::Ok { document }))
     })) {
-        Ok(Ok(document)) => WorkerResponse::Ok { document },
-        Ok(Err(error)) => error_response(error),
-        Err(_) => error_response(process_error()),
+        Ok(Ok(reply)) => reply,
+        Ok(Err(error)) => Reply::Document(error_response(error)),
+        Err(_) => Reply::Document(error_response(process_error())),
     };
     let mut output = BoundedWriter {
         output,
-        remaining: MAX_OUTPUT_BYTES,
+        remaining: match &response {
+            Reply::Document(_) => MAX_OUTPUT_BYTES,
+            Reply::Import(_) => MAX_IMPORT_BYTES,
+        },
     };
     serde_json::to_writer(&mut output, &response).map_err(io::Error::other)?;
     output.flush()
@@ -534,7 +629,8 @@ mod tests {
                 Command::new("must-not-start"),
                 vec![],
                 vec![],
-                Instant::now()
+                Instant::now(),
+                MAX_OUTPUT_BYTES,
             ),
             Err(OcrError::Busy(_))
         ));
@@ -548,6 +644,7 @@ mod tests {
             content_type: "application/pdf".into(),
             data_dir: None,
             byte_len: bytes.len(),
+            import: None,
         })
         .unwrap();
         let mut request = header;
@@ -562,6 +659,34 @@ mod tests {
     }
 
     #[test]
+    fn worker_protocol_reads_an_export_or_says_why_not() {
+        let ask = |bytes: &[u8]| -> ImportResponse {
+            let mut request = encode_header(&RequestHeader {
+                parser_version: ocr::PARSER_VERSION.into(),
+                content_type: "application/octet-stream".into(),
+                data_dir: None,
+                byte_len: bytes.len(),
+                import: Some(ImportRequest {
+                    role: Role::TrialBalance.as_str().into(),
+                    settings: table::Settings::default(),
+                }),
+            })
+            .unwrap();
+            request.extend_from_slice(bytes);
+            let mut output = Vec::new();
+            worker_io(request.as_slice(), &mut output).unwrap();
+            serde_json::from_slice(&output).unwrap()
+        };
+        let csv = b"Account,Debit,Credit\nCash,12.50,\nCapital,,12.50\n";
+        let expected = work::understand(csv, Role::TrialBalance, &table::Settings::default());
+        match ask(csv) {
+            ImportResponse::Read { layout, read } => assert_eq!(Ok((layout, read)), expected),
+            ImportResponse::Refused(why) => panic!("{why}"),
+        }
+        assert!(matches!(ask(b"\n\n"), ImportResponse::Refused(why) if why.contains("empty")));
+    }
+
+    #[test]
     fn worker_protocol_round_trips_exact_utf8_source_and_rejects_oversized_text() {
         let source = "Invoice INV-1\nTaxable 9007199254740993.1250\n";
         let mut request = encode_header(&RequestHeader {
@@ -569,6 +694,7 @@ mod tests {
             content_type: "text/plain; charset=utf-8".into(),
             data_dir: None,
             byte_len: source.len(),
+            import: None,
         })
         .unwrap();
         request.extend_from_slice(source.as_bytes());
@@ -584,6 +710,7 @@ mod tests {
             content_type: "text/csv".into(),
             data_dir: None,
             byte_len: oversized.len(),
+            import: None,
         })
         .unwrap();
         request.extend_from_slice(&oversized);
@@ -602,6 +729,7 @@ mod tests {
             content_type: "application/pdf".into(),
             data_dir: None,
             byte_len: ocr::MAX_DOCUMENT_BYTES + 1,
+            import: None,
         })
         .unwrap();
         let mut request = payload;
@@ -621,6 +749,7 @@ mod tests {
                 content_type: "application/pdf".into(),
                 data_dir: None,
                 byte_len: 5,
+                import: None,
             })
             .unwrap();
             request.extend_from_slice(bytes);
@@ -750,6 +879,7 @@ mod tests {
             vec![b'a'; 1024],
             vec![0; 2 * 1024 * 1024],
             Instant::now() + Duration::from_millis(300),
+            MAX_OUTPUT_BYTES,
         );
         assert!(matches!(result, Err(OcrError::Timeout(_))));
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -763,6 +893,7 @@ mod tests {
             vec![],
             vec![],
             Instant::now() + Duration::from_secs(10),
+            MAX_OUTPUT_BYTES,
         );
         assert!(matches!(result, Err(OcrError::Limit(_))));
         assert!(started.elapsed() < Duration::from_secs(10));

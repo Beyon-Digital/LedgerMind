@@ -9,6 +9,7 @@ import { useActiveTenant } from "../../lib/ui-hooks";
 import { taxTabs, type TaxTabKey } from "./tax-model";
 import { TaxSetupPanel } from "./TaxSetupPanel";
 import "./tax.css";
+import { ReturnsCalendar } from "../gst-returns/ReturnsCalendar";
 import { GstReturnPanel } from "./GstReturnPanel";
 
 export function TaxPage(): React.JSX.Element {
@@ -48,7 +49,7 @@ function TaxWorkspace({ tenant }: { tenant: string }): React.JSX.Element {
   };
   return (
     <div className="lm-page lm-tax-page">
-      <PageHeader title={tabs.some((entry) => entry.key === "gst") ? "GST" : "Tax"} />
+      <PageHeader title={tabs.some((entry) => entry.key === "returns") ? "GST" : "Tax"} />
       <div className="lm-tax-tabs" role="tablist" aria-label="Tax area">
         {tabs.map(({ key, label, icon }) => (
           <button
@@ -68,7 +69,9 @@ function TaxWorkspace({ tenant }: { tenant: string }): React.JSX.Element {
         ))}
       </div>
       <div role="tabpanel" id={id + "-panel-" + tab} aria-labelledby={id + "-tab-" + tab}>
-        {tab === "gst" ? (
+        {tab === "returns" ? (
+          <ReturnsCalendar key={tenant} onSetUp={() => setChosen("setup")} />
+        ) : tab === "papers" ? (
           <GstReturnPanel key={tenant} tenant={tenant} />
         ) : (
           <TaxSetupPanel key={tenant} tenant={tenant} />

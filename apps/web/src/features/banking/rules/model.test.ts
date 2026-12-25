@@ -61,6 +61,8 @@ describe("bank rule payload", () => {
       account_id: "a1",
       tax_code: null,
       party_id: null,
+      catalog_item_id: null,
+      hsn_sac: null,
       memo: "Fees",
       priority: null,
       auto_apply: true,
@@ -119,6 +121,22 @@ describe("what a rule can be", () => {
     expect(previewCandidate(form({ account: null }))).toBe(base);
     expect(previewCandidate(form({ text: "" }))).toBeNull();
     expect(previewCandidate(form({ amount: "MIN", min: "" }))).toBeNull();
+  });
+
+  it("says what was bought only where a bill is made, and an item or a code, never both", () => {
+    const contact = { id: "p1", label: "Landlord" };
+    const bought = { item: { id: "i-1", label: "Toner" }, code: "8443" };
+    const said = (over: Partial<RuleForm>) => {
+      const payload = rulePayload(form({ bought, ...over }), null);
+      return [payload.catalog_item_id, payload.hsn_sac];
+    };
+    expect(said({ contact })).toEqual(["i-1", null]);
+    expect(said({ contact, bought: { item: null, code: "8443" } })).toEqual([null, "8443"]);
+    expect(said({})).toEqual([null, null]);
+    expect(said({ contact, direction: "IN" })).toEqual([null, null]);
+    // An edit sends every field, so what was saved is read back.
+    const saved = rule({ catalog_item_id: "i-1", catalog_item_label: "Toner", hsn_sac: null });
+    expect(formOf(saved).bought).toEqual({ item: { id: "i-1", label: "Toner" }, code: "" });
   });
 
   it("says which lines it is for", () => {

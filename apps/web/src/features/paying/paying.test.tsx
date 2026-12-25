@@ -11,7 +11,6 @@ import { clearWorkspace } from "../../lib/active-workspace";
 import { data, done, json, mount, page, serve, type Call } from "../lists/testTransport";
 import { ApprovePaymentPage } from "../payments/ApprovePage";
 import { PaymentsPage } from "../payments/PaymentsPage";
-import { PreparePaymentPage } from "../payments/PreparePage";
 import { ReleasePaymentPage } from "../payments/ReleasePage";
 import { PaymentSentPage } from "../payments/SentPage";
 import { PaymentSettledPage } from "../payments/SettledPage";
@@ -157,19 +156,17 @@ it("says before recording that no money is sent, then records", async () => {
   await waitFor(() => expect(window.location.pathname).toBe("/app/money/payments/sent"));
 });
 
-it("says a payment set up for a bank connection was not recorded", async () => {
+it("says an old payment that was parked was not paid, and offers no second try", async () => {
   at(`/app/money/payments/release?intent=${INTENT}`);
-  world((call) => {
-    if (call.name === "settlements/get_intent")
-      return data(intent({ lifecycle: "APPROVED", connector: "LIVE" }));
-    if (call.name === "payments.release")
-      return done({ lifecycle: "RELEASE_DISABLED", work_item_id: id(9) });
-    return undefined;
-  });
+  world((call) =>
+    call.name === "settlements/get_intent"
+      ? data(intent({ lifecycle: "RELEASE_DISABLED", connector: "LIVE" }))
+      : undefined,
+  );
   mount(<ReleasePaymentPage />);
-  await userEvent.click(await screen.findByRole("button", { name: "Record payment" }));
-  expect(await screen.findByText(/bank connection that is not available/)).toBeVisible();
-  expect(window.location.pathname).toBe("/app/money/payments/release");
+  expect(await screen.findByText(/Its bills are still owed\. Prepare it again\./)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Record payment" })).toBeNull();
+  speaksPlainly();
 });
 
 it("ends on a recorded payment with its bills, then its journal entry", async () => {
@@ -222,35 +219,4 @@ it("ends on a recorded payment with its bills, then its journal entry", async ()
     `/app/tools/journal/${JOURNAL}`,
   );
   speaksPlainly();
-});
-
-it("prepares without asking how, and sends the one way that can complete", async () => {
-  at(`/app/money/payments/prepare?party=${VENDOR}`);
-  const server = world((call) => {
-    if (call.name === "commercial/list_contacts")
-      return page([{ id: "c1", name: "Dune Logistics", is_active: true, party_id: VENDOR }]);
-    if (call.name === "payables/list_open_items") return page([openItem]);
-    if (call.name === "treasury/list_cash_accounts")
-      return data({
-        cash_accounts: [
-          { cash_account_id: "ca", cash_key: "Main bank", account_id: "acc-9", currency: "INR" },
-        ],
-      });
-    if (call.name === "payments.prepare") return done({ intent_id: INTENT });
-    return undefined;
-  });
-  const user = userEvent.setup();
-  mount(<PreparePaymentPage />);
-  await user.click(await screen.findByRole("checkbox", { name: "Pay B-104" }));
-  await user.click(screen.getByText("More details"));
-  expect(screen.getByLabelText("Value date")).toBeInTheDocument();
-  expect(screen.queryByRole("combobox", { name: "Connector" })).toBeNull();
-  speaksPlainly();
-  await user.click(screen.getByRole("button", { name: "Prepare payment" }));
-  await waitFor(() => expect(server.commands("payments.prepare")).toHaveLength(1));
-  expect(server.commands()[0]!.body!.payload).toMatchObject({
-    party_id: VENDOR,
-    connector: "SANDBOX",
-    targets: [{ open_item_id: ITEM, amount: "4200.5000" }],
-  });
 });

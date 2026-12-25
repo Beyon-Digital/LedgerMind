@@ -6,6 +6,11 @@ use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult};
 use uuid::Uuid;
 
+use crate::finance::commercial::documents::draft_tax::stated_reason;
+use crate::finance::commercial::documents::types::{ItcOverrideSpec, SupplierInvoice};
+use crate::finance::quick_entry::PurchaseFacts;
+use crate::tax::itc::outcome_token;
+
 use super::error::ExpenseError;
 use super::rowutil as ru;
 use super::types::*;
@@ -32,7 +37,10 @@ const CLAIM_COLUMNS: &str = "claim_id::text AS claim_id, entity_id::text AS enti
 const LINE_COLUMNS: &str = "line_id::text AS line_id, entity_id::text AS entity_id, \
      claim_id::text AS claim_id, ordinal, description, expense_date::text AS expense_date, \
      category, paid_by, amount::text AS amount, quantity::text AS quantity, \
-     rate_id::text AS rate_id, account_id::text AS account_id, tax_code, row_version";
+     rate_id::text AS rate_id, account_id::text AS account_id, tax_code, \
+     catalog_item_id::text AS catalog_item_id, hsn_sac, itc_outcome, itc_reason, \
+     supplier_gstin, supplier_invoice_number, \
+     supplier_invoice_date::text AS supplier_invoice_date, row_version";
 
 const RECEIPT_COLUMNS: &str = "receipt_id::text AS receipt_id, entity_id::text AS entity_id, \
      claim_id::text AS claim_id, line_id::text AS line_id, evidence_id::text AS evidence_id, \
@@ -148,6 +156,34 @@ fn decode_claim(row: &QueryResult) -> Result<ExpenseClaim, ExpenseError> {
     })
 }
 
+fn decode_purchase(row: &QueryResult) -> Result<PurchaseFacts, ExpenseError> {
+    let itc_override = match ru::opt_str(row, "itc_outcome")? {
+        Some(outcome) => Some(ItcOverrideSpec {
+            outcome: ItcOverrideSpec::parse_outcome(&outcome)
+                .ok_or_else(|| ExpenseError::dependency("line_itc_outcome_decode"))?,
+            reason: ru::opt_str(row, "itc_reason")?,
+        }),
+        None => None,
+    };
+    Ok(PurchaseFacts {
+        catalog_item_id: ru::opt_uuid(row, "catalog_item_id")?,
+        hsn_sac: ru::opt_str(row, "hsn_sac")?,
+        itc_override,
+    })
+}
+
+fn decode_supplier_invoice(row: &QueryResult) -> Result<Option<SupplierInvoice>, ExpenseError> {
+    let date = ru::opt_date(row, "supplier_invoice_date")?.map(|d| d.naive());
+    Ok(match (ru::opt_str(row, "supplier_gstin")?, date) {
+        (Some(gstin), Some(date)) => Some(SupplierInvoice {
+            gstin,
+            number: ru::req_str(row, "supplier_invoice_number")?,
+            date,
+        }),
+        _ => None,
+    })
+}
+
 fn decode_line(row: &QueryResult) -> Result<ClaimLine, ExpenseError> {
     Ok(ClaimLine {
         line_id: ru::req_uuid(row, "line_id")?,
@@ -164,6 +200,8 @@ fn decode_line(row: &QueryResult) -> Result<ClaimLine, ExpenseError> {
         rate_id: ru::opt_uuid(row, "rate_id")?,
         account_id: ru::opt_uuid(row, "account_id")?,
         tax_code: ru::opt_str(row, "tax_code")?,
+        purchase: decode_purchase(row)?,
+        supplier_invoice: decode_supplier_invoice(row)?,
         row_version: i64_req(row, "row_version")?,
     })
 }
@@ -410,12 +448,16 @@ pub async fn insert_claim(
 }
 
 pub async fn insert_line(tx: &DatabaseTransaction, line: &ClaimLine) -> Result<(), ExpenseError> {
+    let stated = line.purchase.itc_override.as_ref();
+    let invoice = line.supplier_invoice.as_ref();
     tx.execute(ru::stmt(
         "INSERT INTO expense_claim_lines \
          (line_id, entity_id, claim_id, ordinal, description, expense_date, \
-          category, paid_by, amount, quantity, rate_id, account_id, tax_code) \
+          category, paid_by, amount, quantity, rate_id, account_id, tax_code, \
+          catalog_item_id, hsn_sac, itc_outcome, itc_reason, \
+          supplier_gstin, supplier_invoice_number, supplier_invoice_date) \
          VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::date,$7,$8,$9::numeric,$10::numeric, \
-                 $11::uuid,$12::uuid,$13) \
+                 $11::uuid,$12::uuid,$13,$14::uuid,$15,$16,$17,$18,$19,$20::date) \
          ON CONFLICT (line_id) DO NOTHING",
         vec![
             line.line_id.to_string().into(),
@@ -431,6 +473,15 @@ pub async fn insert_line(tx: &DatabaseTransaction, line: &ClaimLine) -> Result<(
             line.rate_id.map(|v| v.to_string()).into(),
             line.account_id.map(|v| v.to_string()).into(),
             line.tax_code.clone().into(),
+            line.purchase.catalog_item_id.map(|v| v.to_string()).into(),
+            line.purchase.hsn_sac.clone().into(),
+            stated.map(|o| outcome_token(o.outcome).to_string()).into(),
+            stated
+                .and_then(|o| stated_reason(o.reason.as_deref()))
+                .into(),
+            invoice.map(|i| i.gstin.clone()).into(),
+            invoice.map(|i| i.number.clone()).into(),
+            invoice.map(|i| i.date.to_string()).into(),
         ],
     ))
     .await?;

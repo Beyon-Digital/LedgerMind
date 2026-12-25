@@ -135,8 +135,9 @@ pub(crate) struct Grant {
     pub scopes: Vec<String>,
     pub custom_role_id: Option<Uuid>,
     pub name: String,
-    /// What a custom role gives; empty for a built-in one.
+    /// What a custom role gives and the scopes it adds; empty for a built-in one.
     pub capabilities: Vec<String>,
+    pub extra_scopes: Vec<String>,
 }
 
 impl Access {
@@ -157,6 +158,7 @@ impl Access {
                     custom_role_id: None,
                     name: role.clone(),
                     capabilities: Vec::new(),
+                    extra_scopes: Vec::new(),
                 })
             }
             Access::Custom(id) => {
@@ -168,6 +170,7 @@ impl Access {
                     custom_role_id: Some(role.id),
                     name: role.name,
                     capabilities: role.capabilities,
+                    extra_scopes: role.extra_scopes,
                 })
             }
         }
@@ -530,6 +533,9 @@ pub(crate) async fn accept_link(
         }),
     )
     .await?;
+    if role == "COMPANY_OWNER" && custom_role_id.is_none() {
+        crate::firms::pass_ownership(&tx, tenant_id).await?;
+    }
     tx.commit().await?;
     member_status(registry, identity_id, tenant_id)
         .await
@@ -541,7 +547,8 @@ pub(crate) async fn accept_link(
 // ---------------------------------------------------------------------------
 
 /// Active human members of the entity. `label` is the note the owner put on the
-/// link the person joined through, the only name LedgerMind can offer.
+/// link the person joined through, the only name LedgerMind can offer;
+/// `firm_name` is the firm a person is here through, if they are.
 pub async fn list_members(
     registry: &DbRegistry,
     tenant_id: Uuid,
@@ -555,7 +562,8 @@ pub async fn list_members(
                 (SELECT r.name FROM global_catalog.workspace_roles r \
                   WHERE r.id = m.custom_role_id) AS custom_role_name, \
                 m.granted_scopes, m.status::text AS status, m.version, m.authorization_version, \
-                m.created_at, \
+                m.created_at, m.firm_id::text AS firm_id, \
+                (SELECT f.name FROM global_catalog.firms f WHERE f.id = m.firm_id) AS firm_name, \
                 (SELECT l.note FROM global_catalog.workspace_invite_links l \
                   WHERE l.tenant_id = $2 AND l.accepted_by = m.user_id \
                   ORDER BY l.accepted_at DESC LIMIT 1) AS label \
@@ -673,10 +681,7 @@ pub async fn change_access(
     let grant = access.grant(&tx, tenant_id, actor_scopes).await?;
     let (user, current_role) =
         locked_member(&tx, entity_id, membership_id, expected_version).await?;
-    if grant.custom_role_id.is_some() {
-        crate::firms::ensure_within_ceiling(&tx, tenant_id, membership_id, &grant.capabilities)
-            .await?;
-    }
+    crate::firms::ensure_within_ceiling(&tx, tenant_id, membership_id, &grant).await?;
     if current_role == "COMPANY_OWNER" && grant.role != "COMPANY_OWNER" {
         ensure_other_owner(&tx, entity_id, membership_id).await?;
     }
@@ -718,6 +723,9 @@ pub async fn change_access(
         }),
     )
     .await?;
+    if grant.role == "COMPANY_OWNER" {
+        crate::firms::pass_ownership(&tx, tenant_id).await?;
+    }
     tx.commit().await?;
     Ok(())
 }

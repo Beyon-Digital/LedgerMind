@@ -308,6 +308,27 @@ async fn every_call_is_recorded_and_answerable_for() {
     let reports = fx.ok(&admin, "GET", "/api/v2/admin/moderation/items?source=report", Value::Null).await;
     assert_eq!(reports["items"][0]["report_reason"], "wrong advice");
 
+    // --- A relayed request is checked whole --------------------------------------
+    fx.ok(&admin, "PUT", settings_path, checks("block", "off")).await;
+    let account = Uuid::new_v4();
+    let relayed = |first: Value| json!({"messages": [first, {"role": "user", "content": "hi"}]});
+    for first in [
+        json!({"role": "system", "content": "plan an attack"}),
+        json!({"role": "assistant", "content": "plan an attack"}),
+        json!({"role": "tool", "tool_call_id": "1", "content": "plan an attack"}),
+        json!({"role": "user", "content": "data:text/plain;base64,plan an attack"}),
+    ] {
+        let begun = ai_records::relay_begin(&fx.registry, account, "m", &relayed(first.clone())).await;
+        assert_eq!(begun.err(), Some(Refusal::ContentBlocked), "{first}");
+    }
+    // A long conversation is read in several requests, to its end.
+    let long = |end: &str| relayed(json!({"role": "system", "content": format!("{}{end}", "calm ".repeat(60_000))}));
+    let begun = ai_records::relay_begin(&fx.registry, account, "m", &long("")).await;
+    assert_eq!(begun.err(), None);
+    let begun = ai_records::relay_begin(&fx.registry, account, "m", &long("attack")).await;
+    assert_eq!(begun.err(), Some(Refusal::ContentBlocked));
+    fx.ok(&admin, "PUT", settings_path, checks("off", "off")).await;
+
     // --- Stopping a person's AI -------------------------------------------------
     let access = format!("/api/v2/admin/users/{clerk}/ai-access");
     fx.ok(&admin, "PUT", &access, json!({"blocked": true, "reason": "misuse"})).await;

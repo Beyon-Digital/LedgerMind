@@ -9,16 +9,12 @@ import { formatMoney } from "@finops/api-client";
 import { Button, EmptyState, ErrorState, SearchField } from "@finops/ui-native";
 
 import { RecordRows } from "../../components/record-rows";
+import { givenReference, methodWords } from "../../lib/payment-words";
 import { ScreenShell } from "../../components/shell";
 import { listPaymentsMade, purchaseKeys } from "../../lib/purchases";
 import { stale } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { Loading } from "./shared";
-
-const words = (value: string) => {
-  const lower = value.toLowerCase().replace(/_/g, " ");
-  return lower.charAt(0).toUpperCase() + lower.slice(1);
-};
 
 export function PaymentsMadeScreen(): React.JSX.Element {
   const router = useRouter();
@@ -90,8 +86,8 @@ export function PaymentsMadeScreen(): React.JSX.Element {
             title: row.party_name ?? "No contact",
             subtitle: [
               shortDate(row.payment_date),
-              row.method ? words(row.method) : null,
-              row.reference,
+              methodWords(row.method),
+              givenReference(row.reference),
             ]
               .filter(Boolean)
               .join(" · "),
@@ -114,12 +110,12 @@ export function PaymentsMadeScreen(): React.JSX.Element {
             {
               id: "method",
               label: "Method",
-              cell: (row) => (row.method ? words(row.method) : null),
+              cell: (row) => methodWords(row.method),
             },
             {
               id: "reference",
               label: "Reference",
-              cell: (row) => row.reference,
+              cell: (row) => givenReference(row.reference),
             },
             {
               id: "status",

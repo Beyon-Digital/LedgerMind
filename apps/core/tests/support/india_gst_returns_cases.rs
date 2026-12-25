@@ -7,25 +7,46 @@
 //! issues) is the Phase 5c suite's own.
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
+use core_lib::auth::TenantContext;
+use core_lib::config::AgentRunSettings;
+use core_lib::copilot::conversations::fanout::Fanout;
+use core_lib::copilot::conversations::lane::AgentRuns;
+use core_lib::copilot::conversations::runner::RunnerEngine;
+use core_lib::copilot::conversations::sweep;
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::{self, ResolvedExecutionContext};
+use core_lib::finance::commands::authority;
+use core_lib::finance::commands::types::CommandEffect;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commands::CommandError;
 use core_lib::finance::commercial::documents::service as documents;
 use core_lib::finance::commercial::documents::types::{
     DocumentKind, FiscalProfile, NumberingScope, SeriesUpsertSpec,
 };
+use core_lib::finance::copilot::act_gate;
+use core_lib::finance::copilot::enterprise::{
+    self as automations, ActionKind, ApprovalMode, NewAutomation, ScheduleKind, Trigger,
+};
 use core_lib::finance::evidence::service as evidence;
 use core_lib::finance::evidence::types::{
     EncryptionStatus, OriginChannel, RecordDocumentInput, RetentionClass,
 };
+use core_lib::finance::jobs::host::PerEntityLane;
+use core_lib::finance::jobs::ClaimSpec;
+use core_lib::finance::payables::service as payables;
+use core_lib::finance::payables::types::{DecideSpec, PostSpec, SubmitSpec};
 use core_lib::finance::posting::{post_journal, JournalPosting, PostingLine};
+use core_lib::finance::quick_entry::PurchaseFacts;
+use core_lib::finance::workflow::service as workflow;
+use core_lib::finance::workflow::types::{NewPolicySet, PolicyEffect};
 use core_lib::media::MediaBackend;
 use core_lib::tax::commands::{self as tax_commands, RegistrationRef};
 use core_lib::tax::registrations::EnableRequest;
 use core_lib::tax::returns::filing::{self, MarkFiled};
+use core_lib::tax::returns::operator::{self, ReturnSubject};
 use core_lib::tax::returns::prepare::{self, Payload, Prepare};
 use core_lib::tax::returns::reads::{self, Page};
 use core_lib::tax::returns::review::{self, SaveReview};
@@ -36,6 +57,7 @@ use core_lib::tax::returns::values::Heads;
 use core_lib::tax::returns::{self, preferences, Frequency, ReturnForm, TaxPeriod};
 use core_lib::tax::several::{self, AssignSeries};
 use proptest::prelude::*;
+use rig::completion::AssistantContent;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde_json::{json, Value as Json};
@@ -69,6 +91,38 @@ async fn begin(reg: &DbRegistry, t: &Tenant) -> (DatabaseConnection, DatabaseTra
 /// How a command ended: its result, or the reason it was refused.
 fn ended(result: Result<Execution, CommandError>) -> Result<Json, String> {
     base::ended(result, |e| e.reason().to_string())
+}
+
+/// Send one command twice with the same key and return its result. The second
+/// answer is the first receipt again, and nothing was written for it.
+async fn sent_twice<F>(reg: &DbRegistry, t: &Tenant, send: impl Fn() -> F) -> Json
+where
+    F: std::future::Future<Output = Result<Execution, CommandError>>,
+{
+    let written = "SELECT (SELECT count(*) FROM command_receipts) || ' ' \
+         || (SELECT count(*) FROM command_effects) || ' ' \
+         || (SELECT count(*) FROM book_journals) || ' ' \
+         || (SELECT count(*) FROM tax_return_filings) || ' ' \
+         || (SELECT count(*) FROM tax_return_settlements) AS v";
+    let (first, first_effects) = match send().await {
+        Ok(Execution::Committed { receipt, effects }) => (receipt, effects),
+        other => panic!("the first send ended {other:?}"),
+    };
+    assert_eq!(first.state.as_str(), "SUCCEEDED", "{first:?}");
+    let before = base::scalar(reg, &t.schema, written).await;
+    let (again, again_effects) = match send().await {
+        Ok(Execution::Replay { receipt, effects }) => (receipt, effects),
+        other => panic!("the second send ended {other:?}"),
+    };
+    assert_eq!(base::scalar(reg, &t.schema, written).await, before);
+    assert_eq!(again.command_id, first.command_id);
+    assert_eq!(again.payload_digest, first.payload_digest);
+    assert_eq!(again.state.as_str(), first.state.as_str());
+    assert_eq!(again.result, first.result);
+    let ids =
+        |list: &[CommandEffect]| -> BTreeSet<Uuid> { list.iter().map(|e| e.effect_id).collect() };
+    assert_eq!(ids(&again_effects), ids(&first_effects));
+    first.result.expect("a result")
 }
 
 fn uuid(s: &str) -> Uuid {
@@ -155,7 +209,9 @@ async fn drafted(
 }
 
 /// A bill that came through the payables intake, which records the supplier's
-/// own number; its invoice date there is [`base::POST_DATE`].
+/// own number: registered, submitted, approved and posted, as the app does it.
+/// Its invoice date is [`base::POST_DATE`]. The person is the workspace's only
+/// approver, so may approve their own.
 async fn registered_bill(
     reg: &DbRegistry,
     t: &Tenant,
@@ -165,11 +221,44 @@ async fn registered_bill(
     on: &str,
 ) -> Uuid {
     let (header, _) = drafted(reg, t, DocumentKind::Bill, party, lines, on).await;
-    base::register_bill(reg, t, header, number)
+    let registered = base::register_bill(reg, t, header, number)
         .await
         .expect("registered");
-    let version = base::header_version(reg, t, header).await;
-    base::issue_on(reg, t, header, version, None, on).await;
+    let bill_id = uuid(registered["bill"]["bill_id"].as_str().expect("a bill"));
+    let why = |e: &core_lib::finance::payables::PayableError| e.reason().to_string();
+    let submit = SubmitSpec {
+        bill_id,
+        accounting_date: base::date(on),
+    };
+    base::ended(
+        payables::submit_bill(reg, &t.ctx, &key("submit"), submit).await,
+        why,
+    )
+    .expect("submitted");
+    let approve = DecideSpec {
+        bill_id,
+        decision: "APPROVE".into(),
+        reason: None,
+    };
+    base::ended(
+        payables::decide_bill(reg, &t.ctx, &key("approve"), approve).await,
+        why,
+    )
+    .expect("approved");
+    let post = PostSpec {
+        bill_id,
+        header_id: header,
+        book_id: t.book_id,
+        accounting_date: base::date(on),
+        expected_version: base::header_version(reg, t, header).await,
+    };
+    base::ended(
+        payables::post_bill(reg, &t.ctx, &key("post"), post).await,
+        why,
+    )
+    .expect("posted");
+    let kept = format!("SELECT lifecycle AS v FROM ap_bills WHERE header_id = '{header}'");
+    assert_eq!(base::scalar(reg, &t.schema, &kept).await, "POSTED");
     header
 }
 
@@ -481,6 +570,26 @@ pub async fn previews_follow_issued_documents(reg: &DbRegistry, t: &Tenant) {
     );
     assert_eq!(read["document_count"], 5);
     assert_eq!(read["exception_counts"]["blocking"], 0);
+    // The note is supplied where its invoice was, and says so itself. One that
+    // froze no place, as notes did at first, is still in its table.
+    let place = format!(
+        "SELECT place_of_supply AS v FROM commercial_document_gst_facts \
+         WHERE header_id = '{note}'"
+    );
+    assert_eq!(base::scalar(reg, &t.schema, &place).await, "27");
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "ALTER TABLE commercial_document_gst_facts DISABLE TRIGGER USER; \
+             UPDATE commercial_document_gst_facts SET place_of_supply = NULL \
+             WHERE header_id = '{note}'; \
+             ALTER TABLE commercial_document_gst_facts ENABLE TRIGGER USER"
+        ),
+    )
+    .await;
+    let older = preview(reg, t, &own, ReturnForm::Gstr1, "2026-06").await;
+    assert_eq!(older["sections"], read["sections"]);
     let listed: Vec<&str> = read["documents"]
         .as_array()
         .expect("documents")
@@ -599,6 +708,7 @@ fn wanted(registration: Uuid, form: ReturnForm, month: &str, version: i32) -> Pr
         period_start: month.into(),
         period_months: 1,
         expected_version: version,
+        automation_id: None,
     }
 }
 
@@ -1782,12 +1892,11 @@ pub async fn p12_filing_is_a_persons_direct_act(reg: &DbRegistry, t: &Tenant) {
 
     let good = filing_of(reg, t, own, one, june, proof).await;
     let once = key("once");
-    let mut receipts = Vec::new();
-    for _ in 0..2 {
-        let done = filing::mark_filed(reg, &t.ctx, &once, good.clone(), day(LATER)).await;
-        receipts.push(ended(done).expect("filed"));
-    }
-    assert_eq!(receipts[0], receipts[1]);
+    let done = sent_twice(reg, t, || {
+        filing::mark_filed(reg, &t.ctx, &once, good.clone(), day(LATER))
+    })
+    .await;
+    assert_eq!(done["arn"], ARN);
     assert_eq!(
         file(reg, &t.ctx, good).await,
         Err("already_filed".to_string())
@@ -2429,14 +2538,12 @@ pub async fn a_settlement_clears_the_tax_and_carries_the_credit(reg: &DbRegistry
     let journals = "SELECT count(*)::text AS v FROM book_journals";
     let before = count(reg, &t.schema, journals).await;
     let once = key("once");
-    let mut receipts = Vec::new();
-    for _ in 0..2 {
-        let done = settle::settle(reg, &t.ctx, &once, due.clone(), day(LATER)).await;
-        receipts.push(ended(done).expect("settled"));
-    }
-    assert_eq!(receipts[0], receipts[1]);
+    let done = sent_twice(reg, t, || {
+        settle::settle(reg, &t.ctx, &once, due.clone(), day(LATER))
+    })
+    .await;
     assert_eq!(count(reg, &t.schema, journals).await, before + 1);
-    let done = &receipts[0];
+    assert_eq!(count(reg, &t.schema, rows).await, 1);
     let map: std::collections::HashMap<String, String> = serde_json::from_str(
         &base::scalar(
             reg,
@@ -2698,6 +2805,32 @@ pub async fn several_gstins_stay_apart(reg: &DbRegistry, t: &Tenant) {
                   WHERE account_number IN ('2110-29', '2120-29') AND credit_amount = 90";
     assert_eq!(count(reg, &t.schema, posted).await, 2);
 
+    // A statement over both shows each; one over one of them shows that one,
+    // and one with only a balance brought forward still says whose it is.
+    let called = |number: String| (Some("GSTIN".to_string()), Some(number));
+    let of = |party: Uuid, days: (&'static str, &'static str)| {
+        base::statement_tax_id(reg, t, party, days)
+    };
+    let june = ("2026-06-01", "2026-06-30");
+    let both = format!(
+        "{} (Maharashtra), {karnataka} (Karnataka)",
+        base::HOME_GSTIN
+    );
+    assert_eq!(of(c.other_state, june).await, called(both.clone()));
+    let july = ("2026-07-01", "2026-07-31");
+    assert_eq!(of(c.other_state, july).await, called(both));
+    let mut only = base::tdraft(
+        t,
+        DocumentKind::Invoice,
+        c.unregistered,
+        vec![base::tline(Some(c.service_18), None)],
+    );
+    only.tax.registration = Some(stated.clone());
+    only.series_id = Some(series);
+    let (header_two, version_two) = base::draft(reg, t, only).await;
+    issue(header_two, version_two).await.expect("issued");
+    assert_eq!(of(c.unregistered, june).await, called(karnataka.clone()));
+
     // A series, and a typed code, each say whose document it is.
     let mut by_series = spec(None, None);
     by_series.series_id = Some(series);
@@ -2735,9 +2868,13 @@ pub async fn several_gstins_stay_apart(reg: &DbRegistry, t: &Tenant) {
          WHERE header_id = '{note}'"
     );
     assert_eq!(base::scalar(reg, &t.schema, &whose).await, stated);
+    assert_eq!(
+        base::scalar(reg, &t.schema, &printed(note)).await,
+        karnataka
+    );
 
     // Each return holds its own documents and agrees with its own ledger.
-    for (registration, want) in [(first, vec![sold]), (second, vec![sale, note])] {
+    for (registration, want) in [(first, vec![sold]), (second, vec![sale, header_two, note])] {
         let payload = built(reg, t, registration, ReturnForm::Gstr3b, "2026-06").await;
         let mut found: Vec<Uuid> = payload.documents.iter().map(|d| d.header_id).collect();
         let mut want = want;
@@ -2860,4 +2997,534 @@ async fn history_is_append_only(reg: &DbRegistry, t: &Tenant) {
             Err(e) => Err(format!("{sql} failed for another reason: {e}")),
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// expense claims
+// ---------------------------------------------------------------------------
+
+/// `expense-credit` requirement 7 on real claims and files: one claim holds
+/// receipts of a supplier. What the June statement lists is claimed in June and
+/// what July lists in July, each once; the invoice that a bill also carries is
+/// claimed by neither; and a receipt without the supplier's invoice is in no
+/// comparison at all.
+pub async fn a_claims_credit_is_claimed_like_a_bills(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    base::employ(reg, t).await;
+    let form = ReturnForm::Gstr3b;
+    let (june, july, august) = ("2026-06", "2026-07", "2026-08");
+    let their_gstin = base::gstin_in("06");
+    let supplier = base::make_party(
+        reg,
+        t,
+        "Gurgaon Supplies",
+        Some("REGISTERED"),
+        Some(&their_gstin),
+        &[("BILLING", "IN", "Haryana")],
+    )
+    .await;
+    let work = [(c.service_18, "1000.00000000")];
+    let bill = registered_bill(reg, t, supplier, &work, "C/9", "2026-06-15").await;
+    let what = PurchaseFacts {
+        hsn_sac: Some("998314".into()),
+        ..PurchaseFacts::default()
+    };
+    let receipt = |number: Option<&str>| {
+        let invoice = number.map(base::invoice_of);
+        base::claimed(Decimal::from(1180), Some("IGST18"), &what, invoice.as_ref())
+    };
+    let lines = [Some("c/1"), Some("C/2"), None, Some("C/9")].map(receipt);
+    let claim = base::register_claim(reg, t, lines.into()).await;
+    let claim = base::post_claim(reg, t, claim.expect("registered")).await;
+    let claim = claim.expect("posted");
+
+    let media = vault();
+    let proof = evidence_of(reg, t, &media, "GST_ACKNOWLEDGMENT", b"arn").await;
+    let import = |month: &'static str, rows: &'static [Reported]| {
+        let (media, their_gstin) = (&media, &their_gstin);
+        async move {
+            let portal = format!("{}{}", &month[5..], &month[..4]);
+            let text = statement_file(&portal, base::HOME_GSTIN, their_gstin, rows);
+            let file = evidence_of(reg, t, media, "GSTR2B_STATEMENT", text.as_bytes()).await;
+            let input = statement::Import {
+                registration_id: own,
+                period: month.into(),
+                evidence_id: file,
+                expected_version: 0,
+            };
+            ended(statement::import(reg, &t.ctx, &key("2b"), input, Some(media)).await)
+                .expect("statement");
+            let mut decided = attestation();
+            decided["sales_complete"] = json!(true);
+            decided["purchases_complete"] = json!(true);
+            reviewed(reg, t, own, month, 0, decided)
+                .await
+                .expect("review");
+        }
+    };
+    let file_month = |month: &'static str| async move {
+        prepared(reg, t, own, form, month, 0)
+            .await
+            .expect("prepared");
+        let input = filing_of(reg, t, own, form, month, proof).await;
+        file(reg, &t.ctx, input).await.expect("filed");
+    };
+    let igst = |payload: &Payload| payload.credit.as_ref().expect("table 4").net().igst;
+    // The supplier's number, the outcome and the credit of each part of it.
+    let parts = |payload: &Payload| -> BTreeSet<(String, String, String)> {
+        let rows = payload.reconciliation.iter();
+        rows.filter(|r| r.header_id == Some(claim))
+            .map(|r| {
+                let number = r.reference.as_ref().map(|r| r.number.to_uppercase());
+                let outcome = format!("{:?}", r.outcome);
+                let claimed = core_lib::render::format_money(&r.claimed.igst);
+                assert_eq!(r.gstin.as_deref(), Some(their_gstin.as_str()));
+                (number.unwrap_or_default(), outcome, claimed)
+            })
+            .collect()
+    };
+    let want = |list: &[(&str, &str, &str)]| -> BTreeSet<(String, String, String)> {
+        let owned = |(a, b, c): &(&str, &str, &str)| (a.to_string(), b.to_string(), c.to_string());
+        list.iter().map(owned).collect()
+    };
+
+    import(june, &[("C/1", "1000", "180"), ("C/9", "1000", "180")]).await;
+    let payload = built(reg, t, own, form, june).await;
+    assert_eq!(igst(&payload), Decimal::from(180));
+    assert_eq!(
+        parts(&payload),
+        want(&[
+            ("C/1", "Matched", "180.0000"),
+            ("C/2", "InBooksNotIn2b", "0.0000"),
+            ("C/9", "InBooksNotIn2b", "0.0000"),
+        ])
+    );
+    let twice: BTreeSet<Option<Uuid>> = payload
+        .exceptions
+        .iter()
+        .filter(|e| e.code == "duplicate_supplier_reference")
+        .map(|e| e.header_id)
+        .collect();
+    assert_eq!(twice, BTreeSet::from([Some(bill), Some(claim)]));
+    assert!(!payload.is_blocked(), "{:?}", payload.exceptions);
+    file_month(june).await;
+
+    import(july, &[("C/2", "1000", "180")]).await;
+    let payload = built(reg, t, own, form, july).await;
+    assert_eq!(igst(&payload), Decimal::from(180));
+    assert_eq!(
+        parts(&payload),
+        want(&[
+            ("C/2", "Matched", "180.0000"),
+            ("C/9", "WaitingForSupplier", "0.0000"),
+        ])
+    );
+    file_month(july).await;
+
+    import(august, &[]).await;
+    let payload = built(reg, t, own, form, august).await;
+    assert!(igst(&payload).is_zero());
+    let left = want(&[("C/9", "WaitingForSupplier", "0.0000")]);
+    assert_eq!(parts(&payload), left);
+}
+
+// ---------------------------------------------------------------------------
+// the operator
+// ---------------------------------------------------------------------------
+
+/// The workspace's operator, with the worker lane its jobs run in.
+struct Operator<'a> {
+    reg: &'a Arc<DbRegistry>,
+    t: &'a Tenant,
+    automation: Uuid,
+}
+
+/// The owner with fewer scopes, as the lane resolves a run's person.
+async fn narrowed(reg: &DbRegistry, t: &Tenant, scopes: &[&str]) -> ResolvedExecutionContext {
+    let tctx = TenantContext {
+        scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
+        ..t.tctx.clone()
+    };
+    act_gate::resolve_lane(reg, &tctx)
+        .await
+        .expect("lane")
+        .unwrap_or_else(|refused| panic!("{refused:?}"))
+}
+
+async fn default_effect(reg: &DbRegistry, t: &Tenant, effect: PolicyEffect) {
+    let set = NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect: effect,
+        rules: vec![],
+        activate: true,
+    };
+    ended(workflow::upsert_policy_set(reg, &t.ctx, &key("policy"), set).await).expect("policy");
+}
+
+/// Register the operator and turn it on, as the owner.
+async fn operator_on<'a>(reg: &'a Arc<DbRegistry>, t: &'a Tenant) -> Operator<'a> {
+    let row = NewAutomation {
+        name: "GST returns".into(),
+        profile_id: "agent.tax_preparer".into(),
+        worker_principal_id: None,
+        book_id: None,
+        schedule_kind: ScheduleKind::Daily,
+        schedule: json!({"hour_utc": 3}),
+        action_kind: ActionKind::AgentRun,
+        action: json!({"trigger": Trigger::TaxReturnPrep.as_str(), "daily_cap": 10}),
+        approval_mode: ApprovalMode::Required,
+        max_runs: 400,
+    };
+    let made = |done: Result<Execution, automations::EnterpriseError>| {
+        base::ended(done, |e| e.reason().to_string()).expect("the operator")["automation"].clone()
+    };
+    let row = made(automations::register_automation(reg, &t.ctx, &key("register"), &row).await);
+    assert_eq!(row["state"], "NEEDS_REVIEW", "it starts off");
+    let automation = uuid(row["automation_id"].as_str().expect("id"));
+    let version = row["row_version"].as_i64().expect("version");
+    let row = made(
+        automations::activate_automation(reg, &t.ctx, &key("activate"), automation, version).await,
+    );
+    assert_eq!(row["state"], "ACTIVE");
+    Operator { reg, t, automation }
+}
+
+impl Operator<'_> {
+    async fn text(&self, sql: &str) -> String {
+        base::scalar(self.reg, &self.t.schema, sql).await
+    }
+
+    async fn plan(&self, today: &str) -> operator::Plan {
+        let person = narrowed(self.reg, self.t, &["ledger:read", "tax:read"]).await;
+        operator::precheck(self.reg, &person, self.automation, day(today))
+            .await
+            .expect("a plan")
+    }
+
+    /// The return of one month the day's plan submits, if it does.
+    async fn planned(&self, form: ReturnForm, month: &str, today: &str) -> Option<ReturnSubject> {
+        let submit = self.plan(today).await.submit;
+        submit
+            .into_iter()
+            .find(|of| of.form == form && of.period == period(month))
+    }
+
+    /// Queue one return and run the lane until its job is done. The scripted
+    /// model says `briefing` if it is asked, and `None` is a workspace with no
+    /// model. What the model was offered is returned: nothing, if never asked.
+    async fn submit(
+        &self,
+        of: ReturnSubject,
+        briefing: Option<&str>,
+    ) -> (RunnerEngine, Vec<String>) {
+        operator::submit(self.reg, &self.t.ctx, self.automation, vec![of])
+            .await
+            .expect("queued");
+        self.pass(briefing).await
+    }
+
+    async fn pass(&self, briefing: Option<&str>) -> (RunnerEngine, Vec<String>) {
+        let model = dsir::TestCompletionModel::new(vec![AssistantContent::text(
+            briefing.unwrap_or_default(),
+        )]);
+        let lm = dsir::LM::builder()
+            .base_url("http://127.0.0.1:9".to_string())
+            .api_key("unused".to_string())
+            .build()
+            .await
+            .expect("base lm")
+            .with_client(dsir::LMClient::Test(model.clone()))
+            .await
+            .expect("scripted lm");
+        let engine = || {
+            let engine = RunnerEngine::new(Arc::clone(self.reg), None, Fanout::default());
+            match briefing {
+                Some(_) => engine.with_lm(lm.clone()),
+                None => engine.with_lm_settings(Arc::new(|| None)),
+            }
+        };
+        let settings = AgentRunSettings {
+            concurrency: 1,
+            tenant_concurrency: 1,
+            drain_secs: 30,
+        };
+        let lane = AgentRuns::new(Arc::clone(self.reg), Arc::new(engine()), &settings);
+        let spec = ClaimSpec {
+            worker: "gst-returns".into(),
+            limit: 1,
+            lease_ms: 30_000,
+            max_inflight: 1,
+        };
+        let report = lane
+            .drive(self.reg, &self.t.ctx, &spec, &AtomicBool::new(false))
+            .await
+            .expect("a pass");
+        assert_eq!(report.processed, 1, "{report:?}");
+        let left = "SELECT count(*)::text AS v FROM jobs \
+                    WHERE handler = 'agent.run' AND state = 'LEASED'";
+        for _ in 0..800 {
+            if self.text(left).await == "0" {
+                let asked = model.last_request();
+                let offered = asked.map(|r| r.tools.iter().map(|t| t.name.clone()).collect());
+                return (engine(), offered.unwrap_or_default());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the job never ended");
+    }
+
+    /// The newest run's status, and the last thing it says.
+    async fn last_run(&self) -> (String, String) {
+        let newest = "(SELECT id FROM ai_runs WHERE trigger_kind = 'TAX_RETURN_PREP' \
+                       ORDER BY started_at DESC, id DESC LIMIT 1)";
+        let status = format!("SELECT status::text AS v FROM ai_runs WHERE id = {newest}");
+        let said = format!(
+            "SELECT COALESCE((SELECT content->>'text' FROM ai_messages \
+                 WHERE run_id = {newest} AND role = 'assistant' \
+                 ORDER BY created_at DESC LIMIT 1), '') AS v"
+        );
+        (self.text(&status).await, self.text(&said).await)
+    }
+
+    /// Decide what the newest run waits for, and let the lane carry on.
+    async fn decide(&self, engine: &RunnerEngine, approve: bool) -> Vec<String> {
+        let pending = "SELECT id::text AS v FROM ai_write_proposals WHERE status = 'pending'";
+        let proposal = uuid(&self.text(pending).await);
+        engine
+            .resolve_proposal(&self.t.tctx, proposal, approve)
+            .await
+            .expect("decided");
+        self.pass(Some("Two things need you.")).await.1
+    }
+
+    async fn versions(&self, form: ReturnForm, month: &str) -> i64 {
+        let sql = format!(
+            "SELECT count(*)::text AS v FROM tax_return_versions \
+             WHERE form = '{}' AND period_start = '{month}'",
+            form.as_str()
+        );
+        count(self.reg, &self.t.schema, &sql).await
+    }
+
+    /// The items of one return that are of a type and open.
+    async fn open_items(&self, form: ReturnForm, month: &str, item: &str) -> i64 {
+        let sql = format!(
+            "SELECT count(*)::text AS v FROM work_items \
+             WHERE item_type LIKE '{item}' AND status = 'OPEN' AND source_kind = 'tax_return' \
+               AND source_id LIKE '%:{}:{month}:1'",
+            form.as_str()
+        );
+        count(self.reg, &self.t.schema, &sql).await
+    }
+}
+
+/// Property 22 (the database half): The operator's only write is a gated
+/// preparation. Under "Review everything" nothing is prepared until a person
+/// approves, and a preparation whose books moved meanwhile is refused; under an
+/// ALLOW it is prepared at once and names the policy that allowed it; under a
+/// DENY nothing is; each version is the automation's, raises one work item and
+/// is explained by a model that is offered reads alone. The context it writes
+/// with holds the capability of no other tax command. Reminders are raised once
+/// and a filing resolves them.
+/// Validates: Requirements 10.1 to 10.6, 10.8, 11.1, 11.3.
+pub async fn p22_the_operator_prepares_under_the_policy(reg: &Arc<DbRegistry>, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let (one, three) = (ReturnForm::Gstr1, ReturnForm::Gstr3b);
+    let june = "2026-06";
+    let invoice = || async {
+        let work = [(c.service_18, "1000.00000000")];
+        issued(
+            reg,
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            &work,
+            "2026-06-15",
+        )
+        .await
+    };
+    invoice().await;
+    default_effect(reg, t, PolicyEffect::RequireApproval).await;
+    let op = operator_on(reg, t).await;
+
+    // What it writes with can prepare a return, and nothing else about tax.
+    let writes = narrowed(reg, t, &["ledger:read", "tax:read", "tax:write"]).await;
+    assert!(writes.has_capability("report:export"));
+    for other in [
+        "tax.filing.preferences.save",
+        "tax.return.review",
+        "tax.gst.gstr2b.import",
+        "tax.return.mark_filed",
+        "tax.return.settle",
+        "tax.return.settlement.reverse",
+        "tax.registration.set_default",
+        "tax.registration.assign_series",
+        "tax.registration.enable",
+    ] {
+        let policy = authority::policy_for(other).expect("an authority row");
+        assert!(!policy.capabilities.is_empty(), "{other}");
+        assert!(
+            policy
+                .capabilities
+                .iter()
+                .all(|c| !writes.has_capability(c)),
+            "{other}"
+        );
+    }
+
+    // The day before GSTR-1 is due. GSTR-3B still waits for the statement.
+    let plan = op.plan("2026-07-10").await;
+    let first = op.planned(one, june, "2026-07-10").await;
+    let first = first.expect("June's GSTR-1");
+    assert_eq!(op.planned(three, june, "2026-07-10").await, None);
+    for item in plan.reminders.iter().chain(&plan.reminders).cloned() {
+        sweep::queue_for_review(reg, &t.ctx, item)
+            .await
+            .expect("a reminder");
+    }
+    assert_eq!(op.open_items(one, june, operator::ITEM_DUE).await, 1);
+    assert_eq!(op.plan("2026-07-10").await.reminders, vec![]);
+
+    // Held for a person, who approves it.
+    let (engine, offered) = op.submit(first, Some("unused")).await;
+    assert_eq!(offered, Vec::<String>::new(), "no model before a version");
+    assert_eq!(op.last_run().await.0, "awaiting_approval");
+    assert_eq!(op.versions(one, june).await, 0);
+    assert_eq!(op.planned(one, june, "2026-07-10").await, None);
+    let offered = op.decide(&engine, true).await;
+    assert_eq!(
+        op.last_run().await,
+        ("completed".into(), "Two things need you.".into())
+    );
+    assert!(offered.iter().any(|n| n == "get_tax_return"), "{offered:?}");
+    let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+        .iter()
+        .filter(|s| s.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly)
+        .map(|s| s.name)
+        .collect();
+    assert!(
+        offered.iter().all(|n| reads.contains(&n.as_str())),
+        "{offered:?}"
+    );
+    let read = detail(reg, t, own, one, june, "2026-07-10").await;
+    assert_eq!(read["version"]["version"], 1);
+    assert_eq!(read["version"]["preparer_kind"], "AUTOMATION");
+    assert_eq!(
+        read["version"]["automation_id"],
+        json!(op.automation.to_string())
+    );
+    assert_eq!(read["version"]["policy"], Json::Null, "a person approved");
+    assert_eq!(op.open_items(one, june, operator::ITEM_READY).await, 1);
+    let shown = op
+        .text(
+            "SELECT safe_parameters::text AS v FROM work_items \
+             WHERE item_type = 'tax.return.ready'",
+        )
+        .await;
+    let shown: Json = serde_json::from_str(&shown).expect("json");
+    assert_eq!(shown["version"], 1);
+    assert_eq!(shown["due_date"], "2026-07-11");
+    assert_eq!(shown["blocking"], read["exception_counts"]["blocking"]);
+    assert_eq!(shown["warnings"], read["exception_counts"]["warnings"]);
+
+    // The books move, and the policy allows it now.
+    assert_eq!(op.planned(one, june, "2026-07-10").await, None);
+    invoice().await;
+    default_effect(reg, t, PolicyEffect::Allow).await;
+    let again = op.planned(one, june, "2026-07-10").await.expect("again");
+    op.submit(again, Some("Nothing needs you.")).await;
+    assert_eq!(
+        op.last_run().await,
+        ("completed".into(), "Nothing needs you.".into())
+    );
+    let read = detail(reg, t, own, one, june, "2026-07-10").await;
+    assert_eq!(read["version"]["version"], 2);
+    let decision = read["version"]["policy"]["decision_id"]
+        .as_str()
+        .expect("the decision that allowed it");
+    let outcome =
+        format!("SELECT outcome::text AS v FROM policy_decisions WHERE decision_id = '{decision}'");
+    assert_eq!(op.text(&outcome).await, "ALLOW");
+    assert_eq!(op.open_items(one, june, operator::ITEM_READY).await, 2);
+
+    // With no model the version and its item are there, and the run says why
+    // nobody explains them.
+    let april = op.planned(one, "2026-04", "2026-07-10").await;
+    op.submit(april.expect("April"), None).await;
+    assert_eq!(op.last_run().await.0, "failed");
+    let why = "SELECT error->>'code' AS v FROM ai_runs WHERE status = 'failed'";
+    assert_eq!(op.text(why).await, "model_not_configured");
+    assert_eq!(op.versions(one, "2026-04").await, 1);
+    let ready = operator::ITEM_READY;
+    assert_eq!(op.open_items(one, "2026-04", ready).await, 1);
+
+    // Two submissions of one return are the most, whatever moves.
+    invoice().await;
+    assert_eq!(op.planned(one, june, "2026-07-10").await, None);
+
+    // Refused by the policy: nothing is made and no model is asked.
+    default_effect(reg, t, PolicyEffect::Deny).await;
+    let may = op.planned(one, "2026-05", "2026-07-10").await.expect("May");
+    let (_, offered) = op.submit(may, Some("unused")).await;
+    assert_eq!(offered, Vec::<String>::new());
+    let (status, said) = op.last_run().await;
+    assert_eq!(status, "completed");
+    assert!(said.contains("refused by workspace policy"), "{said}");
+    assert_eq!(op.versions(one, "2026-05").await, 0);
+
+    // The books move while it waits: the approval is stale.
+    default_effect(reg, t, PolicyEffect::RequireApproval).await;
+    let held = op.planned(three, june, "2026-07-16").await.expect("3B");
+    let (engine, _) = op.submit(held, Some("unused")).await;
+    invoice().await;
+    let offered = op.decide(&engine, true).await;
+    assert_eq!(offered, Vec::<String>::new());
+    assert_eq!(op.last_run().await.0, "completed");
+    assert_eq!(op.versions(three, june).await, 0);
+    // It may be submitted once more; this time the person says no.
+    let held = op.planned(three, june, "2026-07-16").await.expect("3B");
+    let (engine, _) = op.submit(held, Some("unused")).await;
+    assert_eq!(op.decide(&engine, false).await, Vec::<String>::new());
+    assert_eq!(op.versions(three, june).await, 0);
+
+    // Filing resolves what was raised, and the return is left alone.
+    let proof = evidence_of(reg, t, &vault(), "GST_ACKNOWLEDGMENT", b"arn").await;
+    reviewed(reg, t, own, june, 0, closing())
+        .await
+        .expect("review");
+    prepared(reg, t, own, one, june, 2).await.expect("prepared");
+    let filing = filing_of(reg, t, own, one, june, proof).await;
+    file(reg, &t.ctx, filing).await.expect("filed");
+    assert_eq!(op.open_items(one, june, "tax.return.%").await, 0);
+    let later = op.plan("2026-07-12").await;
+    let filed = |i: &str| i.contains(":GSTR1:2026-06:1");
+    assert!(later.reminders.iter().all(|i| !filed(&i.dedupe_key)));
+    assert_eq!(op.planned(one, june, "2026-07-12").await, None);
+
+    // The daily job itself makes no run of its own.
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE agent_automations SET next_due_at = now() - interval '1 minute', \
+             row_version = row_version + 1 WHERE automation_id = '{}'",
+            op.automation
+        ),
+    )
+    .await;
+    let due = automations::dispatch_due(reg, &t.ctx, 4)
+        .await
+        .expect("dispatched");
+    assert_eq!(due.len(), 1);
+    op.pass(Some("unused")).await;
+    let days = "SELECT count(*)::text AS v FROM ai_runs WHERE trigger_subject ? 'date'";
+    assert_eq!(op.text(days).await, "0");
+    let done = "SELECT count(*)::text AS v FROM jobs \
+                WHERE dedupe_key LIKE 'agent.run:daily:%' AND state = 'SUCCEEDED'";
+    assert_eq!(op.text(done).await, "1");
 }

@@ -80,19 +80,28 @@ async fn collect(
     }
 }
 
+/// A document a line is about.
+struct Document {
+    header_id: String,
+    number: String,
+}
+
 /// The document each line is about: an invoice or a credit note has a number a
 /// customer knows. Payment references are ours and stay out.
-async fn numbers(
+async fn documents(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     party_id: &Uuid,
-) -> Result<HashMap<String, String>, DbErr> {
+) -> Result<HashMap<String, Document>, DbErr> {
     let found = rows(
         tx,
-        "SELECT open_item_id::text AS id, document_number AS number FROM ar_open_items \
+        "SELECT open_item_id::text AS id, document_number AS number, \
+                origin_header_id::text AS header_id \
+         FROM ar_open_items \
          WHERE entity_id = $1::uuid AND party_id = $2::uuid \
          UNION ALL \
-         SELECT s.settlement_id::text, h.document_number FROM ar_settlement_sources s \
+         SELECT s.settlement_id::text, h.document_number, h.header_id::text \
+         FROM ar_settlement_sources s \
          JOIN commercial_headers_v2 h ON h.header_id::text = s.source_ref \
          WHERE s.entity_id = $1::uuid AND s.party_id = $2::uuid AND s.kind = 'CREDIT_NOTE'",
         vec![id(entity_id), id(party_id)],
@@ -100,7 +109,13 @@ async fn numbers(
     .await?;
     Ok(found
         .iter()
-        .filter_map(|r| Some((text(r, "id")?.to_string(), text(r, "number")?.to_string())))
+        .filter_map(|r| {
+            let document = Document {
+                header_id: text(r, "header_id")?.to_string(),
+                number: text(r, "number")?.to_string(),
+            };
+            Some((text(r, "id")?.to_string(), document))
+        })
         .collect())
 }
 
@@ -127,18 +142,53 @@ async fn collected(
         .collect())
 }
 
+fn document_of<'d>(line: &Value, known: &'d HashMap<String, Document>) -> Option<&'d Document> {
+    let key = match line["kind"].as_str() {
+        Some("DOCUMENT_ISSUED") => "open_item_id",
+        Some("SETTLEMENT_DECLARED") => "settlement_id",
+        _ => return None,
+    };
+    known.get(text(line, key)?)
+}
+
+/// The registrations a statement is about: those its documents were issued
+/// under. One with only payments and an opening balance is about the documents
+/// issued to the customer by its last day.
+async fn registrations(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    spec: &PrepareSpec,
+    listed: &[String],
+) -> Result<Vec<presentation::Own>, DbErr> {
+    let found = presentation::registrations_of(tx, listed).await?;
+    if !found.is_empty() {
+        return Ok(found);
+    }
+    let earlier: Vec<String> = rows(
+        tx,
+        "SELECT header_id::text AS id FROM commercial_headers_v2 \
+         WHERE entity_id = $1::uuid AND party_id = $2::uuid AND status = 'ISSUED' \
+           AND document_kind IN ('INVOICE', 'CREDIT_NOTE') AND issue_date <= $3::date",
+        vec![
+            id(entity_id),
+            id(&spec.party_id),
+            spec.to.to_db_string().into(),
+        ],
+    )
+    .await?
+    .iter()
+    .filter_map(|r| text(r, "id").map(str::to_string))
+    .collect();
+    presentation::registrations_of(tx, &earlier).await
+}
+
 /// Keep what a customer is shown; our identifiers are dropped before storing.
 fn frozen_line(
     line: &Value,
-    numbers: &HashMap<String, String>,
+    known: &HashMap<String, Document>,
     collected: &HashMap<String, String>,
 ) -> Value {
-    let named = |key| text(line, key).and_then(|v| numbers.get(v));
-    let number = match line["kind"].as_str() {
-        Some("DOCUMENT_ISSUED") => named("open_item_id"),
-        Some("SETTLEMENT_DECLARED") => named("settlement_id"),
-        _ => None,
-    };
+    let number = document_of(line, known).map(|d| &d.number);
     let mut frozen = json!({
         "accounting_date": line["accounting_date"], "kind": line["kind"],
         "source_kind": line["source_kind"], "amount": line["amount"],
@@ -178,15 +228,15 @@ pub async fn prepare(
                 return Err(CommandError::not_found("party", spec.party_id));
             }
             let mut sections = collect(tx, entity_id, inv.context.book_id(), &spec).await?;
-            let numbers = numbers(tx, &entity_id, &spec.party_id).await?;
+            let known = documents(tx, &entity_id, &spec.party_id).await?;
             let collected = collected(tx, &entity_id, &spec.party_id).await?;
+            let mut listed = Vec::new();
             for section in &mut sections {
-                let lines: Vec<Value> = section["lines"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|l| frozen_line(l, &numbers, &collected))
-                    .collect();
+                let mut lines = Vec::new();
+                for line in section["lines"].as_array().into_iter().flatten() {
+                    listed.extend(document_of(line, &known).map(|d| d.header_id.clone()));
+                    lines.push(frozen_line(line, &known, &collected));
+                }
                 *section = json!({
                     "currency": section["currency"],
                     "opening_balance": section["opening_balance"],
@@ -195,7 +245,8 @@ pub async fn prepare(
                 });
             }
             let mut missing = Vec::new();
-            let seller = presentation::seller(tx, &entity_id, &mut missing).await?;
+            let owns = registrations(tx, &entity_id, &spec, &listed).await?;
+            let seller = presentation::seller_of_many(tx, &entity_id, &owns, &mut missing).await?;
             let buyer = presentation::buyer(tx, &entity_id, &spec.party_id, &mut missing).await?;
             let frozen = json!({
                 "from": spec.from.to_db_string(), "to": spec.to.to_db_string(),

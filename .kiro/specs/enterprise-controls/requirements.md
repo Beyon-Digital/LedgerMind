@@ -30,6 +30,7 @@ one workspace and is run by its owner.
 4. The worker SHALL prepare the files. A stopped worker SHALL NOT lose or repeat a part.
 5. Asking for an export and downloading a file SHALL each be written to the workspace's audit log, before the file is given out.
 6. Files SHALL be removed after seven days.
+7. Text a spreadsheet would run as a formula SHALL be written so that it does not, in a way that gives back the stored value exactly, and the manifest SHALL say how. Amounts SHALL be written as stored.
 
 ## 4. API keys
 

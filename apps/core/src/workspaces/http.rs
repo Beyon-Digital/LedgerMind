@@ -116,6 +116,12 @@ pub(crate) async fn external_identity(
         .map_err(auth_error)?;
     let id = Uuid::parse_str(user.central_identity_id())
         .map_err(|_| auth_error(AuthError::Unauthorized("malformed bearer subject")))?;
+    // These routes name no workspace, so no membership query says it for them.
+    if let Some(registry) = state.registry.as_ref() {
+        auth::ensure_account_active(registry, id)
+            .await
+            .map_err(auth_error)?;
+    }
     Ok((
         id,
         std::env::var(auth::AUTH_SERVICE_ISSUER_ENV).unwrap_or_else(|_| "external".to_owned()),
