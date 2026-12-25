@@ -298,6 +298,7 @@ export {
 export type { DescribedField } from "./surface-words";
 export * from "./gst";
 export * from "./enterprise";
+export * from "./migration";
 export * from "./gmail";
 
 export * from "./gst-import";
