@@ -150,6 +150,7 @@ db_case!(a_settlement_clears_the_tax_and_carries_the_credit);
 db_case!(several_gstins_stay_apart);
 db_case!(late_credit_is_claimed_once);
 db_case!(p22_the_operator_prepares_under_the_policy);
+db_case!(a_claims_credit_is_claimed_like_a_bills);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

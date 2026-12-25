@@ -67,6 +67,7 @@ container_case!(a_settlement_clears_the_tax_and_carries_the_credit, "gstreturns-
 container_case!(several_gstins_stay_apart, "gstreturns-12");
 container_case!(late_credit_is_claimed_once, "gstreturns-13");
 container_case!(p22_the_operator_prepares_under_the_policy, "gstreturns-14");
+container_case!(a_claims_credit_is_claimed_like_a_bills, "gstreturns-15");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

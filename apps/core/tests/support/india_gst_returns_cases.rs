@@ -39,6 +39,7 @@ use core_lib::finance::jobs::ClaimSpec;
 use core_lib::finance::payables::service as payables;
 use core_lib::finance::payables::types::{DecideSpec, PostSpec, SubmitSpec};
 use core_lib::finance::posting::{post_journal, JournalPosting, PostingLine};
+use core_lib::finance::quick_entry::PurchaseFacts;
 use core_lib::finance::workflow::service as workflow;
 use core_lib::finance::workflow::types::{NewPolicySet, PolicyEffect};
 use core_lib::media::MediaBackend;
@@ -2996,6 +2997,137 @@ async fn history_is_append_only(reg: &DbRegistry, t: &Tenant) {
             Err(e) => Err(format!("{sql} failed for another reason: {e}")),
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// expense claims
+// ---------------------------------------------------------------------------
+
+/// `expense-credit` requirement 7 on real claims and files: one claim holds
+/// receipts of a supplier. What the June statement lists is claimed in June and
+/// what July lists in July, each once; the invoice that a bill also carries is
+/// claimed by neither; and a receipt without the supplier's invoice is in no
+/// comparison at all.
+pub async fn a_claims_credit_is_claimed_like_a_bills(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    base::employ(reg, t).await;
+    let form = ReturnForm::Gstr3b;
+    let (june, july, august) = ("2026-06", "2026-07", "2026-08");
+    let their_gstin = base::gstin_in("06");
+    let supplier = base::make_party(
+        reg,
+        t,
+        "Gurgaon Supplies",
+        Some("REGISTERED"),
+        Some(&their_gstin),
+        &[("BILLING", "IN", "Haryana")],
+    )
+    .await;
+    let work = [(c.service_18, "1000.00000000")];
+    let bill = registered_bill(reg, t, supplier, &work, "C/9", "2026-06-15").await;
+    let what = PurchaseFacts {
+        hsn_sac: Some("998314".into()),
+        ..PurchaseFacts::default()
+    };
+    let receipt = |number: Option<&str>| {
+        let invoice = number.map(base::invoice_of);
+        base::claimed(Decimal::from(1180), Some("IGST18"), &what, invoice.as_ref())
+    };
+    let lines = [Some("c/1"), Some("C/2"), None, Some("C/9")].map(receipt);
+    let claim = base::register_claim(reg, t, lines.into()).await;
+    let claim = base::post_claim(reg, t, claim.expect("registered")).await;
+    let claim = claim.expect("posted");
+
+    let media = vault();
+    let proof = evidence_of(reg, t, &media, "GST_ACKNOWLEDGMENT", b"arn").await;
+    let import = |month: &'static str, rows: &'static [Reported]| {
+        let (media, their_gstin) = (&media, &their_gstin);
+        async move {
+            let portal = format!("{}{}", &month[5..], &month[..4]);
+            let text = statement_file(&portal, base::HOME_GSTIN, their_gstin, rows);
+            let file = evidence_of(reg, t, media, "GSTR2B_STATEMENT", text.as_bytes()).await;
+            let input = statement::Import {
+                registration_id: own,
+                period: month.into(),
+                evidence_id: file,
+                expected_version: 0,
+            };
+            ended(statement::import(reg, &t.ctx, &key("2b"), input, Some(media)).await)
+                .expect("statement");
+            let mut decided = attestation();
+            decided["sales_complete"] = json!(true);
+            decided["purchases_complete"] = json!(true);
+            reviewed(reg, t, own, month, 0, decided)
+                .await
+                .expect("review");
+        }
+    };
+    let file_month = |month: &'static str| async move {
+        prepared(reg, t, own, form, month, 0)
+            .await
+            .expect("prepared");
+        let input = filing_of(reg, t, own, form, month, proof).await;
+        file(reg, &t.ctx, input).await.expect("filed");
+    };
+    let igst = |payload: &Payload| payload.credit.as_ref().expect("table 4").net().igst;
+    // The supplier's number, the outcome and the credit of each part of it.
+    let parts = |payload: &Payload| -> BTreeSet<(String, String, String)> {
+        let rows = payload.reconciliation.iter();
+        rows.filter(|r| r.header_id == Some(claim))
+            .map(|r| {
+                let number = r.reference.as_ref().map(|r| r.number.to_uppercase());
+                let outcome = format!("{:?}", r.outcome);
+                let claimed = core_lib::render::format_money(&r.claimed.igst);
+                assert_eq!(r.gstin.as_deref(), Some(their_gstin.as_str()));
+                (number.unwrap_or_default(), outcome, claimed)
+            })
+            .collect()
+    };
+    let want = |list: &[(&str, &str, &str)]| -> BTreeSet<(String, String, String)> {
+        let owned = |(a, b, c): &(&str, &str, &str)| (a.to_string(), b.to_string(), c.to_string());
+        list.iter().map(owned).collect()
+    };
+
+    import(june, &[("C/1", "1000", "180"), ("C/9", "1000", "180")]).await;
+    let payload = built(reg, t, own, form, june).await;
+    assert_eq!(igst(&payload), Decimal::from(180));
+    assert_eq!(
+        parts(&payload),
+        want(&[
+            ("C/1", "Matched", "180.0000"),
+            ("C/2", "InBooksNotIn2b", "0.0000"),
+            ("C/9", "InBooksNotIn2b", "0.0000"),
+        ])
+    );
+    let twice: BTreeSet<Option<Uuid>> = payload
+        .exceptions
+        .iter()
+        .filter(|e| e.code == "duplicate_supplier_reference")
+        .map(|e| e.header_id)
+        .collect();
+    assert_eq!(twice, BTreeSet::from([Some(bill), Some(claim)]));
+    assert!(!payload.is_blocked(), "{:?}", payload.exceptions);
+    file_month(june).await;
+
+    import(july, &[("C/2", "1000", "180")]).await;
+    let payload = built(reg, t, own, form, july).await;
+    assert_eq!(igst(&payload), Decimal::from(180));
+    assert_eq!(
+        parts(&payload),
+        want(&[
+            ("C/2", "Matched", "180.0000"),
+            ("C/9", "WaitingForSupplier", "0.0000"),
+        ])
+    );
+    file_month(july).await;
+
+    import(august, &[]).await;
+    let payload = built(reg, t, own, form, august).await;
+    assert!(igst(&payload).is_zero());
+    let left = want(&[("C/9", "WaitingForSupplier", "0.0000")]);
+    assert_eq!(parts(&payload), left);
 }
 
 // ---------------------------------------------------------------------------

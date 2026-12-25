@@ -10,9 +10,10 @@ use axum::routing::post;
 use axum::Router;
 use serde_json::{Map, Value};
 
-use crate::api::v2::specs::decode_itc_override;
+use crate::api::v2::specs::{closed_object, decode_itc_override};
 use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+use crate::finance::commercial::documents::types::SupplierInvoice;
 use crate::finance::expenses::service as expenses;
 use crate::finance::expenses::types::LinePreviewSpec;
 use crate::finance::quick_entry::{self, ExpensePreview, LinePreview, PurchaseFacts};
@@ -44,6 +45,21 @@ pub(crate) fn facts(v: &Value) -> Result<PurchaseFacts, ApiErr> {
         hsn_sac: code.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
         itc_override: decode_itc_override(v)?,
     })
+}
+
+/// The supplier's own invoice behind a claim's line: `{gstin, number, date}`,
+/// all three or none.
+pub(crate) fn supplier_invoice(v: &Value) -> Result<Option<SupplierInvoice>, ApiErr> {
+    let Some(stated) = wire::opt_value_field(v, "supplier_invoice")? else {
+        return Ok(None);
+    };
+    closed_object(&stated, "supplier_invoice", &["gstin", "number", "date"])?;
+    let named = |e: ApiErr| e.field("supplier_invoice");
+    Ok(Some(SupplierInvoice {
+        gstin: wire::string_field(&stated, "gstin").map_err(named)?,
+        number: wire::string_field(&stated, "number").map_err(named)?,
+        date: wire::date_field(&stated, "date").map_err(named)?.naive(),
+    }))
 }
 
 fn read_body(body: &Bytes) -> Result<Value, ApiErr> {
@@ -82,6 +98,7 @@ fn claim_line(v: &Value) -> Result<LinePreviewSpec, ApiErr> {
         amount: wire::money_field(v, "amount")?,
         tax_code: wire::opt_string_field(v, "tax_code")?,
         purchase: facts(v)?,
+        supplier_invoice: supplier_invoice(v)?,
     })
 }
 

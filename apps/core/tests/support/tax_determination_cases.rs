@@ -25,6 +25,11 @@ use core_lib::finance::commercial::documents::types::*;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{CatalogItemKind, CatalogItemSpec};
 use core_lib::finance::context::{self, AccountingDate};
+use core_lib::finance::expenses::service as expenses;
+use core_lib::finance::expenses::types::{
+    ClaimLineSpec, DecideSpec as DecideClaim, PaidBy, PostSpec as PostClaim,
+    RegisterSpec as RegisterClaim, SubmitSpec as SubmitClaim,
+};
 use core_lib::finance::extensions::manifest::parse_manifest;
 use core_lib::finance::extensions::service as ext;
 use core_lib::finance::extensions::types::{
@@ -33,6 +38,7 @@ use core_lib::finance::extensions::types::{
 use core_lib::finance::fx::service as fx_service;
 use core_lib::finance::fx::types::ManualRateSpec;
 use core_lib::finance::identity;
+use core_lib::finance::quick_entry::PurchaseFacts;
 use core_lib::tax::commands as tax_cmd;
 use core_lib::tax::pack::{builtin_packs, parse_pack};
 use core_lib::tax::store::{self, ExportOptions};
@@ -8726,4 +8732,115 @@ pub async fn an_older_pack_refuses_a_reverse_charge_answer(reg: &DbRegistry, t: 
         draft_refusal(reg, t, spec).await,
         "reverse_charge_requires_pack_upgrade"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Expense claims
+// ---------------------------------------------------------------------------
+
+/// An invoice of a supplier in Haryana, dated the day every claim is.
+pub fn invoice_of(number: &str) -> SupplierInvoice {
+    SupplierInvoice {
+        gstin: gstin_in("06"),
+        number: number.into(),
+        date: date(POST_DATE).naive(),
+    }
+}
+
+/// One claim line paid by the employee, tax included, on a supplier's invoice.
+pub fn claimed(
+    amount: Decimal,
+    tax_code: Option<&str>,
+    purchase: &PurchaseFacts,
+    invoice: Option<&SupplierInvoice>,
+) -> ClaimLineSpec {
+    ClaimLineSpec {
+        description: "Taxi and lunch".into(),
+        expense_date: date(POST_DATE),
+        category: "TRAVEL".into(),
+        paid_by: PaidBy::Personal,
+        amount: Some(core_lib::render::format_money(&amount)),
+        quantity: None,
+        rate_kind: None,
+        account_id: None,
+        tax_code: tax_code.map(str::to_string),
+        purchase: purchase.clone(),
+        supplier_invoice: invoice.cloned(),
+    }
+}
+
+/// Make the tenant's party an employee who can be reimbursed.
+pub async fn employ(reg: &DbRegistry, t: &Tenant) {
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "INSERT INTO party_roles (party_role_id, entity_id, party_id, role, opened_command_id) \
+             VALUES ('{}', '{}', '{}', 'PAYEE', '{}')",
+            Uuid::new_v4(),
+            t.ctx.entity_id(),
+            t.party_id,
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+}
+
+pub async fn register_claim(
+    reg: &DbRegistry,
+    t: &Tenant,
+    lines: Vec<ClaimLineSpec>,
+) -> Result<Uuid, String> {
+    let spec = RegisterClaim {
+        employee_party_id: t.party_id,
+        book_id: t.book_id,
+        claim_reference: key("CLAIM"),
+        report_date: date(POST_DATE),
+        currency: "INR".into(),
+        card_party_id: None,
+        beneficiary_id: None,
+        received_channel: "API".into(),
+        memo: None,
+        lines,
+        receipts: vec![],
+    };
+    let done = ended(
+        expenses::register_claim(reg, &t.ctx, &key("claim"), spec).await,
+        |e| e.reason().to_string(),
+    )?;
+    Ok(id_of_text(&done["claim"]["claim_id"]))
+}
+
+fn id_of_text(v: &Json) -> Uuid {
+    v.as_str().expect("an id").parse().expect("uuid")
+}
+
+/// Submit, approve and post a claim, and return the employee's bill.
+pub async fn post_claim(reg: &DbRegistry, t: &Tenant, claim_id: Uuid) -> Result<Uuid, String> {
+    let why = |e: &core_lib::finance::expenses::ExpenseError| e.reason().to_string();
+    let on = date(POST_DATE);
+    let submit = SubmitClaim {
+        claim_id,
+        policy_set_name: core_lib::finance::workflow::policy::DEFAULT_SET_NAME.into(),
+        accounting_date: on,
+    };
+    let done = expenses::submit_claim(reg, &t.ctx, &key("submit"), submit).await;
+    let done = ended(done, why)?;
+    let header = id_of_text(&done["claim"]["employee_header_id"]);
+    let approve = DecideClaim {
+        claim_id,
+        decision: "APPROVE".into(),
+        reason: None,
+    };
+    let done = expenses::decide_claim(reg, &t.ctx, &key("approve"), approve).await;
+    ended(done, why)?;
+    let post = PostClaim {
+        claim_id,
+        book_id: t.book_id,
+        accounting_date: on,
+        expected_version: header_version(reg, t, header).await,
+    };
+    let done = expenses::post_claim(reg, &t.ctx, &key("post"), post).await;
+    ended(done, why)?;
+    Ok(header)
 }

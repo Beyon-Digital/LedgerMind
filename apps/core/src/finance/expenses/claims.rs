@@ -31,7 +31,7 @@ use crate::finance::commercial::documents::issue;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::{
     DocumentHeader, DocumentKind, DocumentStatus, DraftLineSpec, DraftSpec, IssueSpec,
-    LineTaxIntent,
+    LineTaxIntent, SupplierInvoice,
 };
 use crate::finance::commercial::documents::unsaved;
 use crate::finance::commercial::master_data::types::{PartyRoleKind, PartyStatus};
@@ -42,6 +42,7 @@ use crate::finance::workflow::types::{
     ApprovalState, ApprovalStepDecision, NewApproval, NewWorkItem, ObservedFacts, PolicyInput,
 };
 use crate::finance::workflow::{approval, policy as p10_policy, workitem};
+use crate::tax::returns::registrations;
 use crate::tax::types::TaxMode;
 
 use super::digest;
@@ -156,6 +157,7 @@ fn doc_line(claim_reference: &str, line: &ClaimLine) -> DraftLineSpec {
             }),
             itc_override: line.purchase.itc_override.clone(),
             hsn_sac: line.purchase.hsn_sac.clone(),
+            supplier_invoice: line.supplier_invoice.clone(),
             ..Default::default()
         },
     }
@@ -237,6 +239,52 @@ async fn check_purchase(
     })
 }
 
+/// The supplier's invoice of a line, in the form it is kept: a GSTIN of another
+/// business, on a day no later than the claim's.
+async fn check_supplier(
+    tx: &DatabaseTransaction,
+    stated: Option<&SupplierInvoice>,
+    report_date: &AccountingDate,
+    ordinal: i32,
+) -> Result<Option<SupplierInvoice>, ExpenseError> {
+    let Some(stated) = stated else {
+        return Ok(None);
+    };
+    let refused = |why: &str| ExpenseError::forbidden(format!("{why}:{ordinal}"));
+    let invoice = stated.checked(report_date.naive()).map_err(refused)?;
+    let own = registrations(tx)
+        .await
+        .map_err(|e| ExpenseError::new(e.code(), e.reason(), e.next_action()))?;
+    if own.iter().any(|r| r.gstin == invoice.gstin) {
+        return Err(refused("supplier_gstin_is_your_own"));
+    }
+    Ok(Some(invoice))
+}
+
+/// A claim's line as its bill would issue it, or why it could not.
+async fn as_issued(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    party_id: Uuid,
+    date: &AccountingDate,
+    line: &ClaimLine,
+) -> Result<unsaved::UnsavedLine, ExpenseError> {
+    let spec = doc_line("", line);
+    let made = unsaved::line(tx, ctx, DocumentKind::Bill, party_id, date, &spec)
+        .await
+        .map_err(|e| ExpenseError::new(e.code(), e.reason(), e.next_action()))?;
+    ensure_claimed(&line.amount, made.calc.gross)?;
+    Ok(made)
+}
+
+/// An error about a line on its own, said of the line it is in its claim.
+fn at_line(e: ExpenseError, ordinal: i32) -> ExpenseError {
+    match e.reason().strip_suffix(":1") {
+        Some(why) => ExpenseError::new(e.code(), format!("{why}:{ordinal}"), e.next_action()),
+        None => e,
+    }
+}
+
 /// What a line would claim and send to cost once its claim posts, worked out by
 /// the line builder, the settlement and the credit rule the bill itself uses.
 pub async fn preview_line(
@@ -254,6 +302,8 @@ pub async fn preview_line(
         .filter(|p| p.entity_id == entity_id)
         .ok_or_else(|| ExpenseError::not_found("parties", spec.party_id))?;
     check_purchase(tx, entity_id, &spec.purchase, spec.tax_code.as_deref(), 1).await?;
+    let stated = spec.supplier_invoice.as_ref();
+    let supplier_invoice = check_supplier(tx, stated, &spec.report_date, 1).await?;
     let line = ClaimLine {
         line_id: Uuid::nil(),
         entity_id,
@@ -269,21 +319,16 @@ pub async fn preview_line(
         account_id: None,
         tax_code: spec.tax_code.clone(),
         purchase: spec.purchase.clone(),
+        supplier_invoice,
         row_version: 1,
     };
-    let kind = DocumentKind::Bill;
-    let made = unsaved::line(
-        tx,
-        ctx,
-        kind,
-        party.party_id,
-        &spec.report_date,
-        &doc_line("", &line),
-    )
-    .await
-    .map_err(|e| ExpenseError::new(e.code(), e.reason(), e.next_action()))?;
-    ensure_claimed(&spec.amount, made.calc.gross)?;
-    Ok(describe(kind, &spec.currency, &spec.amount, made))
+    let made = as_issued(tx, ctx, party.party_id, &spec.report_date, &line).await?;
+    Ok(describe(
+        DocumentKind::Bill,
+        &spec.currency,
+        &spec.amount,
+        made,
+    ))
 }
 
 /// A bound draft's deterministic header id — claim-derived so a
@@ -553,6 +598,8 @@ pub async fn register(
             return Err(ExpenseError::forbidden("line_amount_positive_required"));
         }
         check_purchase(tx, entity_id, &ls.purchase, ls.tax_code.as_deref(), ordinal).await?;
+        let stated = ls.supplier_invoice.as_ref();
+        let supplier_invoice = check_supplier(tx, stated, &spec.report_date, ordinal).await?;
         match ls.paid_by {
             PaidBy::Personal => personal_total += amount,
             PaidBy::CompanyCard => card_total += amount,
@@ -576,8 +623,16 @@ pub async fn register(
             account_id: ls.account_id,
             tax_code: ls.tax_code.clone(),
             purchase: ls.purchase.clone(),
+            supplier_invoice,
             row_version: 1,
         });
+    }
+    // A registered line cannot be edited, so an answer its bill could not use is
+    // refused now.
+    for line in lines.iter().filter(|l| l.purchase.itc_override.is_some()) {
+        as_issued(tx, ctx, spec.employee_party_id, &spec.report_date, line)
+            .await
+            .map_err(|e| at_line(e, line.ordinal))?;
     }
     // An answer on credit is a person's, with a reason, from the start.
     let stated: Vec<DraftLineSpec> = lines

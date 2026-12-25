@@ -377,6 +377,7 @@ impl ReachTool for DraftTool {
                             carry: None,
                             itc_override: None,
                             hsn_sac: None,
+                            supplier_invoice: None,
                         })
                         .collect();
                     let inputs: Vec<LineInput<'_>> = lines
@@ -623,6 +624,7 @@ impl ReachTool for DraftTool {
                         carry: None,
                         itc_override: None,
                         hsn_sac: None,
+                        supplier_invoice: None,
                     },
                 })
                 .collect();
@@ -842,8 +844,8 @@ struct TaxRead {
 }
 
 /// A catalog item as the approver reads it.
-struct ItemRef {
-    label: String,
+pub(super) struct ItemRef {
+    pub(super) label: String,
     category: Option<String>,
 }
 
@@ -877,7 +879,7 @@ fn item_of(line: &Value) -> Option<Uuid> {
 
 /// The active catalog items of the entity the lines name; an item that does not
 /// exist here, or is inactive, is refused with a sentence.
-async fn read_items(
+pub(super) async fn read_items(
     tx: &sea_orm::DatabaseTransaction,
     entity: Uuid,
     lines: &[Value],

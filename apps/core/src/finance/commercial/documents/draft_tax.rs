@@ -1025,6 +1025,7 @@ fn stored_intent(line: &DocumentLine) -> Option<(Option<String>, LineTaxIntent)>
                 carry,
                 itc_override: None,
                 hsn_sac: None,
+                supplier_invoice: None,
             },
         )),
         TaxSource::NotDetermined => Some((
@@ -1035,6 +1036,7 @@ fn stored_intent(line: &DocumentLine) -> Option<(Option<String>, LineTaxIntent)>
                 carry,
                 itc_override: None,
                 hsn_sac: None,
+                supplier_invoice: None,
             },
         )),
         TaxSource::Determined | TaxSource::NotTaxable | TaxSource::Unresolved => {

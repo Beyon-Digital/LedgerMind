@@ -10,6 +10,8 @@
 - [ ] 8. Web and mobile forms (their sessions)
 - [ ] 9. Expense claims (6.x), migration 000475; Property 3 (DB). Written, awaiting CI
 
+- [ ] 10. The supplier's invoice behind a claim's line (7.x), migration 000477; Property 25 of `india-gst-returns` (unit), `a_claims_credit_is_claimed_like_a_bills` (DB). Written, awaiting CI
+
 ## Progress log
 
 - 2026-12-25: tasks 1 to 7 written. **No Rust in them has been compiled, linted or tested**; their boxes stay open until CI passes. Migration 000414 and every new statement ran on Postgres 16 with psql, and the client type-checks, lints and passes its tests.
@@ -18,3 +20,4 @@
 - 2026-12-25: a typed code decides credit and is frozen for the returns. It does not choose the tax code: on these entries a person states that.
 - 2026-12-25: task 9 written, not compiled or tested. A coded claim line used to add its tax on top of the receipt's amount, so the employee was owed more than was claimed and approved. The amount now includes the tax, as on a paid expense. A claim approved before this change with a tax code is refused when it posts (`tax_code_changes_total`) and has to be registered again.
 - 2026-12-25: a claim does not hold the supplier's GSTIN, invoice number or date, so its tax cannot meet a row of GSTR-2B. The credit is posted and shown, but a prepared GSTR-3B does not claim it.
+- 2026-12-25: task 10 written, not compiled or tested. The gap above is closed: a claim's line can carry its supplier's invoice, and a GSTR-3B compares each such invoice as it does a bill. The builder version is 7, so every open return is prepared again. An invoice paid partly by the employee and partly by card is on two bills of one claim and so counts as carried twice: neither claims it.

@@ -58,6 +58,9 @@ pub struct Reported {
     pub original: Option<Original>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier_ref: Option<SupplierRef>,
+    /// Whether it is owed for an expense claim.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_claim: bool,
     pub records: Vec<Placed>,
 }
 
@@ -320,6 +323,7 @@ fn reported(doc: &Doc, records: Vec<Placed>) -> Reported {
         invoice_value: doc.gross,
         original: doc.original.clone(),
         supplier_ref: doc.supplier_ref.clone(),
+        is_claim: doc.is_claim,
         records,
     }
 }

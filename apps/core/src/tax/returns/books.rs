@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::values::{plain_text, DocKind, Exception, Head, Heads, Nature};
 use super::{col, stmt, uuid_of, Registration, TaxPeriod};
 use crate::finance::commands::CommandError;
+use crate::finance::commercial::documents::types::SupplierInvoice;
 use crate::finance::commercial::master_data::validate::{
     gstin_parts, normalize_identity_value, state_code_for_region, state_name,
 };
@@ -72,6 +73,10 @@ pub struct Line {
     /// The item's tax category when the document issued.
     pub category: Option<String>,
     pub taxes: Vec<LineTax>,
+    /// The supplier's own invoice, on a line of an expense claim: the document
+    /// is owed to somebody else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<SupplierInvoice>,
 }
 
 /// An issued or voided document.
@@ -107,6 +112,8 @@ pub struct Doc {
     pub row_version: i64,
     pub original: Option<Original>,
     pub supplier_ref: Option<SupplierRef>,
+    /// Whether it is owed for an expense claim. Its party supplied nothing.
+    pub is_claim: bool,
     /// Facts read from today's records because the document froze none.
     pub derived: BTreeSet<&'static str>,
     pub lines: Vec<Line>,
@@ -129,13 +136,15 @@ impl Doc {
 }
 
 /// The lines of one document at one combined rate (and, at zero, of one
-/// nature).
+/// nature), and in an expense claim of one supplier's invoice.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct BookRecord {
     #[serde(with = "plain_text")]
     pub rate: Decimal,
     pub nature: Nature,
     pub reverse_charge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<SupplierInvoice>,
     /// The document lines it holds.
     pub lines: Vec<i32>,
     #[serde(with = "super::values::money_text")]
@@ -246,14 +255,21 @@ pub fn build_records(
             ),
         )));
     }
-    let heads: BTreeSet<Head> = doc
-        .lines
-        .iter()
-        .flat_map(|l| &l.taxes)
-        .filter(|t| !t.amount.is_zero())
-        .filter_map(|t| Head::of_component(&t.component))
-        .collect();
-    if heads.contains(&Head::Igst) && heads.len() > 1 {
+    let is_mixed = |lines: &[Line]| {
+        let heads: BTreeSet<Head> = lines
+            .iter()
+            .flat_map(|l| &l.taxes)
+            .filter(|t| !t.amount.is_zero())
+            .filter_map(|t| Head::of_component(&t.component))
+            .collect();
+        heads.contains(&Head::Igst) && heads.len() > 1
+    };
+    // A claim holds receipts of suppliers in different states.
+    let mixed = match doc.is_claim {
+        true => doc.lines.chunks(1).any(is_mixed),
+        false => is_mixed(&doc.lines),
+    };
+    if mixed {
         problems.push(about(Exception::blocking(
             "mixed_tax_heads",
             "This document charges IGST together with CGST and SGST.",
@@ -262,7 +278,7 @@ pub fn build_records(
     // A zero-rated supply (an export, or one to a special economic zone) is
     // taxable at nil and needs no further reason.
     let zero_rated = !matches!(doc.supply_type.as_str(), "B2B" | "B2C" | "DEXP");
-    let mut records: BTreeMap<(Decimal, Nature, bool), BookRecord> = BTreeMap::new();
+    let mut records: BTreeMap<_, BookRecord> = BTreeMap::new();
     for line in &doc.lines {
         if line.taxes.is_empty() && decided.is_none() && doc.kind.is_outward() {
             problems.push(about(Exception::blocking(
@@ -302,11 +318,12 @@ pub fn build_records(
         };
         let reverse_charge = line.taxes.iter().any(|t| t.reverse_charge);
         let record = records
-            .entry((rate, nature, reverse_charge))
+            .entry((rate, nature, reverse_charge, line.supplier.clone()))
             .or_insert_with(|| BookRecord {
                 rate,
                 nature,
                 reverse_charge,
+                supplier: line.supplier.clone(),
                 lines: Vec::new(),
                 taxable: Decimal::ZERO,
                 tax: Heads::default(),
@@ -383,7 +400,9 @@ const HEADER_SQL: &str = "SELECT h.header_id::text AS header_id, h.document_kind
         COALESCE(f.place_of_supply, fo.place_of_supply) AS place_of_supply, \
         f.reverse_charge, f.document_title, f.counterparty_gstin, f.counterparty_treatment, \
         f.counterparty_snapshot->>'name' AS facts_party, f.line_facts::text AS line_facts, \
-        b.vendor_reference, b.vendor_invoice_date \
+        b.vendor_reference, b.vendor_invoice_date, \
+        EXISTS (SELECT 1 FROM commercial_lines_v2 c WHERE c.header_id = h.header_id \
+                AND c.tax_determination->>'outcome' = 'attested') AS is_claim \
      FROM commercial_headers_v2 h \
      LEFT JOIN commercial_document_gst_facts f ON f.header_id = h.header_id \
      LEFT JOIN LATERAL ( \
@@ -587,6 +606,7 @@ pub async fn load(
             "SELECT l.header_id::text AS header_id, l.line_id::text AS line_id, l.ordinal, \
                     l.net_amount::text AS net, l.quantity::text AS quantity, \
                     l.tax_determination->>'item_category' AS category, \
+                    (l.detail->'supplier_invoice')::text AS supplier, \
                     c.hsn_sac AS item_hsn, c.tax_category AS item_category, c.item_kind, \
                     u.gst_uqc \
              FROM commercial_lines_v2 l \
@@ -639,6 +659,10 @@ pub async fn load(
                 now
             }
         };
+        let supplier = col::<Option<String>>(&row, "supplier")?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|_| CommandError::dependency("supplier_invoice_decode"))?;
         lines.entry(header).or_default().push(Line {
             ordinal: col(&row, "ordinal")?,
             net: decimal_of(&row, "net")?,
@@ -648,6 +672,7 @@ pub async fn load(
             is_service,
             category,
             taxes: stamped.into_iter().map(|(_, t)| t).collect(),
+            supplier,
         });
     }
     rows.iter()
@@ -774,6 +799,7 @@ fn doc_from(
         row_version: col(row, "row_version")?,
         original,
         supplier_ref,
+        is_claim: col(row, "is_claim")?,
         derived,
         lines,
     })

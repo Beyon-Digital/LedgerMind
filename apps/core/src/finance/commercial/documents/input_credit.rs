@@ -26,6 +26,7 @@ use crate::tax::hsn;
 use crate::tax::itc::{self, ItcFacts, ItcResult};
 use crate::tax::scheme::{scheme_on, Scheme};
 
+use super::calc::ChargeBasis;
 use super::draft_tax::{
     ensure_stated_by_person, load_document_facts, stated_reason, Engine, HeaderTax,
 };
@@ -36,6 +37,11 @@ use super::types::*;
 
 /// Why a composition taxpayer claims nothing.
 const COMPOSITION_REASON: &str = "composition_taxpayer";
+/// Why the tax on a claim's line goes to cost although no rule blocks it: only
+/// the supplier's invoice finds it in GSTR-2B (`expense-credit` 7.2).
+const NO_INVOICE_REASON: &str = "supplier_invoice_missing";
+/// The pack whose credit is matched with GSTR-2B.
+const GST_PACK: &str = "in-gst";
 
 /// The answer for one purchase line, the same for all its tax components.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +99,7 @@ impl Split {
             Some(c) if c.overridden => "STATED_BY_PERSON",
             Some(c) if c.reason.as_deref() == Some(COMPOSITION_REASON) => "COMPOSITION",
             Some(c) if c.rule_key.is_some() => "RULE",
+            Some(c) if c.reason.as_deref() == Some(NO_INVOICE_REASON) => "NO_SUPPLIER_INVOICE",
             Some(c) if !c.unevaluated.is_empty() => "UNDECIDED",
             Some(_) => "NO_RULE_BLOCKS",
         };
@@ -205,6 +212,23 @@ impl LineCredit {
         }
     }
 
+    /// `ruled` for a line whose supplier's invoice is not known: a rule that
+    /// blocks it still says so, and nothing else is claimed.
+    fn without_invoice(ruled: Option<LineCredit>) -> Self {
+        match ruled {
+            Some(credit) if credit.rule_key.is_some() => credit,
+            ruled => LineCredit {
+                outcome: ItcEligibility::Ineligible,
+                blocked: false,
+                rule_key: None,
+                reason: Some(NO_INVOICE_REASON.into()),
+                unevaluated: ruled.map(|c| c.unevaluated).unwrap_or_default(),
+                overridden: false,
+                override_reason: None,
+            },
+        }
+    }
+
     /// Only tax known to be eligible is a credit; tax nobody could review is
     /// not (requirement 5.3).
     pub fn creditable(&self) -> bool {
@@ -265,8 +289,13 @@ pub fn stored_code(line: &DocumentLine) -> Option<String> {
     Some(code.to_string())
 }
 
+/// The supplier's invoice a saved line holds.
+pub fn stored_invoice(line: &DocumentLine) -> Option<SupplierInvoice> {
+    serde_json::from_value(line.detail.get("supplier_invoice")?.clone()).ok()
+}
+
 /// The `detail` a draft line is stored with: its override with the reason
-/// trimmed and the code it states, or an empty object.
+/// trimmed, the code and the supplier's invoice it states, or an empty object.
 pub fn line_detail(tax: &LineTaxIntent) -> Value {
     let mut detail = json!({});
     if let Some(stated) = &tax.itc_override {
@@ -277,6 +306,9 @@ pub fn line_detail(tax: &LineTaxIntent) -> Value {
     }
     if let Some(code) = &tax.hsn_sac {
         detail["hsn_sac"] = json!(code);
+    }
+    if let Some(invoice) = &tax.supplier_invoice {
+        detail["supplier_invoice"] = json!(invoice);
     }
     detail
 }
@@ -481,27 +513,39 @@ async fn decide(
     let mut out = Vec::with_capacity(lines.len());
     for (line, stamp) in lines.iter().zip(stamps) {
         let decided = match (&line.tax_code, &stamp.registration_id) {
-            (Some(_), Some(registration)) => match mirrored(tx, of, line).await? {
+            (Some(code), Some(registration)) => match mirrored(tx, of, line).await? {
                 Some(frozen) => frozen,
-                None => resolver
-                    .descriptor_for(registration)
-                    .and_then(|pack| pack.declared_itc_rules())
-                    .map(|rules| {
-                        itc::evaluate(
-                            rules,
-                            &ItcFacts {
-                                item_category: stamp.tax_category.as_deref(),
-                                hsn_sac: stamp.hsn_sac.as_deref(),
-                                // Who supplied an attested line is not
-                                // known here.
-                                party_treatment: party
-                                    .treatment
-                                    .as_deref()
-                                    .filter(|_| !is_attested(line)),
-                            },
-                        )
-                        .into()
-                    }),
+                None => {
+                    let pack = resolver.descriptor_for(registration);
+                    let ruled = pack.and_then(|p| p.declared_itc_rules()).map(|rules| {
+                        let facts = ItcFacts {
+                            item_category: stamp.tax_category.as_deref(),
+                            hsn_sac: stamp.hsn_sac.as_deref(),
+                            // How the supplier of an attested line is registered
+                            // is not known here.
+                            party_treatment: party
+                                .treatment
+                                .as_deref()
+                                .filter(|_| !is_attested(line)),
+                        };
+                        LineCredit::from(itc::evaluate(rules, &facts))
+                    });
+                    let is_unknown = is_attested(line)
+                        && stored_invoice(line).is_none()
+                        && pack.is_some_and(|p| p.pack_id == GST_PACK);
+                    // Tax the business assesses on itself needs no invoice of a
+                    // registered supplier.
+                    match is_unknown && !is_self_assessed(tx, code).await? {
+                        true => {
+                            // A person who overrides a rule still has no invoice
+                            // to claim the tax on, which is what is refused.
+                            let claims = stored_override(line)
+                                .is_some_and(|o| o.outcome == ItcEligibility::Eligible);
+                            Some(LineCredit::without_invoice(ruled.filter(|_| !claims)))
+                        }
+                        false => ruled,
+                    }
+                }
             },
             _ => None,
         };
@@ -511,6 +555,11 @@ async fn decide(
         });
     }
     Ok(out)
+}
+
+async fn is_self_assessed(tx: &DatabaseTransaction, code: &str) -> Result<bool, DocumentError> {
+    let code = super::tax::load_tax_code(tx, code).await?;
+    Ok(code.is_some_and(|c| c.charge_basis() == ChargeBasis::ReverseCharge))
 }
 
 /// Refuse an issue whose taxed line states an override that nothing can apply:
@@ -527,6 +576,17 @@ pub fn refuse_unusable_overrides(
         if composition && stored_override(line).is_some() {
             return Err(DocumentError::forbidden(format!(
                 "itc_override_under_composition:{}",
+                line.ordinal
+            )));
+        }
+        // A person may say what a purchase was for, not that a supplier nobody
+        // named has reported it.
+        let without_invoice = credit
+            .as_ref()
+            .is_some_and(|c| c.reason.as_deref() == Some(NO_INVOICE_REASON) && c.creditable());
+        if without_invoice {
+            return Err(DocumentError::forbidden(format!(
+                "itc_override_needs_supplier_invoice:{}",
                 line.ordinal
             )));
         }
@@ -707,6 +767,38 @@ mod tests {
             check(DocumentKind::Invoice, None, "8703"),
             Err("hsn_sac_on_sale:1".into())
         );
+    }
+
+    /// Requirement 7.2 of `expense-credit`: without the supplier's invoice the
+    /// tax is cost, for that reason unless a rule already gives one.
+    #[test]
+    fn a_claim_without_its_suppliers_invoice_is_cost() {
+        let tax = Decimal::from(180);
+        let ruled = |rule: Option<&str>, unevaluated: &[&str]| LineCredit {
+            outcome: match rule {
+                Some(_) => ItcEligibility::Ineligible,
+                None => ItcEligibility::Eligible,
+            },
+            blocked: rule.is_some(),
+            rule_key: rule.map(str::to_string),
+            reason: rule.map(str::to_string),
+            unevaluated: unevaluated.iter().map(|k| k.to_string()).collect(),
+            overridden: false,
+            override_reason: None,
+        };
+        for (from, why) in [
+            (None, "NO_SUPPLIER_INVOICE"),
+            (Some(ruled(None, &[])), "NO_SUPPLIER_INVOICE"),
+            (
+                Some(ruled(None, &["motor-vehicles"])),
+                "NO_SUPPLIER_INVOICE",
+            ),
+            (Some(ruled(Some("motor-vehicles"), &[])), "RULE"),
+        ] {
+            let split = Split::of(tax, Some(&LineCredit::without_invoice(from)));
+            assert_eq!((split.claimed, split.to_cost), (Decimal::ZERO, tax));
+            assert_eq!(split.why, why);
+        }
     }
 
     #[test]

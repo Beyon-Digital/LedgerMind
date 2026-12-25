@@ -215,6 +215,9 @@ pub async fn register_claim(
                     "tax_code": l.tax_code,
                 });
                 l.purchase.insert_into(&mut line);
+                if let Some(invoice) = &l.supplier_invoice {
+                    line["supplier_invoice"] = serde_json::json!(invoice);
+                }
                 line
             }).collect::<Vec<_>>(),
             "receipts": spec.receipts.iter().map(|r| serde_json::json!({

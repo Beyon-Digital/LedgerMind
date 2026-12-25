@@ -123,7 +123,7 @@ describe("purchase credit client", () => {
     );
     const split = source.split("impl Split {")[1]!.split("\n}\n")[0]!;
     const given = [...split.matchAll(/=> "([A-Z_]+)"/g)].map((m) => m[1]!);
-    expect(given.length).toBe(7);
+    expect(given.length).toBe(8);
     for (const why of given)
       expect(
         creditWhyWords(why as Parameters<typeof creditWhyWords>[0]),

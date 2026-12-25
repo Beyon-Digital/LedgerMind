@@ -8,9 +8,13 @@
 //! Claim. The model chooses who is claiming (an employee, looked up first), the
 //! claim's own reference, the report date, the currency, an optional memo and up
 //! to 20 lines of description, date, category (the five the screen offers) and
-//! amount. Everything else is pinned: every line is paid personally (a card-paid
-//! line needs a card party), no receipts, no rate-computed line, no account or
-//! tax code on a line, no reimbursement bank detail, and the source channel is
+//! amount. A line may also say what its receipt does: what was bought (a catalog
+//! item, or an HSN or SAC code), the tax code charged and the supplier's own
+//! invoice. Whether the tax is claimed is the books' to decide from those, and
+//! what they decide is shown before the click; an answer on credit is a person's
+//! and is refused here. Everything else is pinned: every line is paid personally
+//! (a card-paid line needs a card party), no receipts, no rate-computed line, no
+//! account on a line, no reimbursement bank detail, and the source channel is
 //! `API`. Staging checks the claimant is an active employee (a PAYEE party) and
 //! that the reference is not already taken, so nothing fails after a click.
 //!
@@ -23,6 +27,8 @@
 //! decided, and that the vendor has no bill with that number; the approver reads
 //! the vendor, the number and the draft's gross total.
 
+use std::collections::BTreeMap;
+
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Map, Value};
@@ -30,22 +36,27 @@ use uuid::Uuid;
 
 use super::super::tool::{BoxFut, ReachError, ReachTool, Review, ToolFacts, Undo};
 use super::common;
+use super::draft::read_items;
+use super::everyday::{broken, look};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Execution;
-use crate::finance::commercial::documents::types::{DocumentKind, DocumentStatus};
-use crate::finance::commercial::documents::{drafts, issue_tax, rows as doc_rows};
-use crate::finance::context::AccountingDate;
+use crate::finance::commercial::documents::types::{DocumentKind, DocumentStatus, SupplierInvoice};
+use crate::finance::commercial::documents::{drafts, input_credit, issue_tax, rows as doc_rows};
+use crate::finance::context::{error as vocab, AccountingDate};
 use crate::finance::copilot::grounding::resolver::read_tx;
 use crate::finance::copilot::grounding::GroundingError;
 use crate::finance::copilot::readable::{
-    undo_sentence, Accounts, Change, ReadableChange, ReadableLine, Tax,
+    undo_sentence, Accounts, Change, ReadableChange, ReadableLine, Tax, TaxByCode,
 };
 use crate::finance::expenses::service::{self as expenses, OP_REGISTER as OP_CLAIM_REGISTER};
-use crate::finance::expenses::types::{ClaimLineSpec, PaidBy, RegisterSpec as ClaimSpec};
+use crate::finance::expenses::types::{
+    ClaimLineSpec, LinePreviewSpec, PaidBy, RegisterSpec as ClaimSpec,
+};
 use crate::finance::payables::service::{self as payables, OP_REGISTER as OP_BILL_REGISTER};
 use crate::finance::payables::types::RegisterSpec as BillSpec;
+use crate::finance::quick_entry::PurchaseFacts;
 use crate::render::format_money;
 
 const MAX_LINES: usize = 20;
@@ -62,7 +73,16 @@ const CLAIM_KEYS: &[&str] = &[
     "memo",
     "lines",
 ];
-const CLAIM_LINE_KEYS: &[&str] = &["description", "expense_date", "category", "amount"];
+const CLAIM_LINE_KEYS: &[&str] = &[
+    "description",
+    "expense_date",
+    "category",
+    "amount",
+    "catalog_item_id",
+    "hsn_sac",
+    "tax_code",
+    "supplier_invoice",
+];
 const BILL_KEYS: &[&str] = &["header_id", "vendor_reference", "vendor_invoice_date"];
 
 fn invalid(msg: impl Into<String>) -> ReachError {
@@ -194,7 +214,21 @@ impl ReachTool for ExpensesRegisterClaimTool {
                             "description": {"type": "string", "maxLength": MAX_DESCRIPTION},
                             "expense_date": {"type": "string", "description": "YYYY-MM-DD."},
                             "category": {"type": "string", "enum": CATEGORIES},
-                            "amount": {"type": "string", "description": "Decimal string, at most 4 places, greater than 0: the amount on the receipt."}
+                            "amount": {"type": "string", "description": "Decimal string, at most 4 places, greater than 0: the amount on the receipt, tax included."},
+                            "catalog_item_id": {"type": "string", "description": "Optional id of the active catalog item bought (look it up first; never invent one). Not with hsn_sac."},
+                            "hsn_sac": {"type": "string", "description": "Optional HSN or SAC code of what was bought, 4, 6 or 8 digits. Not with catalog_item_id."},
+                            "tax_code": {"type": "string", "description": "Optional tax code from the workspace's tax codes for the tax shown on the receipt. The books decide whether that tax is claimed."},
+                            "supplier_invoice": {
+                                "type": "object",
+                                "description": "The supplier's own invoice exactly as the receipt shows it. Without it the tax is added to the cost.",
+                                "properties": {
+                                    "gstin": {"type": "string"},
+                                    "number": {"type": "string", "maxLength": 100},
+                                    "date": {"type": "string", "description": "YYYY-MM-DD."}
+                                },
+                                "required": ["gstin", "number", "date"],
+                                "additionalProperties": false
+                            }
                         },
                         "required": ["description", "expense_date", "category", "amount"],
                         "additionalProperties": false
@@ -231,12 +265,14 @@ impl ReachTool for ExpensesRegisterClaimTool {
             let category = category(l)?;
             let amount = common::decimal(l, "amount", 4, Decimal::ZERO, true, Some(max_amount()))?
                 .ok_or_else(|| invalid("amount is required"))?;
-            lines.push(json!({
+            let mut out = json!({
                 "description": description,
                 "expense_date": expense_date,
                 "category": category,
                 "amount": amount.to_string(),
-            }));
+            });
+            receipt_tax(l, &report_date, &mut out)?;
+            lines.push(out);
         }
         let mut out = Map::new();
         out.insert("employee_party_id".into(), json!(employee.to_string()));
@@ -325,7 +361,7 @@ impl ReachTool for ExpensesRegisterClaimTool {
                     "this employee already has a claim with that reference; use a different claim_reference",
                 ));
             }
-            let mut display = Map::new();
+            let mut display = tax_facts(registry, ctx, payload).await?;
             display.insert("employee_name".into(), json!(name));
             display.insert("claim_reference".into(), payload["claim_reference"].clone());
             display.insert("total".into(), json!(format_money(&total)));
@@ -369,9 +405,7 @@ impl ReachTool for ExpensesRegisterClaimTool {
                 reason: "No ledger entry is written; nothing posts until the claim is submitted, approved and posted."
                     .to_string(),
             },
-            Tax::None {
-                reason: "No tax is recorded on the claim.".to_string(),
-            },
+            claim_tax(facts),
             undo_sentence(self.undo()),
         )
         .with_amount(facts.amount.clone(), facts.currency.clone())
@@ -406,8 +440,16 @@ impl ReachTool for ExpensesRegisterClaimTool {
                 quantity: "1".to_string(),
                 unit_price: amount,
                 discount_percent: None,
-                tax_code: None,
+                tax_code: l["tax_code"].as_str().map(str::to_string),
             });
+            for (field, after) in receipt_words(l, facts, i) {
+                readable = readable.with_change(Change {
+                    subject: format!("Line {}", i + 1),
+                    field: field.to_string(),
+                    before: None,
+                    after: Some(after),
+                });
+            }
             readable = readable.with_change(Change {
                 subject: format!("Line {}", i + 1),
                 field: "Category and date".to_string(),
@@ -424,6 +466,204 @@ impl ReachTool for ExpensesRegisterClaimTool {
     }
 }
 
+/// What a line says of its receipt's tax, checked for form and re-emitted. The
+/// domain checks the rest when the line is read.
+fn receipt_tax(l: &Map<String, Value>, by: &str, out: &mut Value) -> Result<(), ReachError> {
+    let stated = |key: &str| l.get(key).is_some_and(|v| !v.is_null());
+    let item = match stated("catalog_item_id") {
+        true => Some(common::uuid(l, "catalog_item_id")?),
+        false => None,
+    };
+    let code = common::text(l, "hsn_sac", 8, false)?.filter(|c| !c.is_empty());
+    input_credit::check_code(item, code.as_deref()).map_err(|why| {
+        invalid(match why {
+            "item_or_code_not_both" => "give catalog_item_id or hsn_sac, not both",
+            _ => "hsn_sac is an HSN or SAC code of 4, 6 or 8 digits",
+        })
+    })?;
+    if let Some(item) = item {
+        out["catalog_item_id"] = json!(item.to_string());
+    }
+    if let Some(code) = code {
+        out["hsn_sac"] = json!(code);
+    }
+    if let Some(code) = common::tax_code(l, "tax_code")? {
+        out["tax_code"] = json!(code);
+    }
+    if stated("supplier_invoice") {
+        let i = common::object(&l["supplier_invoice"], "supplier_invoice")?;
+        common::only_keys(i, &["gstin", "number", "date"], "supplier_invoice")?;
+        let day = |text: &str| {
+            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .map_err(|_| invalid("a date is YYYY-MM-DD"))
+        };
+        let invoice = SupplierInvoice {
+            gstin: common::text(i, "gstin", 20, true)?.unwrap_or_default(),
+            number: common::text(i, "number", 100, true)?.unwrap_or_default(),
+            date: day(&date(i, "date")?)?,
+        };
+        let invoice = invoice.checked(day(by)?).map_err(|why| {
+            invalid(match why {
+                "supplier_gstin_invalid" => "supplier_invoice.gstin is not a valid GSTIN",
+                "supplier_invoice_date_after_claim" => {
+                    "supplier_invoice.date is after the report date"
+                }
+                _ => "supplier_invoice.number is not an invoice number",
+            })
+        })?;
+        out["supplier_invoice"] = json!(invoice);
+    }
+    Ok(())
+}
+
+/// What the books make of the receipts' tax: the names of the items, and for
+/// each line with a tax code the preview a person's own screen shows.
+async fn tax_facts(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    payload: &Value,
+) -> Result<Map<String, Value>, ReachError> {
+    let (entity, owned_ctx) = (ctx.entity_id(), ctx.clone());
+    let lines = lines_of(payload).to_vec();
+    let party_id = common::uuid(
+        common::object(payload, "the arguments")?,
+        "employee_party_id",
+    )?;
+    let spec = claim_spec_from(payload, Uuid::nil())
+        .ok_or_else(|| invalid("the claim's lines are not valid"))?;
+    look(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let items = match read_items(tx, entity, &lines).await? {
+                Ok(items) => items,
+                Err(why) => return Ok(Err(why)),
+            };
+            let (mut known, mut by_code) = (Vec::new(), BTreeMap::<String, Decimal>::new());
+            for (i, line) in spec.lines.iter().enumerate() {
+                let item = line.purchase.catalog_item_id;
+                let mut out = json!({
+                    "item": item.and_then(|id| items.get(&id)).map(|item| &item.label),
+                });
+                if let Some(code) = &line.tax_code {
+                    let wanted = LinePreviewSpec {
+                        party_id,
+                        report_date: spec.report_date,
+                        currency: spec.currency.clone(),
+                        amount: dec(&lines[i], "amount").unwrap_or_default(),
+                        tax_code: line.tax_code.clone(),
+                        purchase: line.purchase.clone(),
+                        supplier_invoice: line.supplier_invoice.clone(),
+                    };
+                    let found = match expenses::preview_claim_line(tx, &owned_ctx, &wanted).await {
+                        Ok(found) => found,
+                        Err(e)
+                            if matches!(e.code(), vocab::FORBIDDEN | vocab::RESOURCE_NOT_FOUND) =>
+                        {
+                            return Ok(Err(format!(
+                                "line {} cannot be claimed with tax code {code}: {}",
+                                i + 1,
+                                e.reason()
+                            )))
+                        }
+                        Err(e) => return Err(broken(e)),
+                    };
+                    *by_code.entry(code.clone()).or_default() +=
+                        dec(&found, "tax").unwrap_or_default();
+                    for key in ["tax", "claimed", "to_cost", "why"] {
+                        out[key] = found[key].clone();
+                    }
+                }
+                known.push(out);
+            }
+            let mut display = Map::new();
+            if !by_code.is_empty() {
+                let by_code: Vec<Value> = by_code
+                    .iter()
+                    .map(|(code, tax)| json!({"code": code, "tax": format_money(tax)}))
+                    .collect();
+                display.insert("tax_by_code".into(), json!(by_code));
+            }
+            if known
+                .iter()
+                .any(|k| !k["item"].is_null() || !k["tax"].is_null())
+            {
+                display.insert("receipts".into(), json!(known));
+            }
+            Ok(Ok(display))
+        })
+    })
+    .await
+}
+
+/// The tax of the claim, or the sentence saying that it has none.
+fn claim_tax(facts: &ToolFacts) -> Tax {
+    let rows = facts.display.get("tax_by_code").and_then(Value::as_array);
+    let by_code: Vec<TaxByCode> = rows
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some(TaxByCode {
+                code: r["code"].as_str()?.to_string(),
+                rate: None,
+                tax: r["tax"].as_str()?.to_string(),
+            })
+        })
+        .collect();
+    let amount = |text: &str| Decimal::from_str_exact(text).ok();
+    let total = facts.amount.as_deref().and_then(amount);
+    match total {
+        Some(total) if !by_code.is_empty() => {
+            let tax: Decimal = by_code.iter().filter_map(|t| amount(&t.tax)).sum();
+            Tax::Effect {
+                net: format_money(&(total - tax)),
+                tax: format_money(&tax),
+                total: format_money(&total),
+                by_code,
+            }
+        }
+        _ => Tax::None {
+            reason: "No tax is recorded on the claim.".to_string(),
+        },
+    }
+}
+
+/// What the approver reads of a line's receipt: each thing the assistant said,
+/// and what the books make of it.
+fn receipt_words(line: &Value, facts: &ToolFacts, at: usize) -> Vec<(&'static str, String)> {
+    let known = facts.display.get("receipts").and_then(|r| r.get(at));
+    let known = |key: &str| known.and_then(|k| k[key].as_str());
+    let mut out = Vec::new();
+    let bought = match (known("item"), line["hsn_sac"].as_str()) {
+        (Some(item), _) => Some(item.to_string()),
+        (None, Some(code)) => Some(format!("HSN or SAC {code}")),
+        (None, None) => None,
+    };
+    if let Some(bought) = bought {
+        out.push(("What was bought, chosen by the assistant", bought));
+    }
+    let invoice = &line["supplier_invoice"];
+    if let (Some(gstin), Some(number), Some(date)) = (
+        invoice["gstin"].as_str(),
+        invoice["number"].as_str(),
+        invoice["date"].as_str(),
+    ) {
+        let words = format!("{number} of {date}, from GSTIN {gstin}");
+        out.push(("Supplier's invoice, read by the assistant", words));
+    }
+    if let (Some(tax), Some(claimed), Some(to_cost)) =
+        (known("tax"), known("claimed"), known("to_cost"))
+    {
+        let why = match known("why") {
+            Some("NO_SUPPLIER_INVOICE") => " There is no supplier's invoice to claim it on.",
+            Some("UNDECIDED") => " What was bought is not known well enough to claim it.",
+            Some("RULE") => " This kind of purchase cannot be claimed.",
+            _ => "",
+        };
+        let words = format!("{tax}: {claimed} claimed, {to_cost} added to the cost.{why}");
+        out.push(("Tax on the receipt", words));
+    }
+    out
+}
+
 fn category(o: &Map<String, Value>) -> Result<&'static str, ReachError> {
     let raw = common::text(o, "category", 32, true)?.unwrap_or_default();
     let upper = raw.to_ascii_uppercase();
@@ -435,8 +675,8 @@ fn category(o: &Map<String, Value>) -> Result<&'static str, ReachError> {
 }
 
 /// The domain spec for a normalised claim. Everything a model may not choose is
-/// fixed here: lines are paid personally, rated by nobody, carry no account or
-/// tax code, and the claim has no card party, receipts or reimbursement bank
+/// fixed here: lines are paid personally, rated by nobody, carry no account and no
+/// answer on credit, and the claim has no card party, receipts or reimbursement bank
 /// detail and arrives over the API channel.
 fn claim_spec_from(payload: &Value, book_id: Uuid) -> Option<ClaimSpec> {
     let lines = lines_of(payload)
@@ -451,8 +691,19 @@ fn claim_spec_from(payload: &Value, book_id: Uuid) -> Option<ClaimSpec> {
                 quantity: None,
                 rate_kind: None,
                 account_id: None,
-                tax_code: None,
-                purchase: Default::default(),
+                tax_code: l["tax_code"].as_str().map(str::to_string),
+                purchase: PurchaseFacts {
+                    catalog_item_id: match l["catalog_item_id"].as_str() {
+                        Some(id) => Some(Uuid::parse_str(id).ok()?),
+                        None => None,
+                    },
+                    hsn_sac: l["hsn_sac"].as_str().map(str::to_string),
+                    itc_override: None,
+                },
+                supplier_invoice: match l.get("supplier_invoice") {
+                    Some(i) => Some(serde_json::from_value(i.clone()).ok()?),
+                    None => None,
+                },
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -878,11 +1129,99 @@ mod tests {
         for (key, value) in [
             ("paid_by", json!("COMPANY_CARD")),
             ("account_id", json!(DRAFT)),
-            ("tax_code", json!("GST18")),
+            (
+                "itc_override",
+                json!({"outcome": "ELIGIBLE", "reason": "It is for the business"}),
+            ),
+            ("claimed", json!("180")),
             ("rate_kind", json!("MILEAGE")),
             ("quantity", json!("10")),
         ] {
             assert!(norm_claim(line_with(key, value)).is_err(), "line {key}");
+        }
+    }
+
+    /// A receipt's tax: what was bought, the code and the supplier's invoice are
+    /// kept in one form and reach the claim; an approver reads each with what the
+    /// books make of it.
+    #[test]
+    fn a_line_says_what_its_receipt_does() {
+        let invoice =
+            json!({"gstin": " 27aapfu0939f1zv ", "number": " HR/7 ", "date": "2026-11-26"});
+        let mut args = line_with("hsn_sac", json!("9964"));
+        args["lines"][0]["tax_code"] = json!("GST5");
+        args["lines"][0]["supplier_invoice"] = invoice;
+        args["lines"][1]["catalog_item_id"] = json!(DRAFT.to_ascii_uppercase());
+        let n = norm_claim(args.clone()).unwrap();
+        assert_eq!(norm_claim(n.clone()).unwrap(), n);
+        assert_eq!(
+            n["lines"][0]["supplier_invoice"],
+            json!({"gstin": "27AAPFU0939F1ZV", "number": "HR/7", "date": "2026-11-26"})
+        );
+        let spec = claim_spec_from(&n, Uuid::nil()).unwrap();
+        assert_eq!(spec.lines[0].purchase.hsn_sac.as_deref(), Some("9964"));
+        assert_eq!(spec.lines[0].tax_code.as_deref(), Some("GST5"));
+        let kept = spec.lines[0].supplier_invoice.as_ref().unwrap();
+        assert_eq!(kept.gstin, "27AAPFU0939F1ZV");
+        let item = Uuid::parse_str(DRAFT).unwrap();
+        assert_eq!(spec.lines[1].purchase.catalog_item_id, Some(item));
+        assert!(spec.lines[1].supplier_invoice.is_none());
+
+        let mut facts = ToolFacts {
+            amount: Some("1650.5000".into()),
+            ..ToolFacts::default()
+        };
+        facts.display.insert(
+            "tax_by_code".into(),
+            json!([{"code": "GST5", "tax": "21.4286"}]),
+        );
+        facts.display.insert(
+            "receipts".into(),
+            json!([
+                {"item": null, "tax": "21.4286", "claimed": "0.0000", "to_cost": "21.4286",
+                 "why": "RULE"},
+                {"item": "Team lunch"}
+            ]),
+        );
+        let shown = EXPENSES_REGISTER_CLAIM.readable(&n, &facts);
+        let Tax::Effect { net, tax, .. } = &shown.tax else {
+            panic!("{:?}", shown.tax);
+        };
+        assert_eq!((net.as_str(), tax.as_str()), ("1629.0714", "21.4286"));
+        let said: Vec<&str> = shown
+            .changes
+            .iter()
+            .filter_map(|c| c.after.as_deref())
+            .collect();
+        for words in [
+            "HSN or SAC 9964",
+            "HR/7 of 2026-11-26, from GSTIN 27AAPFU0939F1ZV",
+            "21.4286: 0.0000 claimed, 21.4286 added to the cost. This kind of purchase cannot be \
+             claimed.",
+            "Team lunch",
+        ] {
+            assert!(said.contains(&words), "{words} is not in {said:?}");
+        }
+
+        for (key, value) in [
+            ("hsn_sac", json!("99")),
+            ("hsn_sac", json!(9964)),
+            ("catalog_item_id", json!(DRAFT)),
+            ("tax_code", json!("not a code")),
+            ("supplier_invoice", json!("HR/7")),
+            ("supplier_invoice", json!({"gstin": "27AAPFU0939F1ZV"})),
+            (
+                "supplier_invoice",
+                json!({"gstin": "27AAPFU0939F1ZX", "number": "1", "date": "2026-11-26"}),
+            ),
+            (
+                "supplier_invoice",
+                json!({"gstin": "27AAPFU0939F1ZV", "number": "1", "date": "2026-11-29"}),
+            ),
+        ] {
+            let mut bad = args.clone();
+            bad["lines"][0][key] = value;
+            assert!(norm_claim(bad).is_err(), "{key}");
         }
     }
 
