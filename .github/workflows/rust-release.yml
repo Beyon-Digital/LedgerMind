@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'all, or one part: clippy (format and lints), core (plus core tests), container'
+        description: 'all, or one part: clippy (format and lints, both crates), core, container'
         type: choice
         options: [all, clippy, core, container]
         default: all
@@ -117,7 +117,7 @@ jobs:
 
       - name: Run clippy
         working-directory: apps/core
-        run: cargo clippy --locked --all-targets --features ocr -- -D warnings
+        run: cargo clippy --locked --keep-going --all-targets --features ocr -- -D warnings
 
       # The *_db.rs tests print a notice and pass when no Postgres is named, so
       # without this they would look green while proving nothing. A workspace's
@@ -210,7 +210,7 @@ jobs:
   # that relationship inside the suite itself).
   container-tests:
     name: Real-PostgreSQL integration suite
-    if: inputs.suite == '' || inputs.suite == 'all' || inputs.suite == 'container'
+    if: inputs.suite != 'core'
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     permissions:
@@ -271,9 +271,10 @@ jobs:
 
       - name: Run clippy on container suite
         working-directory: apps/core
-        run: cargo clippy --locked --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --keep-going --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
 
       - name: Run real-PostgreSQL suite (counted, fail-closed)
+        if: inputs.suite != 'clippy'
         working-directory: apps/core
         env:
           TESTS: ${{ inputs.tests }}

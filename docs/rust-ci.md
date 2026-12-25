@@ -10,8 +10,8 @@ only a full run on `main` can publish.
 
 | `suite` | Runs |
 |---|---|
-| `clippy` | format check and clippy for `apps/core` |
-| `core` | the same, plus the core tests (no release build) |
+| `clippy` | format check for `apps/core`, and clippy for it and `tests-container` side by side |
+| `core` | format check, clippy and tests for `apps/core` (no release build) |
 | `container` | clippy and tests for `tests-container` |
 | `all` | everything |
 

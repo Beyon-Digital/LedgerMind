@@ -64,7 +64,7 @@ impl From<WorkspaceError> for TemplateError {
         match error {
             WorkspaceError::Invalid(why) => Self::Invalid(why.to_string()),
             WorkspaceError::Conflict(why) => Self::Conflict(why),
-            WorkspaceError::Forbidden => Self::Forbidden,
+            WorkspaceError::Forbidden | WorkspaceError::Refused { .. } => Self::Forbidden,
             WorkspaceError::NotFound => Self::NotFound,
             WorkspaceError::Storage => Self::Storage,
         }
