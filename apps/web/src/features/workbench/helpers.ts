@@ -3,6 +3,7 @@
 //! verbatim through `displayMoney`/`MoneyText`; timestamps get a compact
 //! human form here only.
 
+import { formatDate } from "../../lib/dates";
 import { displayMoney } from "../../lib/finance";
 import { isMoneyString } from "@finops/api-client";
 
@@ -11,27 +12,15 @@ export { displayMoney, INVALID_MONEY_MARKER } from "../../lib/finance";
 /** Compact "Oct 5, 2026" date for wire timestamps/dates; "—" when absent. */
 export function fmtDate(value: string | null | undefined): string {
   if (!value) return "—";
-  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
-  const d = new Date(isDateOnly ? `${value}T00:00:00Z` : value);
-  if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    // Accounting dates are calendar values; converting midnight UTC to the
-    // viewer's timezone must not move an invoice or due date into another day.
-    ...(isDateOnly ? { timeZone: "UTC" } : {}),
-  });
+  return formatDate(value, { month: "short", day: "numeric", year: "numeric" }) ?? value;
 }
 
 /** Compact "Oct 5 · 14:32" timestamp; "—" when absent. */
 export function fmtDateTime(value: string | null | undefined): string {
   if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  const date = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-  const time = d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
-  return `${date} · ${time}`;
+  const date = formatDate(value, { month: "short", day: "numeric" });
+  const time = formatDate(value, { hour: "2-digit", minute: "2-digit", hour12: false });
+  return date && time ? `${date} · ${time}` : value;
 }
 
 /** Truncated UUID for dense tables — "4f9c2a1b" (first 8) is enough to

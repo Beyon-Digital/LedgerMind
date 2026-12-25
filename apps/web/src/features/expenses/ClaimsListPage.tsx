@@ -15,6 +15,7 @@ import {
 } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
+import { formatDate } from "../../lib/dates";
 import { useNewParam } from "../../lib/new-param";
 import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
@@ -48,10 +49,8 @@ function badgeTone(lifecycle: ClaimLifecycle): "neutral" | "success" | "danger" 
   return "neutral";
 }
 
-function formatDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+function claimDate(value: string): string {
+  return formatDate(value, { month: "short", day: "numeric", year: "numeric" }) ?? value;
 }
 
 function ClaimItem({ claim }: { claim: ClaimRow }) {
@@ -68,7 +67,7 @@ function ClaimItem({ claim }: { claim: ClaimRow }) {
             {claim.employee_name ?? "Unnamed employee"}
           </span>
           <span className="truncate text-xs text-text-3">
-            {claim.claim_reference} · {formatDate(claim.report_date)}
+            {claim.claim_reference} · {claimDate(claim.report_date)}
           </span>
         </div>
       </div>

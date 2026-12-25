@@ -7,6 +7,7 @@ import { dayKey, streakWeek, type TodayCheckId } from "@finops/api-client";
 import type { IconName } from "@finops/icons";
 import { Button, Dialog, DialogContent, DialogTrigger, IconChip } from "@finops/ui/primitives";
 
+import { formatDate } from "../../lib/dates";
 import { Link } from "../../lib/router";
 import type { Today, TodayRow } from "./useToday";
 import "./home.css";
@@ -96,7 +97,7 @@ function CheckRow({ row, onChoose }: { row: TodayRow; onChoose: () => void }): R
 }
 
 const weekday = (day: string, width: "narrow" | "long") =>
-  new Date(`${day}T00:00:00`).toLocaleDateString("en", { weekday: width });
+  formatDate(day, { weekday: width }) ?? "";
 
 /** The days in a row, over the last seven days. Only the current run is filled:
  * earlier ones are not remembered. */

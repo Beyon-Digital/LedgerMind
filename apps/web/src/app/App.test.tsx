@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => ({
@@ -18,7 +19,13 @@ vi.mock("./AppShell", () => ({
     <main data-testid="private-shell">{children}</main>
   ),
 }));
-vi.mock("./routes", () => ({ RoutePage: () => <p>Synthetic accounting record</p> }));
+const page = vi.hoisted(() => ({ broken: false }));
+vi.mock("./routes", () => ({
+  RoutePage: () => {
+    if (page.broken) throw new Error("synthetic render failure");
+    return <p>Synthetic accounting record</p>;
+  },
+}));
 vi.mock("./AuthScreens", () => ({
   AuthCallback: () => <p>Callback</p>,
   Marketing: () => <p>Public site</p>,
@@ -36,10 +43,12 @@ vi.mock("../features/workspace/WorkspaceGate", () => ({
     <div data-testid="workspace-gate">{children}</div>
   ),
 }));
+import { navigate } from "../lib/router";
 import { App } from "./App";
 
 beforeEach(() => {
   session.token = "synthetic-session";
+  page.broken = false;
   window.history.replaceState({}, "", "/app/tools/accounting");
 });
 afterEach(() => {
@@ -88,6 +97,38 @@ describe("reactive session boundary", () => {
       session.listeners.forEach((listener) => listener());
     });
     expect(screen.getByText("Session sign-in gate")).toBeVisible();
+  });
+});
+
+describe("a page that fails to render", () => {
+  beforeEach(() => {
+    page.broken = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows its error inside the shell, and Try again brings the page back", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const shell = screen.getByTestId("private-shell");
+    const error = within(shell).getByRole("alert");
+    expect(error).toHaveTextContent("This page couldn’t be shown.");
+    expect(shell).not.toHaveTextContent("synthetic render failure");
+    page.broken = false;
+    await user.click(within(error).getByRole("button", { name: "Try again" }));
+    expect(within(shell).getByText("Synthetic accounting record")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("clears the error when another screen opens", () => {
+    render(<App />);
+    expect(screen.getByRole("alert")).toBeVisible();
+    page.broken = false;
+    act(() => navigate("/app/tools/journal"));
+    expect(screen.getByText("Synthetic accounting record")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

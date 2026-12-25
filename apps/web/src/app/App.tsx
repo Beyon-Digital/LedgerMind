@@ -16,6 +16,7 @@ import {
   VerifyCodePage,
   WelcomePage,
 } from "./AuthScreens";
+import { PageBoundary } from "./ErrorBoundary";
 import { RoutePage } from "./routes";
 
 function Redirect({ to }: { to: string }): null {
@@ -51,7 +52,9 @@ export function App(): React.JSX.Element {
   if (path === "/app/welcome") return <WelcomePage />;
   const shell = (
     <AppShell>
-      <RoutePage path={path} />
+      <PageBoundary>
+        <RoutePage path={path} />
+      </PageBoundary>
     </AppShell>
   );
   // The local runtime has one workspace and never names it.

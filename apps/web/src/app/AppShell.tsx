@@ -74,6 +74,7 @@ import { NotificationsBell } from "./NotificationsBell";
 import { DrawerMenu } from "./MobileDrawer";
 import { MobileTabBar } from "./MobileTabBar";
 import { WorkspaceCard } from "./WorkspaceCard";
+import { useDocumentTitle } from "./useDocumentTitle";
 import { useSections } from "./useSections";
 import { useViewport } from "./viewport";
 
@@ -177,7 +178,9 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
   }, []);
   const backStep = steps[steps.length - 1];
   const back = !!backStep || showsBack(path, search, compact);
-  const title = place?.page?.label ?? place?.section.label ?? "LedgerMind";
+  const screenName = place?.page?.label ?? place?.section.label;
+  const title = screenName ?? "LedgerMind";
+  useDocumentTitle(screenName);
   // The header repeats the picture of the screen's section.
   const screenIcon = place?.section.icon;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);

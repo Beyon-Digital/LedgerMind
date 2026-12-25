@@ -19,6 +19,7 @@ import {
   Skeleton,
 } from "@finops/ui/primitives";
 
+import { formatDate } from "../../lib/dates";
 import { ForgetError, type MemoryNote } from "../../lib/copilot-memory";
 import { useCopilotMemoryNotes, useForgetMemoryNote } from "../../lib/copilot-hooks";
 
@@ -29,9 +30,7 @@ const ORIGIN_LABEL: Record<MemoryNote["origin"], string> = {
 };
 
 export function savedOn(iso: string): string {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return "";
-  return at.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  return formatDate(iso, { day: "numeric", month: "short", year: "numeric" }) ?? "";
 }
 
 function ForgetButton({

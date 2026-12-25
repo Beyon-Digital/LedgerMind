@@ -28,6 +28,7 @@ import {
   Skeleton,
 } from "@finops/ui/primitives";
 
+import { formatDate } from "../../lib/dates";
 import {
   changeMemberRole,
   createInviteLink,
@@ -69,10 +70,7 @@ function isForbidden(error: unknown): boolean {
 }
 
 function formatWhen(iso: string | null): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return formatDate(iso, { dateStyle: "medium", timeStyle: "short" }) ?? "";
 }
 
 /** The roles a person may be given: what the server lists, in a stable order. */

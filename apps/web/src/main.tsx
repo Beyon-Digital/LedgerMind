@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 
-import { App } from "./app";
+import { App, AppBoundary } from "./app";
 import { bindAdaptiveLearning } from "./lib/adaptive/observe";
 import { bootstrapLocalSession } from "./lib/auth";
 import { getValidAccessToken, hydrateSession, startSessionSync } from "./lib/auth-session";
@@ -42,9 +42,11 @@ async function boot(): Promise<void> {
   }
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <App />
-      </QueryClientProvider>
+      <AppBoundary>
+        <QueryClientProvider client={queryClient}>
+          <App />
+        </QueryClientProvider>
+      </AppBoundary>
     </StrictMode>,
   );
 }

@@ -9,6 +9,8 @@
 import type { IconName } from "@finops/icons";
 import { ApiError } from "@finops/api-client";
 
+import { formatDate } from "../../lib/dates";
+
 /** The kind of a reopen failure, so the dialog can pick the right recovery. */
 export type ReopenFailureKind =
   | "not_closed"
@@ -141,9 +143,7 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
 /** "2027-01-01" to "Jan 1, 2027". Falls back to the input when it is not a date. */
 export function plainDate(iso: string): string {
   if (!ISO_DATE.test(iso)) return iso;
-  const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" }).format(date);
+  return formatDate(iso.slice(0, 10), { dateStyle: "medium" }) ?? iso;
 }
 
 /** When an approval lapses, in words. Null when the server gave no expiry. */
@@ -152,9 +152,7 @@ export function expiryText(expiresAt: string | null, now: Date = new Date()): st
   const at = new Date(expiresAt);
   if (Number.isNaN(at.getTime())) return null;
   if (at.getTime() <= now.getTime()) return "This request has expired.";
-  const when = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(
-    at,
-  );
+  const when = formatDate(at, { dateStyle: "medium", timeStyle: "short" });
   return `This request expires on ${when}.`;
 }
 

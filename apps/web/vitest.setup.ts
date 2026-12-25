@@ -1,7 +1,15 @@
 import "@testing-library/jest-dom/vitest";
 
 import { cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
+
+import { setDateLocale } from "./src/lib/dates";
+
+// The app writes dates in the person's own locale. Tests pin one here, so an
+// expected date reads the same on every machine.
+beforeEach(() => {
+  setDateLocale("en-US");
+});
 
 // Unmount React trees between tests so each test starts from a clean DOM.
 afterEach(() => {

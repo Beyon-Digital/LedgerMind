@@ -13,20 +13,16 @@ import {
   Skeleton,
 } from "@finops/ui/primitives";
 
+import { formatDate } from "../lib/dates";
 import { useInboxState, useMarkSeen } from "../lib/inbox-hooks";
 import { Link } from "../lib/router";
 import { queryError } from "../lib/ui-hooks";
 import { announcement, bellName, countLabel, isUnseen, needItemHref } from "./notifications";
 
 function when(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return (
+    formatDate(iso, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) ?? ""
+  );
 }
 
 function Row({

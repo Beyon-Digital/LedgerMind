@@ -9,6 +9,7 @@ import { ChartColumn, Table2 } from "@finops/ui/icons";
 import { formatAmount, isMoneyString, scaledMoney } from "@finops/api-client";
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 
+import { formatDate } from "../../lib/dates";
 import { stale } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { cashFlowMonthly, listKeys, type CashMonth } from "../lists/api";
@@ -17,13 +18,10 @@ import "./home.css";
 export const CASH_MONTHS = 6;
 
 export function monthWords(month: string, withYear = false): string {
-  const date = new Date(`${month}-01T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) return month;
-  return date.toLocaleDateString("en", {
-    month: "short",
-    year: withYear ? "numeric" : undefined,
-    timeZone: "UTC",
-  });
+  if (!/^\d{4}-\d{2}$/.test(month)) return month;
+  return (
+    formatDate(`${month}-01`, { month: "short", year: withYear ? "numeric" : undefined }) ?? month
+  );
 }
 
 const moved = (row: CashMonth) =>

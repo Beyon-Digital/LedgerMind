@@ -28,9 +28,32 @@ describe("routes", () => {
     ["/app/purchases/expenses/new", "New expense"],
     ["/app/money/bank/review", "To review"],
     ["/app/tools/contacts", "Contacts"],
-  ])("has a screen at %s", (address, title) => {
+  ])("has a screen at %s", async (address, title) => {
     open(address);
-    expect(screen.getByRole("heading", { level: 1, name: title })).toBeVisible();
+    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeVisible();
+  });
+
+  it("holds a page's place, without words, while its code is fetched", async () => {
+    const placeholder = () => document.querySelector('[data-slot="page-loading"]');
+    // A page no other test here opens: once fetched, a page shows at once.
+    open("/app/tools/assets");
+    expect(placeholder()).toHaveAttribute("aria-busy", "true");
+    expect(placeholder()).toHaveTextContent("");
+    expect(placeholder()?.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+    expect(await screen.findByRole("heading", { level: 1 })).toBeVisible();
+    expect(placeholder()).toBeNull();
+
+    cleanup();
+    open("/app/tools/assets");
+    expect(placeholder()).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toBeVisible();
+  });
+
+  it.each(["/app/home", "/app/nowhere"])("shows %s at once, with nothing to fetch", (address) => {
+    open(address);
+    expect(document.querySelector('[data-slot="page-loading"]')).toBeNull();
+    expect(document.body).not.toBeEmptyDOMElement();
+    expect(document.body.textContent).not.toBe("");
   });
 
   it.each([
