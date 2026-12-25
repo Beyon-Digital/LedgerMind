@@ -2441,7 +2441,7 @@ pub async fn p13_history_is_append_only(reg: &DbRegistry, t: &Tenant) {
     assert_eq!(nil["nil"], true);
     let media = vault();
     let text = june_statement(base::HOME_GSTIN, &base::gstin_in("06"), &[]);
-    let file = evidence_of(reg, t, &media, "GSTR2B_STATEMENT", text.as_bytes()).await;
+    let received = evidence_of(reg, t, &media, "GSTR2B_STATEMENT", text.as_bytes()).await;
     ended(
         statement::import(
             reg,
@@ -2450,7 +2450,7 @@ pub async fn p13_history_is_append_only(reg: &DbRegistry, t: &Tenant) {
             statement::Import {
                 registration_id: registration,
                 period: "2026-06".into(),
-                evidence_id: file,
+                evidence_id: received,
                 expected_version: 0,
             },
             Some(&media),

@@ -53,7 +53,7 @@ permissions:
 
 concurrency:
   # A narrowed manual run never publishes, so its parts may run side by side.
-  group: rust-core-${{ github.ref }}${{ inputs.suite && inputs.suite != 'all' && format('-{0}', inputs.suite) || '' }}
+  group: rust-core-${{ github.ref }}${{ inputs.suite && inputs.suite != 'all' && format('-{0}-{1}', inputs.suite, inputs.tests) || '' }}
   # Main runs must finish in order so a release cannot race another main push.
   # Older PR runs can be discarded when a newer commit supersedes them.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
