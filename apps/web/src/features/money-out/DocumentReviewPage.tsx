@@ -29,6 +29,7 @@ import { DocumentSource } from "./DocumentSource";
 import { StatementReview } from "./StatementReview";
 import { SectionCard } from "../money-in/shared";
 import { documentTypeIcon } from "./rowIcons";
+import { useViewport } from "../../app/viewport";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
@@ -186,6 +187,7 @@ function DocumentReviewBody({
   evidenceId: string;
   tenant: string;
 }): React.JSX.Element {
+  const { compact } = useViewport();
   const book = usePrimaryBook();
   const object = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "money-out", "evidence", evidenceId],
@@ -522,9 +524,14 @@ function DocumentReviewBody({
       <PageHeader
         title="Check extracted details"
         actions={
-          savedAt ? <Badge tone="neutral">{`Saved on this device · ${savedAt}`}</Badge> : undefined
+          savedAt && !compact ? (
+            <Badge tone="neutral">{`Saved on this device · ${savedAt}`}</Badge>
+          ) : undefined
         }
       />
+      {savedAt && compact ? (
+        <p className="text-sm text-text-2">{`Saved on this device · ${savedAt}`}</p>
+      ) : null}
       {notice || extraction.error ? (
         <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
           <Text variant="small" color="primary">
@@ -829,6 +836,7 @@ function DocumentReviewBody({
                     tenant={tenant}
                     headerId={taxOf}
                     reviewing={!notice && !busy}
+                    words="Check the tax, then finish the bill."
                     onChanged={() => setNotice("")}
                   />
                 ) : null}

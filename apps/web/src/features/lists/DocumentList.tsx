@@ -4,7 +4,13 @@
 
 import { useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { formatAmount, isMoneyString, scaledMoney } from "@finops/api-client";
+import {
+  DOCUMENT_SORTS,
+  formatAmount,
+  isMoneyString,
+  scaledMoney,
+  sortParams,
+} from "@finops/api-client";
 import type { IconName } from "@finops/icons";
 import { Badge, IconChip } from "@finops/ui/primitives";
 
@@ -14,13 +20,11 @@ import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import {
   BulkBar,
   exportRows,
+  keepWhileSorting,
   ListTable,
   ListTools,
-  moneyOrder,
-  SortReach,
   useListSelection,
   useListView,
-  useSortedRows,
   type BulkAction,
   type ListColumn,
   type Noun,
@@ -131,7 +135,7 @@ function documentColumns(
       id: "contact",
       label: contact,
       lead: true,
-      sortBy: (row) => row.party_name?.trim() || null,
+      sortBy: "server",
       csv: [{ label: contact, value: (row) => row.party_name?.trim() }],
       cell: (row) => {
         const name = row.party_name?.trim() || `No ${contact.toLowerCase()}`;
@@ -161,7 +165,7 @@ function documentColumns(
     {
       id: "number",
       label: "Number",
-      sortBy: (row) => cells(row).number,
+      sortBy: "server",
       csv: [{ label: "Number", value: (row) => cells(row).number }],
       cell: (row) => <span className="whitespace-nowrap">{cells(row).number}</span>,
     },
@@ -169,7 +173,7 @@ function documentColumns(
       id: "issued",
       label: "Date",
       defaultHidden: falls,
-      sortBy: (row) => row.issue_date,
+      sortBy: "server",
       csv: [{ label: "Date", value: (row) => row.issue_date }],
       cell: (row, place) =>
         row.issue_date ? (
@@ -182,7 +186,7 @@ function documentColumns(
       id: "due",
       label: "Due",
       defaultHidden: !falls,
-      sortBy: (row) => row.due_date,
+      sortBy: "server",
       csv: [{ label: "Due", value: (row) => row.due_date }],
       cell: (row, place) =>
         place === "under" ? (
@@ -199,7 +203,7 @@ function documentColumns(
       id: "created",
       label: "Created",
       defaultHidden: true,
-      sortBy: (row) => row.created_at,
+      sortBy: "server",
       csv: [{ label: "Created", value: (row) => row.created_at.slice(0, 10) }],
       cell: (row, place) => (
         <span className="whitespace-nowrap">
@@ -210,7 +214,7 @@ function documentColumns(
     {
       id: "status",
       label: "Status",
-      sortBy: (row) => STATUS_ORDER.indexOf(row.display_status),
+      sortBy: "server",
       csv: [{ label: "Status", value: (row) => cells(row).badge.label }],
       cell: (row) => {
         const { badge } = cells(row);
@@ -222,7 +226,7 @@ function documentColumns(
       label: "Total",
       numeric: true,
       defaultHidden: true,
-      sortBy: (row) => moneyOrder(totalOf(row), row.currency),
+      sortBy: "server",
       csv: [
         { label: "Total", value: totalOf },
         { label: "Total currency", value: (row) => row.currency },
@@ -235,7 +239,7 @@ function documentColumns(
       label: falls ? "Amount due" : "Amount",
       numeric: true,
       phone: "end",
-      sortBy: (row) => moneyOrder(amountOf(row).amount, row.currency),
+      sortBy: "server",
       csv: [
         { label: falls ? "Amount due" : "Amount", value: (row) => amountOf(row).amount },
         { label: "Currency", value: (row) => row.currency },
@@ -327,24 +331,6 @@ export function DocumentList({
     staleTime: stale.feed,
     queryFn: ({ signal }) => statusTotals(kind, { signal }),
   });
-  const list = useInfiniteQuery({
-    queryKey: [...listKeys.documents(tenant, kind), "rows", status, q],
-    staleTime: stale.feed,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) =>
-      listWithStatus(
-        {
-          kind,
-          bucket: status || undefined,
-          q: q || undefined,
-          cursor: pageParam,
-          limit: 50,
-        },
-        { signal },
-      ),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
-  });
-  const loaded = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
   const cells = (entry: DocumentRow) => row(entry, documentCells(entry));
   const view = useListView<DocumentRow>({
     list: noun.many,
@@ -355,11 +341,32 @@ export function DocumentList({
       setSearch(filters.search ?? "");
     },
   });
-  const { rows, loadingAll, partial } = useSortedRows(view, loaded, list);
+  const order = sortParams(DOCUMENT_SORTS, view.sort);
+  const key = [...listKeys.documents(tenant, kind), "rows", status, q, order];
+  const list = useInfiniteQuery({
+    queryKey: key,
+    staleTime: stale.feed,
+    placeholderData: keepWhileSorting(key),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      listWithStatus(
+        {
+          kind,
+          bucket: status || undefined,
+          q: q || undefined,
+          ...order,
+          cursor: pageParam,
+          limit: 50,
+        },
+        { signal },
+      ),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+  const loaded = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
   const rowId = (entry: DocumentRow) => entry.header_id;
   const rowName = (entry: DocumentRow) =>
     [entry.party_name?.trim(), cells(entry).number].filter(Boolean).join(" ");
-  const selection = useListSelection(rows.map(rowId));
+  const selection = useListSelection(loaded.map(rowId));
   const refresh = useRefreshDocuments();
   const file = noun.many.replace(/ /g, "-");
   // Tabs follow the data; without the totals every status is offered.
@@ -374,7 +381,7 @@ export function DocumentList({
       noun={noun.many}
       actions={
         <>
-          <ListTools view={view} rows={rows} file={file} />
+          <ListTools view={view} rows={loaded} file={file} />
           {actions}
         </>
       }
@@ -385,8 +392,7 @@ export function DocumentList({
       search={search}
       onSearch={setSearch}
       list={list}
-      count={rows.length}
-      loadingAll={loadingAll}
+      count={loaded.length}
       emptyIcon={icon}
       emptyMessage={emptyMessage}
       emptyAction={emptyAction}
@@ -394,19 +400,18 @@ export function DocumentList({
         <ListTable
           label={title}
           view={view}
-          rows={rows}
+          rows={loaded}
           rowId={rowId}
           rowName={rowName}
           selection={selection}
           href={(entry) => cells(entry).href}
-          busy={loadingAll}
+          busy={list.isPlaceholderData}
         />
       }
       footer={
         <>
-          {partial ? <SortReach count={rows.length} /> : null}
           <BulkBar
-            rows={rows}
+            rows={loaded}
             selection={selection}
             rowId={rowId}
             rowName={rowName}

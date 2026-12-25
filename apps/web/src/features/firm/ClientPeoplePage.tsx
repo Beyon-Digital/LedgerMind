@@ -23,7 +23,7 @@ import {
   type FirmMember,
 } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
-import { Ban, UserPlus } from "@finops/ui/icons";
+import { Ban, FileUp, UserPlus } from "@finops/ui/icons";
 import {
   Badge,
   Button,
@@ -44,13 +44,14 @@ import {
   toast,
 } from "@finops/ui/primitives";
 
-import { HeaderAction } from "../../app/HeaderAction";
+import { HeaderAction, HeaderOverflow, type HeaderActionProps } from "../../app/HeaderAction";
 import { useViewport } from "../../app/viewport";
 import { useOpener } from "../../lib/opener";
 import { workspaceKeys } from "../../lib/query";
 import { navigate, replace } from "../../lib/router";
 import { roleLabel } from "../settings/team-roles";
 import { firmErrorMessage, firmKeys, useFirmContext } from "./api";
+import { importBooksOf } from "./ClientsPage";
 import { memberName } from "./parts";
 
 const PAGE = "mx-auto flex w-full max-w-app flex-col gap-4";
@@ -275,11 +276,23 @@ function People({ firm, client }: { firm: Firm; client: FirmClient }): React.JSX
   };
   const busy = changeRole.isPending ? changeRole.variables.user : null;
 
+  const secondary: HeaderActionProps[] = [
+    ...(client.your_role
+      ? [
+          {
+            icon: FileUp,
+            label: "Import their books",
+            onClick: () => importBooksOf(client.tenant_id),
+          },
+        ]
+      : []),
+    ...(firm.firm_role === "PARTNER"
+      ? [{ icon: Ban, label: `End ${client.name}`, danger: true, onClick: show(setEnding) }]
+      : []),
+  ];
   const actions = (
     <>
-      {firm.firm_role === "PARTNER" ? (
-        <HeaderAction icon={Ban} label={`End ${client.name}`} danger onClick={show(setEnding)} />
-      ) : null}
+      <HeaderOverflow actions={secondary} />
       <HeaderAction
         icon={UserPlus}
         label="Assign someone"

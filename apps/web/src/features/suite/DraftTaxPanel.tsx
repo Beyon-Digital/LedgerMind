@@ -51,7 +51,7 @@ export async function draftNeedsTaxReview(
 
 /** Said when Save stopped to show the tax, and brought into view: on a phone
  * the panel opens above the button that was pressed. */
-function NotSavedYet(): React.JSX.Element {
+function CheckTax({ words }: { words: string }): React.JSX.Element {
   const line = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     // Braces matter: a browser may answer with a promise, and an effect's
@@ -61,24 +61,27 @@ function NotSavedYet(): React.JSX.Element {
   return (
     <p ref={line} role="status" className="flex items-center gap-2 text-base font-medium text-text">
       <CircleAlert aria-hidden="true" className="size-5 shrink-0 stroke-icon" />
-      <span>Not saved yet. Check the tax, then save.</span>
+      <span>{words}</span>
     </p>
   );
 }
 
 export function DraftTaxPanel({
   reviewing = false,
+  words = "Not saved yet. Check the tax, then save.",
   ...panel
 }: {
   tenant: string;
   headerId: string;
   /** Save stopped here so the person sees the tax first. */
   reviewing?: boolean;
+  /** What to do next, where the button does not say Save. */
+  words?: string;
   onChanged: () => void;
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-4">
-      {reviewing ? <NotSavedYet /> : null}
+      {reviewing ? <CheckTax words={words} /> : null}
       <Panel {...panel} />
     </div>
   );

@@ -31,8 +31,9 @@ export interface ListColumn<Row> {
   /** Where a phone puts it: under the lead (the default), at the row's end, or
    * nowhere because the lead already says it there. */
   phone?: "under" | "end" | "lead";
-  /** What the column orders by; without it the heading does not sort. */
-  sortBy?: (row: Row) => SortValue | readonly SortValue[];
+  /** What the column orders by; without it the heading does not sort. "server"
+   * when the list is asked for in that order, so its rows arrive sorted. */
+  sortBy?: "server" | ((row: Row) => SortValue | readonly SortValue[]);
   /** What it exports. Not given, it is not exported. */
   csv?: ReadonlyArray<CsvField<Row>>;
 }
@@ -63,7 +64,7 @@ export function sortRows<Row>(
   sort: ListSort | null,
 ): Row[] {
   const by = sort ? columns.find((column) => column.id === sort.column)?.sortBy : undefined;
-  if (!sort || !by) return [...rows];
+  if (!sort || !by || by === "server") return [...rows];
   const flip = sort.direction === "ascending" ? 1 : -1;
   return rows
     .map((row) => ({ row, key: asList(by(row)) }))

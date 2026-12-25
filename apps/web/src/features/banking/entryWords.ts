@@ -39,8 +39,8 @@ const RULES: ReadonlyArray<[RegExp, string]> = [
   [/account_not_active/, "That account is not in use. Choose another."],
   [/contact_not_active/, "That contact is not in use. Choose another."],
   [/tax_code_not_active/, "That tax code is not in use. Choose another."],
-  [/too_many_rules/, "You have 200 rules, the most there can be. Turn one off first."],
-  [/rule_archived/, "This rule was turned off."],
+  [/too_many_rules/, "You have 200 rules, the most there can be. Remove one first."],
+  [/rule_archived/, "This rule was removed."],
   [
     /auto_apply_needs_a_journal_rule/,
     "A rule that makes a bill or an invoice cannot post on its own.",

@@ -433,6 +433,8 @@ export interface CommitSummary {
   committed: number | null;
   deduplicated: number | null;
   malformed: number | null;
+  /** Lines the workspace's own rules posted. Null when it could not be read. */
+  postedByRules: number | null;
 }
 
 export async function commitImport(
@@ -440,10 +442,13 @@ export async function commitImport(
   options: CallOptions = {},
 ): Promise<CommitSummary> {
   const out = await runCommand("banking.import.commit", { import_id: importId }, options);
+  // The lines are in either way, so failing to read this fails nothing.
+  const found = await getImport(importId, options).catch(() => null);
   return {
     committed: count(out.committed),
     deduplicated: count(out.deduplicated),
     malformed: count(out.malformed),
+    postedByRules: count(found?.posted_by_rules),
   };
 }
 
@@ -486,15 +491,19 @@ export async function listStagedRows(
   return { items: page.items ?? [], next_cursor: page.next_cursor ?? null };
 }
 
-/** What the server noted while it read the file (`banking/get_import`). */
-export async function importNotes(importId: string, options: CallOptions = {}): Promise<unknown[]> {
-  const found = unwrapV2Read<{ assumptions?: unknown } | null>(
+/** `banking/get_import`. `posted_by_rules` is final once the commit answered. */
+const getImport = async (importId: string, options: CallOptions) =>
+  unwrapV2Read<{ assumptions?: unknown; posted_by_rules?: unknown } | null>(
     await requestJson<unknown>(
       `/api/v2/finance/reads/banking/get_import?import_id=${encodeURIComponent(importId)}`,
       {},
       options,
     ),
   );
+
+/** What the server noted while it read the file. */
+export async function importNotes(importId: string, options: CallOptions = {}): Promise<unknown[]> {
+  const found = await getImport(importId, options);
   return Array.isArray(found?.assumptions) ? found.assumptions : [];
 }
 

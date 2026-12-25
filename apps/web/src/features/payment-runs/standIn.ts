@@ -9,6 +9,7 @@ import {
   type PaymentRunCandidate,
   type PaymentRunGroup,
   type PaymentRunLine,
+  type WaitingPayment,
 } from "@finops/api-client";
 
 import { json } from "../firm/standIn";
@@ -121,6 +122,7 @@ export function runOf(intents: PaymentRunCandidate[], over: Partial<PaymentRun> 
 export interface RunWorld {
   groups: PaymentRunGroup[];
   runs: PaymentRun[];
+  waiting?: WaitingPayment[];
   /** Reasons an export refuses, by line id. */
   refuse: Record<string, string>;
 }
@@ -135,6 +137,8 @@ export function respondRuns(world: RunWorld, call: Call): Response | undefined {
   switch (call.name) {
     case "payments/run_candidates":
       return data({ groups: copy(world.groups) });
+    case "payments/list_waiting":
+      return data({ items: copy(world.waiting ?? []), next_cursor: null });
     case "payments/list_runs":
       return data({ items: copy(world.runs) });
     case "payments/get_run": {

@@ -465,6 +465,10 @@ describe("ClientsPage: adding a client", () => {
     await user.click(screen.getByRole("option", { name: "New Client Pvt" }));
     await user.click(dialog.getByRole("button", { name: "Attach" }));
 
+    // The next thing is usually the client's old books.
+    expect(await dialog.findByRole("status")).toHaveTextContent("New Client Pvt is a client now.");
+    expect(dialog.getByRole("button", { name: "Import their books" })).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Done" }));
     expect(await screen.findByRole("button", { name: "New Client Pvt" })).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes(world)).toEqual([

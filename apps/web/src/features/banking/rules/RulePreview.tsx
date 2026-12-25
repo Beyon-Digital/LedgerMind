@@ -60,7 +60,7 @@ export function RulePreview({
     >
       <SectionTitle icon="bank">Lines it matches</SectionTitle>
       {candidate === null ? (
-        <p className="m-0 text-sm text-text-2">Fill in the text and the account.</p>
+        <p className="m-0 text-sm text-text-2">Fill in the text to look for.</p>
       ) : preview.isError ? (
         <InlineError
           message={refusalWords(queryError(preview.error), inWords(preview.error))}

@@ -159,13 +159,23 @@ export function rulePayload(form: RuleForm, saved: BankRule | null): JsonRecord 
   };
 }
 
-/** The unsaved rule to preview, or null while it says too little to match. The
- * name and the flag change no match, so typing them asks nothing new. */
+/** The unsaved rule to preview, or null while it says too little to match. Only
+ * what decides which lines match is in it, so the rest asks nothing new. */
 export function previewCandidate(form: RuleForm): string | null {
-  const errors = ruleErrors({ ...form, name: "Preview" });
-  if (hasErrors(errors)) return null;
-  const payload = rulePayload({ ...form, name: "Preview", autoApply: false, memo: "" }, null);
-  return JSON.stringify(payload);
+  const { text, min, max } = ruleErrors(form);
+  if (text || min || max) return null;
+  const { direction, text_op, text_value, amount_min, amount_max, bank_account_id } = rulePayload(
+    form,
+    null,
+  );
+  return JSON.stringify({
+    direction,
+    text_op,
+    text_value,
+    amount_min,
+    amount_max,
+    bank_account_id,
+  });
 }
 
 const TEXT_WORDS: Record<TextOp, string> = {

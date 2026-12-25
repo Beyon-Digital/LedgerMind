@@ -112,6 +112,29 @@ describe("the invoice list", () => {
     expect(await screen.findByRole("link", { name: /Second Co/ })).toBeVisible();
   });
 
+  it("is ordered by the server, from the first page, keeping the rows meanwhile", async () => {
+    at("/app/money/incoming");
+    const server = world();
+    const user = userEvent.setup();
+    mount(<IncomingPage />);
+    await user.click(await screen.findByRole("button", { name: "Show more" }));
+    await screen.findByRole("link", { name: /Second Co/ });
+    const heading = screen.getByRole("columnheader", { name: "Due" });
+    await user.click(within(heading).getByRole("button"));
+    expect(screen.getByRole("link", { name: "Orbit Traders" })).toBeVisible();
+    const asked = () => server.reads("commercial/list_with_status").at(-1)!.url.searchParams;
+    await waitFor(() => expect(asked().get("sort")).toBe("due"));
+    const first = asked().get("direction");
+    expect(asked().get("cursor")).toBeNull();
+    await user.click(within(heading).getByRole("button"));
+    await waitFor(() => expect(asked().get("direction")).not.toBe(first));
+    // Back to the list's own order, and the next page goes with it.
+    await user.click(within(heading).getByRole("button"));
+    expect(heading).toHaveAttribute("aria-sort", "none");
+    await user.click(await screen.findByRole("button", { name: "Show more" }));
+    expect(asked().get("sort")).toBeNull();
+  });
+
   it("has one action when empty", async () => {
     at("/app/money/incoming");
     serve((call) =>

@@ -17,6 +17,7 @@ import type {
 } from "./finance-v2.generated";
 import { rawRequest, requestJson } from "./http";
 import type { CallOptions } from "./http";
+import { recordedResult } from "./receipt";
 
 export const PAYMENT_RUN_FORMATS = [
   "PAIN_001_001_03",
@@ -234,20 +235,6 @@ async function read<T>(
   );
 }
 
-/** What a command recorded. A refusal can be recorded and answered with 200,
- * which is not a success. */
-function recorded<T>(done: ExecutionResult): T {
-  const { state, error_code: code, error_reason: reason } = done.receipt;
-  if (state !== "SUCCEEDED")
-    throw new ApiError(
-      409,
-      "conflict",
-      reason ?? code ?? "",
-      code ?? undefined,
-    );
-  return done.receipt.result as unknown as T;
-}
-
 /** Commands go through the disconnect-safe helper: a lost answer is retried
  * with the SAME key, so nothing is released or recorded twice. */
 async function runCommand(
@@ -262,7 +249,7 @@ async function runCommand(
     key,
     options,
   );
-  return recorded<PaymentRun>(done);
+  return recordedResult<PaymentRun>(done);
 }
 
 export const paymentRuns = {
@@ -390,9 +377,10 @@ export const paymentRuns = {
       key,
       options,
     );
-    return recorded<{ bank_account_id: UuidString; account_display: string }>(
-      done,
-    );
+    return recordedResult<{
+      bank_account_id: UuidString;
+      account_display: string;
+    }>(done);
   },
 
   /** A statement line is the bank making this payment: record it against its

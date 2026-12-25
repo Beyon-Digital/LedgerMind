@@ -1,5 +1,5 @@
-//! Purchases → Payment runs: the approved payments that can go to the bank in one
-//! file, and the runs made so far.
+//! Purchases → Payment runs: payments sent and not on a statement yet, the approved
+//! ones that can go to the bank in one file, and the runs made so far.
 
 import { useQuery } from "@tanstack/react-query";
 import { paymentRuns, type PaymentRunGroup, type PaymentRunSummary } from "@finops/api-client";
@@ -11,6 +11,7 @@ import { stale } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { LoadFailed, Loading } from "../setup/parts";
+import { WaitingPayments } from "./WaitingPayments";
 import { runKeys } from "./parts";
 import { groupKey, money, payDate, payments, runHref, RUNS, runWords, vendorCount } from "./words";
 
@@ -98,6 +99,7 @@ export function RunsPage(): React.JSX.Element {
         />
       ) : (
         <>
+          <WaitingPayments />
           {groups.length > 0 ? (
             <section aria-labelledby="runs-ready" className="flex flex-col gap-2">
               <SectionTitle icon="payments" id="runs-ready">

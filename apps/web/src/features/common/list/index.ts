@@ -4,4 +4,11 @@ export { moneyOrder, type ListColumn, type SortValue } from "./columns";
 export { ListTable, type ListTableProps } from "./ListTable";
 export { exportRows, ListTools, SortReach } from "./ListTools";
 export { useListSelection, type ListSelection } from "./useListSelection";
-export { useListView, useSortedRows, type ListViewState, type PagedRows } from "./useListView";
+export {
+  keepWhileSorting,
+  useListOrder,
+  useListView,
+  useSortedRows,
+  type ListViewState,
+  type PagedRows,
+} from "./useListView";

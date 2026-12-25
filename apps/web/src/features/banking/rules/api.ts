@@ -30,6 +30,8 @@ export interface BankRule {
   party_name: string | null;
   memo: string | null;
   auto_apply: boolean;
+  /** Switched off for now: it keeps its place and does nothing. */
+  paused: boolean;
   row_version: number;
   applied_count: number;
 }
@@ -42,7 +44,8 @@ export interface RuleSuggestion {
   name: string;
   row_version: number;
   auto_apply: boolean;
-  account_id: string;
+  /** Null in the preview of a rule with no account yet. */
+  account_id: string | null;
   tax_code: string | null;
   party_id: string | null;
   memo: string | null;

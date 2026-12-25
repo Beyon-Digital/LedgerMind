@@ -7,7 +7,12 @@
 import { useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MoreHorizontal } from "@finops/ui/icons";
-import { formatAmount, type PaymentSuggestion } from "@finops/api-client";
+import {
+  BANK_LINE_SORTS,
+  formatAmount,
+  sortParams,
+  type PaymentSuggestion,
+} from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
@@ -45,10 +50,11 @@ import {
   BulkBar,
   exportRows,
   inWords,
+  keepWhileSorting,
   ListTable,
   ListTools,
-  moneyOrder,
   SortReach,
+  useListOrder,
   useListSelection,
   useListView,
   useSortedRows,
@@ -57,6 +63,7 @@ import {
   type BulkOutcome,
   type ListColumn,
 } from "../common/list";
+import { runKeys } from "../payment-runs/parts";
 import { accountSummaries, listKeys, reviewQueue, type ReviewLine } from "../lists/api";
 import { resultOf, searchAccounts } from "../suite/api";
 import { fetchMatch, fetchSession, matchCommitPayload, matchConfirmPayload } from "./bankingLib";
@@ -335,7 +342,7 @@ function LineActions({
   const name = lineName(line);
   const ruled = ruleOf(line) !== null;
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <div className="flex flex-wrap items-center gap-2 md:justify-end">
       {line.recorded_entry || paymentOf(line) ? (
         <Button
           variant="ghost"
@@ -430,7 +437,7 @@ function lineColumns(
       id: "line",
       label: "Line",
       lead: true,
-      sortBy: lineName,
+      sortBy: "server",
       csv: [
         { label: "Payee", value: (line) => line.payee },
         { label: "Description", value: (line) => line.description },
@@ -450,14 +457,14 @@ function lineColumns(
     {
       id: "date",
       label: "Date",
-      sortBy: (line) => line.booking_date,
+      sortBy: "server",
       csv: [{ label: "Date", value: (line) => line.booking_date }],
       cell: (line) => <span className="whitespace-nowrap">{shortDate(line.booking_date)}</span>,
     },
     {
       id: "account",
       label: "Bank account",
-      sortBy: (line) => line.bank_account_name,
+      sortBy: "server",
       csv: [{ label: "Bank account", value: (line) => line.bank_account_name }],
       cell: (line) => line.bank_account_name,
     },
@@ -476,7 +483,7 @@ function lineColumns(
       label: "Amount",
       numeric: true,
       phone: "end",
-      sortBy: (line) => moneyOrder(line.amount, line.currency),
+      sortBy: "server",
       csv: [
         { label: "Amount", value: (line) => line.amount },
         { label: "Currency", value: (line) => line.currency },
@@ -647,8 +654,12 @@ export function ReviewQueuePage(): React.JSX.Element {
     staleTime: stale.overview,
     queryFn: ({ signal }) => accountSummaries({ signal }),
   });
+  const sorting = useListOrder();
+  const order = sortParams(BANK_LINE_SORTS, sorting[0]);
+  const key = [...listKeys.reviewQueue(tenant), account, order];
   const queue = useInfiniteQuery({
-    queryKey: [...listKeys.reviewQueue(tenant), account],
+    queryKey: key,
+    placeholderData: keepWhileSorting(key),
     staleTime: stale.feed,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
@@ -657,6 +668,7 @@ export function ReviewQueuePage(): React.JSX.Element {
           bank_account_id: account === ALL ? undefined : account,
           cursor: pageParam,
           limit: 50,
+          ...order,
         },
         { signal },
       ),
@@ -669,6 +681,7 @@ export function ReviewQueuePage(): React.JSX.Element {
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
       queryClient.invalidateQueries({ queryKey: [...workspaceKeys.tenant(tenant), "money-out"] }),
+      queryClient.invalidateQueries({ queryKey: runKeys.all(tenant) }),
       invalidateLedgerWrites(queryClient, tenant),
       invalidateMoneyInWrites(queryClient, tenant),
     ]);
@@ -684,6 +697,7 @@ export function ReviewQueuePage(): React.JSX.Element {
   );
   const view = useListView<ReviewLine>({
     list: "bank-review",
+    order: sorting,
     columns: lineColumns(setPending, refresh, ruleAccounts),
     filters: { account: account === ALL ? "" : account },
     onFilters: (filters) => chooseAccount(filters.account || ALL),
@@ -759,7 +773,7 @@ export function ReviewQueuePage(): React.JSX.Element {
           rowId={lineId}
           rowName={lineTitle}
           selection={selection}
-          busy={loadingAll}
+          busy={loadingAll || queue.isPlaceholderData}
         />
       )}
       <PaginationLoadMore

@@ -232,6 +232,18 @@ const FirmJoinPage = lazyPage(() =>
 const FirmTeamPage = lazyPage(() =>
   import("../features/firm/FirmTeamPage").then((m) => m.FirmTeamPage),
 );
+const BudgetsPage = lazyPage(() =>
+  import("../features/reports/budgets/BudgetsPage").then((m) => m.BudgetsPage),
+);
+const BudgetEditorPage = lazyPage(() =>
+  import("../features/reports/budgets/BudgetEditorPage").then((m) => m.BudgetEditorPage),
+);
+const ImportsPage = lazyPage(() =>
+  import("../features/migration/ImportsPage").then((m) => m.ImportsPage),
+);
+const ImportPage = lazyPage(() =>
+  import("../features/migration/ImportPage").then((m) => m.ImportPage),
+);
 const SetupPage = lazyPage(() => import("../features/setup/SetupPage").then((m) => m.SetupPage));
 const ChartSetupPage = lazyPage(() =>
   import("../features/setup/ChartSetupPage").then((m) => m.ChartSetupPage),
@@ -331,6 +343,10 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
     if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
     return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
   }
+  const clientImport = path.match(/^\/app\/setup\/import\/([^/]+)$/);
+  if (clientImport) return <ImportPage importId={decodeURIComponent(clientImport[1] ?? "")} />;
+  const budget = path.match(/^\/app\/tools\/reports\/budgets\/(?!new$)([^/]+)$/);
+  if (budget) return <BudgetEditorPage budgetId={decodeURIComponent(budget[1] ?? "")} />;
   const paymentRun = path.match(/^\/app\/money\/payments\/runs\/(?!new$)([^/]+)$/);
   if (paymentRun) return <PaymentRunPage runId={decodeURIComponent(paymentRun[1] ?? "")} />;
   const sending = path.match(/^\/app\/money\/invoices\/([^/]+)\/send$/);
@@ -433,6 +449,8 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <SetupPage />;
     case "/app/setup/chart":
       return <ChartSetupPage />;
+    case "/app/setup/import":
+      return <ImportsPage />;
     case "/app/setup/opening":
       return <OpeningPage />;
     case "/app/sales/recurring":
@@ -513,6 +531,10 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <AccountsPage />;
     case "/app/tools/reports":
       return <ReportsPage />;
+    case "/app/tools/reports/budgets":
+      return <BudgetsPage />;
+    case "/app/tools/reports/budgets/new":
+      return <BudgetEditorPage budgetId={null} />;
     case "/app/tools/inventory":
       return <InventoryPage />;
     case "/app/tools/inventory/warehouses":

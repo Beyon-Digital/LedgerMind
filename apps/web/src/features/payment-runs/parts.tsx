@@ -13,6 +13,7 @@ export const runKeys = {
   all: (tenant: string) => [...workspaceKeys.tenant(tenant), "payment-runs"] as const,
   candidates: (tenant: string) => [...runKeys.all(tenant), "candidates"] as const,
   list: (tenant: string) => [...runKeys.all(tenant), "list"] as const,
+  waiting: (tenant: string) => [...runKeys.all(tenant), "waiting"] as const,
   run: (tenant: string, runId: string) => [...runKeys.all(tenant), "run", runId] as const,
 };
 

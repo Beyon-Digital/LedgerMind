@@ -56,6 +56,7 @@ let stages: number;
 let responses: Record<string, () => Response>;
 let stagedRows: unknown[];
 let assumptions: string[];
+let postedByRules: number;
 
 beforeEach(() => {
   clearWorkspace();
@@ -69,6 +70,7 @@ beforeEach(() => {
   stages = 0;
   stagedRows = [];
   assumptions = [];
+  postedByRules = 0;
   responses = {};
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   configureClientEnvironment({
@@ -93,7 +95,10 @@ beforeEach(() => {
         });
       }
       if (path.endsWith("/reads/banking/get_import"))
-        return json({ ok: true, data: { import_id: "import-1", assumptions } });
+        return json({
+          ok: true,
+          data: { import_id: "import-1", assumptions, posted_by_rules: postedByRules },
+        });
       if (path.endsWith("/reads/banking/list_staged_rows"))
         return json({ ok: true, data: { items: stagedRows, next_cursor: null } });
       const command = /\/commands\/([^/]+)$/.exec(path)?.[1];
@@ -350,6 +355,19 @@ describe("ImportDialog: review before commit", () => {
     expect(command("banking.import.commit")!.payload).toEqual({ import_id: "import-1" });
     expect(await screen.findByText("2 lines committed from march.csv")).toBeInTheDocument();
     expect(screen.getByText("1 row unreadable, skipped")).toBeInTheDocument();
+    expect(screen.queryByText(/posted by your bank rules/)).toBeNull();
+  });
+
+  it("says how many lines the rules posted, once the commit answered", async () => {
+    responses["banking.import.commit"] = () => {
+      postedByRules = 1;
+      return ok({ committed: 2, deduplicated: 0, malformed: 0 });
+    };
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await reachReview(user);
+    await user.click(within(dialog).getByRole("button", { name: "Commit 2 lines" }));
+    expect(await screen.findByText("1 line posted by your bank rules")).toBeVisible();
   });
 
   it("keeps the review and shows an inline error when the commit is denied", async () => {

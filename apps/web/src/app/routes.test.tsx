@@ -39,6 +39,9 @@ describe("routes", () => {
     ["/app/money/payments/runs/run-1", "Payment run"],
     ["/app/money/bank/rules/new", "New rule"],
     ["/app/tools/contacts", "Contacts"],
+    ["/app/tools/reports/budgets", "Budgets"],
+    ["/app/setup/import", "Import books"],
+    ["/app/tools/reports/budgets/new", "New budget"],
   ])(
     "has a screen at %s",
     async (address, title) => {

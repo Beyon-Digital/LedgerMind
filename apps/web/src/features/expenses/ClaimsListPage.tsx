@@ -1,6 +1,12 @@
 import { useMemo, useState } from "react";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { commandIdempotencyKey, formatAmount, type ExecutionResult } from "@finops/api-client";
+import {
+  CLAIM_SORTS,
+  commandIdempotencyKey,
+  formatAmount,
+  sortParams,
+  type ExecutionResult,
+} from "@finops/api-client";
 import { Plus } from "@finops/ui/icons";
 
 import { PageHeader } from "@finops/ui";
@@ -25,13 +31,11 @@ import { queryError } from "../../lib/ui-hooks";
 import {
   BulkBar,
   exportRows,
+  keepWhileSorting,
   ListTable,
   ListTools,
-  moneyOrder,
-  SortReach,
   useListSelection,
   useListView,
-  useSortedRows,
   type BulkAction,
   type ListColumn,
 } from "../common/list";
@@ -81,7 +85,7 @@ const COLUMNS: ListColumn<ClaimRow>[] = [
     id: "claimant",
     label: "Claimant",
     lead: true,
-    sortBy: (claim) => claim.employee_name,
+    sortBy: "server",
     csv: [{ label: "Claimant", value: (claim) => claim.employee_name }],
     cell: (claim) => (
       <span className="flex min-w-0 items-center gap-3">
@@ -100,21 +104,21 @@ const COLUMNS: ListColumn<ClaimRow>[] = [
   {
     id: "reference",
     label: "Reference",
-    sortBy: (claim) => claim.claim_reference,
+    sortBy: "server",
     csv: [{ label: "Reference", value: (claim) => claim.claim_reference }],
     cell: (claim) => <span className="whitespace-nowrap">{claim.claim_reference}</span>,
   },
   {
     id: "date",
     label: "Date",
-    sortBy: (claim) => claim.report_date,
+    sortBy: "server",
     csv: [{ label: "Date", value: (claim) => claim.report_date.slice(0, 10) }],
     cell: (claim) => <span className="whitespace-nowrap">{claimDate(claim.report_date)}</span>,
   },
   {
     id: "status",
     label: "Status",
-    sortBy: (claim) => Object.keys(LIFECYCLE_LABELS).indexOf(claim.lifecycle),
+    sortBy: "server",
     csv: [{ label: "Status", value: statusWords }],
     cell: (claim) => <Badge tone={badgeTone(claim.lifecycle)}>{statusWords(claim)}</Badge>,
   },
@@ -123,7 +127,7 @@ const COLUMNS: ListColumn<ClaimRow>[] = [
     label: "Amount",
     numeric: true,
     phone: "end",
-    sortBy: (claim) => moneyOrder(claim.personal_total, claim.currency),
+    sortBy: "server",
     csv: [
       { label: "Amount", value: (claim) => claim.personal_total },
       { label: "Card amount", value: (claim) => claim.card_total },
@@ -257,25 +261,6 @@ export function ClaimsListPage(): React.JSX.Element {
   const [claimant, setClaimant] = useState<EmployeeOption | null>(null);
   const filter = { lifecycle: status === "ALL" ? "" : status, employeePartyId: claimant?.id ?? "" };
 
-  const claims = useInfiniteQuery({
-    queryKey: expenseKeys.claimList(filter),
-    initialPageParam: null as string | null,
-    queryFn: ({ pageParam }) =>
-      listClaims({
-        lifecycle: filter.lifecycle,
-        employee_party_id: filter.employeePartyId,
-        limit: PAGE_SIZE,
-        cursor: pageParam,
-      }),
-    getNextPageParam: (last) => last.next_cursor,
-    retry: false,
-  });
-
-  const queryClient = useQueryClient();
-  const loaded = useMemo(
-    () => claims.data?.pages.flatMap((page) => page.items) ?? [],
-    [claims.data],
-  );
   const view = useListView<ClaimRow>({
     list: "claims",
     columns: COLUMNS,
@@ -291,7 +276,26 @@ export function ClaimsListPage(): React.JSX.Element {
       );
     },
   });
-  const { rows, loadingAll, partial } = useSortedRows(view, loaded, claims);
+  const order = sortParams(CLAIM_SORTS, view.sort);
+  const key = [...expenseKeys.claimList(filter), order];
+  const claims = useInfiniteQuery({
+    queryKey: key,
+    placeholderData: keepWhileSorting(key),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      listClaims({
+        lifecycle: filter.lifecycle,
+        employee_party_id: filter.employeePartyId,
+        limit: PAGE_SIZE,
+        cursor: pageParam,
+        ...order,
+      }),
+    getNextPageParam: (last) => last.next_cursor,
+    retry: false,
+  });
+
+  const queryClient = useQueryClient();
+  const rows = useMemo(() => claims.data?.pages.flatMap((page) => page.items) ?? [], [claims.data]);
   const selection = useListSelection(rows.map(claimId));
   const actions = useClaimActions();
   const filtered = filter.lifecycle !== "" || filter.employeePartyId !== "";
@@ -364,15 +368,14 @@ export function ClaimsListPage(): React.JSX.Element {
             rowId={claimId}
             rowName={claimTitle}
             selection={selection}
-            busy={loadingAll}
+            busy={claims.isPlaceholderData}
           />
           <PaginationLoadMore
             hasMore={claims.hasNextPage}
-            pending={claims.isFetchingNextPage || loadingAll}
+            pending={claims.isFetchingNextPage}
             onLoadMore={() => void claims.fetchNextPage()}
             label="Show more"
           />
-          {partial ? <SortReach count={rows.length} /> : null}
           <BulkBar
             rows={rows}
             selection={selection}

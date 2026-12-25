@@ -10,6 +10,7 @@ import type {
   UuidString,
 } from "./finance-v2.generated";
 import { rawRequest, requestJson } from "./http";
+import { recordedResult } from "./receipt";
 import type { CallOptions } from "./http";
 
 /** `CASH` is money itself; the others are the statement's sections. */
@@ -213,11 +214,13 @@ export const reports = {
     key: string,
     options: CallOptions = {},
   ): Promise<void> => {
-    await financeV2Api.commandWithRecovery(
-      "reporting.cash_flow.classify",
-      { ...input },
-      key,
-      options,
+    recordedResult(
+      await financeV2Api.commandWithRecovery(
+        "reporting.cash_flow.classify",
+        { ...input },
+        key,
+        options,
+      ),
     );
   },
 

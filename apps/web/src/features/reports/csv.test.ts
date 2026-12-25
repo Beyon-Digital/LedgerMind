@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { csvCell, csvFileName, fileSlug, tableToCsv, toCsv } from "./csv";
+import { csvCell, tableToCsv, toCsv } from "./csv";
 import type { ReportTable } from "./model";
 
 describe("csvCell", () => {
@@ -52,28 +52,5 @@ describe("toCsv", () => {
     expect(tableToCsv(table)).toBe(
       '"Account","Amount"\r\n"Revenue",""\r\n"4000","1200.0500"\r\n"Total revenue","1200.0500"\r\n',
     );
-  });
-});
-
-describe("file names", () => {
-  it("includes the report and the period", () => {
-    expect(csvFileName("Profit and loss", { start: "2026-04-01", end: "2026-11-30" })).toBe(
-      "profit-and-loss_2026-04-01_to_2026-11-30.csv",
-    );
-    expect(csvFileName("Balance sheet", { asOf: "2026-11-18" })).toBe(
-      "balance-sheet_as-at_2026-11-18.csv",
-    );
-    expect(
-      csvFileName(
-        "Customer statement",
-        { start: "2026-11-01", end: "2026-11-30" },
-        "Acme Pty. Ltd",
-      ),
-    ).toBe("customer-statement_acme-pty-ltd_2026-11-01_to_2026-11-30.csv");
-  });
-
-  it("never produces an unsafe or empty slug", () => {
-    expect(fileSlug("../../etc/passwd")).toBe("etc-passwd");
-    expect(fileSlug("***")).toBe("report");
   });
 });

@@ -2,6 +2,7 @@
 //! saved. Columns and views are remembered per workspace on this device.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { hashKey, type QueryKey } from "@tanstack/react-query";
 
 import {
   readList,
@@ -37,11 +38,23 @@ const same = (a: Record<string, string>, b: Record<string, string>): boolean =>
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((id) => b.includes(id));
 
+export type ListOrderState = readonly [ListSort | null, (sort: ListSort | null) => void];
+
+export const useListOrder = (): ListOrderState => useState<ListSort | null>(null);
+
+/** Keeps the rows on screen while the same list is asked for in another order,
+ * the last part of its key. Any other change starts empty. */
+export const keepWhileSorting =
+  (key: QueryKey) =>
+  <Data>(data: Data | undefined, query?: { queryKey: QueryKey }): Data | undefined =>
+    query && hashKey(query.queryKey.slice(0, -1)) === hashKey(key.slice(0, -1)) ? data : undefined;
+
 export function useListView<Row>({
   list,
   columns,
   filters = {},
   onFilters,
+  order,
 }: {
   /** The list's own name in storage. */
   list: string;
@@ -49,10 +62,13 @@ export function useListView<Row>({
   /** The filters and search on screen; empty text is "not set". */
   filters?: Record<string, string>;
   onFilters?: (filters: Record<string, string>) => void;
+  /** `useListOrder()`, for a list whose columns need its own rows. */
+  order?: ListOrderState;
 }): ListViewState<Row> {
   const tenant = useActiveTenant();
   const [remembered, setRemembered] = useState<RememberedList>(() => readList(tenant, list));
-  const [sort, setSort] = useState<ListSort | null>(null);
+  const own = useListOrder();
+  const [sort, setSort] = order ?? own;
   const hidden =
     remembered.hidden ??
     columns.filter((column) => column.defaultHidden).map((column) => column.id);
@@ -110,8 +126,8 @@ export interface PagedRows {
   fetchNextPage: () => unknown;
 }
 
-/** The rows in the order chosen. The server pages in its own order and cannot
- * be asked for another, so an order only means something over the whole list:
+/** The rows in the order chosen. A column the server orders by needs nothing
+ * more. For any other, an order only means something over the whole list, so
  * choosing one loads the rest first, up to `SORT_LIMIT` rows. */
 export function useSortedRows<Row>(
   view: ListViewState<Row>,
@@ -126,7 +142,9 @@ export function useSortedRows<Row>(
 } {
   const { sort, columns } = view;
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = list;
-  const wantsMore = sort !== null && hasNextPage && !isError && rows.length < SORT_LIMIT;
+  const here =
+    sort !== null && columns.find((column) => column.id === sort.column)?.sortBy !== "server";
+  const wantsMore = here && hasNextPage && !isError && rows.length < SORT_LIMIT;
   const next = useCallback(() => void fetchNextPage(), [fetchNextPage]);
   useEffect(() => {
     if (wantsMore && !isFetchingNextPage) next();
@@ -135,6 +153,6 @@ export function useSortedRows<Row>(
   return {
     rows: sorted,
     loadingAll: wantsMore,
-    partial: sort !== null && hasNextPage && !wantsMore,
+    partial: here && hasNextPage && !wantsMore,
   };
 }

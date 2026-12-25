@@ -28,6 +28,7 @@ const rule = (over: Record<string, unknown> = {}) => ({
   party_name: null,
   memo: null,
   auto_apply: false,
+  paused: false,
   row_version: 3,
   applied_count: 4,
   ...over,
@@ -86,14 +87,14 @@ describe("the rules list", () => {
   it("lists rules first to last, what each does, and which post on their own", async () => {
     world();
     mount(<RulesPage />);
-    const list = await screen.findByRole("list", { name: "Rules that are on" });
+    const list = await screen.findByRole("list", { name: "Rules, first to last" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent(
       "1Bank chargesMoney out contains “charges” · 500.00 or lessTo Bank fees · Used 4 times",
     );
     expect(rows[0]).not.toHaveTextContent("Posts on its own");
     expect(rows[1]).toHaveTextContent("Posts on its own");
-    // Nothing has been turned off, so there is no choice to make.
+    // Nothing has been removed, so there is no choice to make.
     expect(screen.queryByRole("radiogroup", { name: "Rules" })).toBeNull();
   });
 
@@ -106,21 +107,21 @@ describe("the rules list", () => {
     expect(screen.getByRole("button", { name: "Move Rent up" })).toBeDisabled();
     expect(server.commands()).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Save order" }));
-    await screen.findByRole("list", { name: "Rules that are on" });
+    await screen.findByRole("list", { name: "Rules, first to last" });
     expect(server.commands().map((c) => [c.name, c.body!.payload])).toEqual([
       ["banking.rule.reorder", { rule_ids: ["r2", "r1"] }],
     ]);
   });
 
-  it("turns a rule off at the version on screen, after a yes", async () => {
+  it("removes a rule at the version on screen, after a yes", async () => {
     const server = world();
     const user = userEvent.setup();
     mount(<RulesPage />);
     await user.click(await screen.findByRole("button", { name: "More for Bank charges" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Turn off" }));
-    const dialog = await screen.findByRole("dialog", { name: "Turn off Bank charges?" });
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove Bank charges?" });
     expect(server.commands()).toHaveLength(0);
-    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(server.commands("banking.rule.archive")[0]!.body!.payload).toEqual({
       rule_id: "r1",
@@ -128,12 +129,59 @@ describe("the rules list", () => {
     });
   });
 
-  it("starts a new rule from one that was turned off", async () => {
+  it("switches a rule off and on in its place", async () => {
+    let paused = false;
+    const server = world({
+      extra: (call) => {
+        if (call.name === "banking/list_rules" && call.url.searchParams.get("status") === "ACTIVE")
+          return data({ items: [rule({ paused, row_version: paused ? 4 : 3 }), second] });
+        if (call.name === "banking.rule.set_paused") {
+          paused = call.body!.payload!.paused as boolean;
+          return done({ rule_id: "r1" });
+        }
+        return undefined;
+      },
+    });
+    const user = userEvent.setup();
+    mount(<RulesPage />);
+    const flip = await screen.findByRole("switch", { name: "Bank charges" });
+    expect(flip).toBeChecked();
+    await user.click(flip);
+    await waitFor(() => expect(flip).toBeEnabled());
+    expect(flip).not.toBeChecked();
+    const row = flip.closest("li")!;
+    expect(row).toHaveTextContent("1Bank chargesOff");
+    await user.click(flip);
+    await waitFor(() => expect(flip).toBeChecked());
+    expect(server.commands().map((c) => [c.name, c.body!.payload])).toEqual([
+      ["banking.rule.set_paused", { rule_id: "r1", expected_version: 3, paused: true }],
+      ["banking.rule.set_paused", { rule_id: "r1", expected_version: 4, paused: false }],
+    ]);
+  });
+
+  it("says whose entries they will be before a rule that posts on its own is switched on", async () => {
+    const server = world({ active: [rule(), { ...second, paused: true }] });
+    const user = userEvent.setup();
+    mount(<RulesPage />);
+    await user.click(await screen.findByRole("switch", { name: "Rent" }));
+    const dialog = await screen.findByRole("dialog", { name: "Switch on Rent?" });
+    expect(dialog).toHaveTextContent("each entry is recorded as yours");
+    expect(server.commands()).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: "Switch on" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.commands()[0]!.body!.payload).toEqual({
+      rule_id: "r2",
+      expected_version: 1,
+      paused: false,
+    });
+  });
+
+  it("starts a new rule from one that was removed", async () => {
     world({ archived: [off] });
     const user = userEvent.setup();
     mount(<RulesPage />);
-    await user.click(await screen.findByRole("radio", { name: /Off/ }));
-    await user.click(await screen.findByRole("button", { name: "Turn on Old fees" }));
+    await user.click(await screen.findByRole("radio", { name: /Removed/ }));
+    await user.click(await screen.findByRole("button", { name: "Use Old fees again" }));
     expect(window.location.pathname + window.location.search).toBe(
       "/app/money/bank/rules/new?from=r9",
     );
@@ -146,22 +194,25 @@ describe("the rule editor", () => {
     const user = userEvent.setup();
     at("/app/money/bank/rules/new");
     mount(<RuleEditorPage mode="new" />);
-    expect(screen.getByText("Fill in the text and the account.")).toBeVisible();
+    expect(screen.getByText("Fill in the text to look for.")).toBeVisible();
     await user.type(screen.getByRole("textbox", { name: /Text to look for/ }), "charges");
-    await user.click(screen.getByRole("combobox", { name: /^Account/ }));
-    await user.click(await screen.findByRole("option", { name: /Bank fees/ }));
+    // Shown before an account is chosen: it changes no match.
     const preview = await screen.findByRole("list", { name: "Matching lines" });
     expect(preview).toHaveTextContent("NEFT charges");
     expect(preview).toHaveTextContent("₹9,99,99,99,99,99,99,99,99,999.1234");
     expect(screen.getByText("1 of 12 lines to review")).toBeVisible();
     const asked = server.reads("banking/preview_rules").at(-1)!.url.searchParams;
     expect(asked.get("rule_id")).toBeNull();
-    expect(JSON.parse(asked.get("candidate")!)).toMatchObject({
-      rule_id: null,
+    expect(JSON.parse(asked.get("candidate")!)).toEqual({
+      direction: "OUT",
+      text_op: "CONTAINS",
       text_value: "charges",
-      account_id: "a1",
-      auto_apply: false,
+      amount_min: null,
+      amount_max: null,
+      bank_account_id: null,
     });
+    await user.click(screen.getByRole("combobox", { name: /^Account/ }));
+    await user.click(await screen.findByRole("option", { name: /Bank fees/ }));
 
     await user.click(screen.getByRole("button", { name: "Save rule" }));
     expect(await screen.findByText("Name this rule.")).toBeVisible();

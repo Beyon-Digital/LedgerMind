@@ -6,6 +6,7 @@
 import { financeV2Api } from "./finance-v2";
 import type { UuidString } from "./finance-v2.generated";
 import type { CallOptions } from "./http";
+import { recordedResult } from "./receipt";
 
 export interface PausableBankRule {
   rule_id: UuidString;
@@ -33,5 +34,5 @@ export async function setBankRulePaused(
     key,
     options,
   );
-  return done.receipt.result as unknown as PausableBankRule;
+  return recordedResult<PausableBankRule>(done);
 }

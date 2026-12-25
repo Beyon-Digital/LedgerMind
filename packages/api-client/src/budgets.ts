@@ -16,6 +16,7 @@ import type {
 } from "./finance-v2.generated";
 import { requestJson } from "./http";
 import type { CallOptions } from "./http";
+import { recordedResult } from "./receipt";
 import { readReport, type ReportFileTable } from "./reports";
 
 /** The most accounts one budget holds. */
@@ -251,7 +252,7 @@ async function run(
     key,
     options,
   );
-  return done.receipt.result as unknown as BudgetSummary;
+  return recordedResult<BudgetSummary>(done);
 }
 
 const linesJson = (lines: readonly BudgetLineInput[]): JsonValue =>

@@ -39,6 +39,7 @@ import { Link, navigate } from "../../lib/router";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { ApplyTemplate, useOfferedTemplates } from "./ApplyTemplate";
 import { PAGE, setupHref, setupKeys, setupRefusal, useAttempt } from "./api";
+import { IMPORTS_HREF } from "../migration/api";
 import { LoadFailed, Loading } from "./parts";
 
 const TITLE = "Setup";
@@ -204,7 +205,19 @@ export function SetupPage(): React.JSX.Element {
           onRetry={() => void checklist.refetch()}
         />
       ) : (
-        <Checklist checklist={checklist.data} />
+        <>
+          <Checklist checklist={checklist.data} />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-text-2">Moving from Tally, Zoho Books or QuickBooks?</p>
+            <Link
+              href={IMPORTS_HREF}
+              data-slot="button"
+              className={buttonVariants({ variant: "secondary", size: "compact" })}
+            >
+              Import books
+            </Link>
+          </div>
+        </>
       )}
       <Dialog open={applying} onOpenChange={setApplying}>
         <DialogContent title="Apply a template" onCloseAutoFocus={opener.restore}>

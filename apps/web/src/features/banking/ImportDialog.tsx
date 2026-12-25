@@ -457,6 +457,9 @@ export function ImportDialog({
                 ? `${plural(committed.committed, "line", "lines")} committed from ${file?.name ?? "the file"}`
                 : `Lines committed from ${file?.name ?? "the file"}`}
             </p>
+            {committed?.postedByRules ? (
+              <p>{`${plural(committed.postedByRules, "line", "lines")} posted by your bank rules`}</p>
+            ) : null}
             {committed?.deduplicated ? (
               <p className="text-text-2">
                 {plural(committed.deduplicated, "line", "lines")} already imported, skipped

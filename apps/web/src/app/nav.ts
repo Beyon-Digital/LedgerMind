@@ -115,6 +115,7 @@ export const SECTIONS: Section[] = [
   ]),
   section("reports", "Reports", "reports", [
     { label: "Reports", href: "/app/tools/reports" },
+    { label: "Budgets", href: "/app/tools/reports/budgets" },
     { label: "Cash flow forecast", href: "/app/tools/treasury" },
     { label: "Group reporting", href: "/app/tools/group" },
   ]),
@@ -293,6 +294,7 @@ export function searchablePages(sections = SECTIONS): SearchEntry[] {
         ["Data and API", settingsHref("data"), "export backup API keys webhooks"],
         ["Appearance", settingsHref("appearance"), "theme dark light"],
         ["Audit log", settingsHref("audit"), "trail approvals"],
+        ["Import books", "/app/setup/import", "Tally Zoho Books QuickBooks migrate move opening"],
       ] as const
     ).map(([label, href, keywords]) => ({
       label,

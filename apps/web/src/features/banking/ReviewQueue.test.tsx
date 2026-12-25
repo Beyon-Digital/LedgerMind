@@ -462,6 +462,21 @@ describe("a line a bank rule covers", () => {
   }, 30_000);
 });
 
+describe("the order of the lines", () => {
+  it("comes from the server, except for suggestions, which are ordered here", async () => {
+    const server = world([line()]);
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    const sort = async (name: string) =>
+      user.click(within(await screen.findByRole("columnheader", { name })).getByRole("button"));
+    const asked = () => server.reads("banking/review_queue").map((c) => c.url.searchParams);
+    await sort("Bank account");
+    await waitFor(() => expect(asked().at(-1)!.get("sort")).toBe("account"));
+    await sort("Suggestion");
+    expect(asked().some((params) => params.get("sort") === "suggestion")).toBe(false);
+  });
+});
+
 describe("a line that is an exported payment", () => {
   const paid = () =>
     suggested({

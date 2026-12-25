@@ -58,6 +58,16 @@ export function formatDay(value: string): string {
   return `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]} ${match[1]}`;
 }
 
+/** A period that is one calendar month is `Apr 2026`; any other is its dates. */
+export function formatMonth(start: string, end: string): string {
+  const from = ISO_DATE.exec(start);
+  if (!from || !isValidIsoDate(end)) return start;
+  const [year, month] = [Number(from[1]), Number(from[2])];
+  return start.endsWith("-01") && end === iso(year, month, lastDayOfMonth(year, month))
+    ? `${MONTHS[month - 1]} ${year}`
+    : describeRange({ start, end });
+}
+
 /** `1 Apr 2026 to 30 Nov 2026`. */
 export function describeRange(range: DateRange): string {
   return `${formatDay(range.start)} to ${formatDay(range.end)}`;

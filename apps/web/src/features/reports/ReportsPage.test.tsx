@@ -1,12 +1,17 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
+import { ApiError, configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
+import * as files from "../../lib/save-file";
 import { ReportsPage } from "./ReportsPage";
+import { exportRefusal } from "./words";
 
 const TENANT = "reports-tenant";
 const READS = "/api/v2/finance/reads";
@@ -20,6 +25,7 @@ const forbidden = () =>
 type Handler = (url: URL) => Response | Promise<Response>;
 let handlers: Record<string, Handler>;
 let calls: URL[];
+let bodies: unknown[];
 let client: QueryClient;
 
 const PREFERENCES = {
@@ -57,17 +63,20 @@ beforeEach(() => {
     active_tenant_context: TENANT,
   });
   calls = [];
+  bodies = [];
   handlers = {
     "/api/v1/preferences": () => json(PREFERENCES),
+    "/api/v2/finance/capabilities": () => json({ scope: null }),
     [`${READS}/reporting/income_statement`]: () => ok(INCOME),
   };
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
     getAccessToken: () => "test",
     getTenantId: () => TENANT,
-    fetchImpl: vi.fn(async (input) => {
+    fetchImpl: vi.fn(async (input, init) => {
       const url = new URL(String(input));
       calls.push(url);
+      if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
       const handler = handlers[url.pathname];
       if (!handler) throw new Error(`Unexpected transport call: ${url.pathname}`);
       return handler(url);
@@ -402,60 +411,173 @@ it("shows the no-access message for the spec reads too", async () => {
   expect(await screen.findByText("You don't have access to this report.")).toBeInTheDocument();
 });
 
-const stripBom = (text: string): string => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-
-async function readBlob(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsText(blob);
+/** The file the server made, as the browser was asked to save it. */
+function watchSaves() {
+  const saved: string[] = [];
+  vi.spyOn(files, "saveFile").mockImplementation((name) => {
+    saved.push(name);
   });
+  return saved;
 }
+const fileNamed = (name: string) =>
+  new Response("x", { headers: { "content-disposition": `attachment; filename="${name}"` } });
 
-it("exports the rows on screen as CSV with exact amounts, and prints", async () => {
-  handlers[`${READS}/reporting/income_statement`] = () =>
-    ok({
-      revenue: section("REVENUE", [["4000", '=Sales "core"', "-1200.0500"]], "-1200.0500"),
-      expenses: section("EXPENSES", [["6000", "Rent", "300.0000"]], "300.0000"),
-      net_income: "900.0500",
-    });
-  let blob: Blob | null = null;
-  const createObjectURL = vi.fn((b: Blob) => {
-    blob = b;
-    return "blob:report";
-  });
-  Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
-  let downloadName = "";
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
-    this: HTMLAnchorElement,
-  ) {
-    downloadName = this.download;
-  });
+it("saves the file the server makes for exactly what is on screen, and prints", async () => {
+  const saved = watchSaves();
+  handlers[`${READS}/reporting/export`] = (url) =>
+    fileNamed(`profit-and-loss.${url.searchParams.get("format")}`);
   const print = vi.spyOn(window, "print").mockImplementation(() => {});
-
   mount();
   await screen.findByRole("table", { name: "Profit and loss" });
   fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-
-  expect(downloadName).toBe("profit-and-loss_2026-11-01_to_2026-11-30.csv");
-  const csv = stripBom(await readBlob(blob!));
-  expect(csv).toBe(
-    [
-      '"Account","Name","Amount"',
-      '"Revenue","",""',
-      `"4000","'=Sales ""core""","-1200.0500"`,
-      '"","Total revenue","-1200.0500"',
-      '"Expenses","",""',
-      '"6000","Rent","300.0000"',
-      '"","Total expenses","300.0000"',
-      '"","Net income","900.0500"',
-      "",
-    ].join("\r\n"),
-  );
-
+  await waitFor(() => expect(saved).toEqual(["profit-and-loss.csv"]));
+  fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
+  await waitFor(() => expect(saved).toEqual(["profit-and-loss.csv", "profit-and-loss.pdf"]));
+  expect(Object.fromEntries(lastCall("export").searchParams)).toEqual({
+    report: "income_statement",
+    start: "2026-11-01",
+    end: "2026-11-30",
+    format: "pdf",
+  });
   fireEvent.click(screen.getByRole("button", { name: "Print" }));
   expect(print).toHaveBeenCalledTimes(1);
+});
+
+it("offers a CSV when the PDF cannot draw a name, and forgets it on another report", async () => {
+  const saved = watchSaves();
+  handlers[`${READS}/reporting/balance_sheet`] = () => ok({});
+  handlers[`${READS}/reporting/export`] = (url) =>
+    url.searchParams.get("format") === "pdf"
+      ? json({ error: { code: "FORBIDDEN", reason: "unsupported_glyphs:\u0906" } }, 403)
+      : fileNamed("profit-and-loss.csv");
+  mount();
+  await screen.findByRole("table", { name: "Profit and loss" });
+  fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    "A name in this report uses letters the PDF can’t draw. A CSV can hold them.",
+  );
+  fireEvent.click(within(alert).getByRole("button", { name: "Export CSV" }));
+  await waitFor(() => expect(saved).toEqual(["profit-and-loss.csv"]));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("says how to make a file that is too large, and who may not export", () => {
+  const error = (reason: string) => new ApiError(403, "forbidden", reason, "FORBIDDEN");
+  expect(exportRefusal(error("export_too_large:max:10000"))).toBe(
+    "This report has more than 10,000 rows. Choose a shorter period.",
+  );
+  expect(exportRefusal(error("nothing_to_export"))).toMatch(/nothing in this report/);
+  expect(exportRefusal(error("capability:report:export"))).toBe(
+    "Your role here can’t export reports.",
+  );
+});
+
+const CASH_FLOW = JSON.parse(
+  readFileSync(
+    resolve(process.cwd(), "../core/tests/fixtures/report_tables/cash_flow.json"),
+    "utf8",
+  ),
+).pages[0];
+
+it("draws the cash flow, says its basis, and moves an account nobody placed", async () => {
+  let sent: unknown = null;
+  handlers["/api/v2/finance/capabilities"] = () =>
+    json({ scope: { role: "FINANCE_MANAGER", granted_capabilities: ["period:close"] } });
+  handlers[`${READS}/reporting/cash_flow`] = () =>
+    ok({
+      ...CASH_FLOW,
+      reconciles: false,
+      defaulted_accounts: [
+        {
+          account_id: "a-1500",
+          account_number: "1500",
+          account_name: "Machine",
+          cash_class: "INVESTING",
+          source: "OTHER_BALANCE",
+        },
+      ],
+    });
+  handlers["/api/v2/finance/commands/reporting.cash_flow.classify"] = () =>
+    json({ receipt: { state: "SUCCEEDED", result: {} }, effects: [] });
+  mount();
+  await chooseReport("Cash flow");
+  expect(await screen.findByRole("table", { name: "Cash flow" })).toBeInTheDocument();
+  expect(screen.getByText("By accounting date, in the books’ currency")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("These books do not balance");
+  expect(screen.getByText("Investing activities · Nothing says otherwise")).toBeInTheDocument();
+
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Move 1500 Machine" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "1500 Machine" }));
+  expect(dialog.getByText("This changes every period, past ones too.")).toBeVisible();
+  await user.click(dialog.getByRole("combobox", { name: "Shown under" }));
+  await user.click(await screen.findByRole("option", { name: "Operating activities" }));
+  handlers["/api/v2/finance/commands/reporting.cash_flow.classify"] = () => {
+    sent = bodies.at(-1);
+    return json({ receipt: { state: "SUCCEEDED", result: {} }, effects: [] });
+  };
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sent).toMatchObject({ payload: { account_id: "a-1500", cash_class: "OPERATING" } });
+});
+
+const BUDGET = JSON.parse(
+  readFileSync(
+    resolve(process.cwd(), "../core/tests/fixtures/report_tables/budget_vs_actual.json"),
+    "utf8",
+  ),
+).pages[0];
+
+it("compares the budget in force with the books, over the periods chosen", async () => {
+  const summary = (over: object) => ({
+    budget_id: "b-old",
+    name: "Old plan",
+    fiscal_year: "FY25",
+    status: "RETIRED",
+    ...over,
+  });
+  handlers[`${READS}/reporting/list_budgets`] = () =>
+    ok({
+      items: [
+        summary({}),
+        summary({ budget_id: "b-1", name: "Plan", fiscal_year: "FY26", status: "ACTIVE" }),
+      ],
+    });
+  handlers[`${READS}/reporting/budget_vs_actual`] = () => ok({ ...BUDGET, budget_id: "b-1" });
+  handlers[`${READS}/reporting/get_budget`] = () =>
+    ok({
+      periods: [
+        { start: "2026-04-01", end: "2026-04-30" },
+        { start: "2026-05-01", end: "2026-05-31" },
+      ],
+    });
+  handlers[`${READS}/reporting/export`] = () => fileNamed("budget.csv");
+  const saved = watchSaves();
+  mount();
+  await chooseReport("Budget against actual");
+  expect(await screen.findByRole("table", { name: "Budget against actual" })).toBeInTheDocument();
+  expect(lastCall("budget_vs_actual").searchParams.get("budget_id")).toBe("b-1");
+  expect(screen.getAllByText(/^(Favourable|Unfavourable|On budget)$/).length).toBeGreaterThan(0);
+  await choose("From", "May 2026");
+  await waitFor(() =>
+    expect(lastCall("budget_vs_actual").searchParams.get("from_period")).toBe("2"),
+  );
+  await waitFor(() => expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+  await waitFor(() => expect(saved).toEqual(["budget.csv"]));
+  expect(Object.fromEntries(lastCall("export").searchParams)).toEqual({
+    report: "budget_vs_actual",
+    budget_id: "b-1",
+    from_period: "2",
+    format: "csv",
+  });
+});
+
+it("says the statements still go by posting time, which cash flow does not", async () => {
+  mount();
+  await screen.findByRole("table", { name: "Profit and loss" });
+  expect(screen.getByText("By posting time, in the currency of each entry")).toBeInTheDocument();
 });
 
 it("compares the control accounts for the primary book", async () => {

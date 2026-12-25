@@ -27,6 +27,7 @@ const rule = (over: Partial<BankRule> = {}): BankRule => ({
   account_id: "a1",
   account_number: "6200",
   account_name: "Bank fees",
+  paused: false,
   tax_code: null,
   party_id: null,
   party_name: null,
@@ -111,10 +112,11 @@ describe("what a rule can be", () => {
     expect(range("0.0000", "1").min).toMatch(/above zero/);
   });
 
-  it("previews without a name, and asks nothing new for a name, memo or flag", () => {
+  it("previews before there is a name or an account, and asks nothing new for them", () => {
     const base = previewCandidate(form({ name: "" }));
     expect(base).not.toBeNull();
     expect(previewCandidate(form({ name: "X", memo: "Y", autoApply: true }))).toBe(base);
+    expect(previewCandidate(form({ account: null }))).toBe(base);
     expect(previewCandidate(form({ text: "" }))).toBeNull();
     expect(previewCandidate(form({ amount: "MIN", min: "" }))).toBeNull();
   });

@@ -180,6 +180,19 @@ describe("claims list", () => {
   });
 });
 
+it("asks the server for the order chosen", async () => {
+  handler = (path) => (path.endsWith("/expenses/list_claims") ? listOf([claim()], "next-1") : null);
+  mount();
+  const heading = await screen.findByRole("columnheader", { name: "Amount" });
+  await userEvent.click(within(heading).getByRole("button"));
+  await waitFor(() =>
+    expect(calls.some((c) => c.url.searchParams.get("sort") === "amount")).toBe(true),
+  );
+  expect(heading).toHaveAttribute("aria-sort", "descending");
+  // The rest is not loaded to sort it here.
+  expect(calls.some((c) => c.url.searchParams.get("cursor"))).toBe(false);
+});
+
 describe("many claims at once", () => {
   it("posts one command per claim at that step and says which was refused and why", async () => {
     const user = userEvent.setup();

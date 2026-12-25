@@ -1,8 +1,9 @@
 //! Banking → Rules: which rule comes first, what each looks for and where it
 //! sends the line. The first rule that matches wins, so the order is part of
-//! what the rules say; "Change order" moves them and saves once. The server
-//! keeps a rule that is turned off for its history and never revives it, so
-//! turning one on again starts a new rule from it.
+//! what the rules say; "Change order" moves them and saves once. A rule switched
+//! off keeps its place and does nothing until it is on again. The server keeps a
+//! removed rule for its history and never revives it, so using one again starts
+//! a new rule from it.
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,11 +24,13 @@ import {
   EmptyState,
   InlineError,
   Skeleton,
+  Switch,
 } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../../app/HeaderAction";
+import { wasRefused } from "../../../lib/attempt";
 import { useOpener } from "../../../lib/opener";
-import { stale } from "../../../lib/query";
+import { stale, workspaceKeys } from "../../../lib/query";
 import { Link, navigate } from "../../../lib/router";
 import { queryError, useActiveTenant } from "../../../lib/ui-hooks";
 import { send } from "../send";
@@ -40,7 +43,66 @@ const againHref = (rule: BankRule) => `${RULES}/new?from=${encodeURIComponent(ru
 
 const newAttempt = () => globalThis.crypto.randomUUID();
 
-function TurnOffDialog({
+/** Switches a rule on or off. */
+function useSwitchRule(onDone?: () => void) {
+  const tenant = useActiveTenant();
+  const queryClient = useQueryClient();
+  const [attempt, setAttempt] = useState(newAttempt);
+  return useMutation({
+    mutationFn: (rule: BankRule) =>
+      send(
+        "banking.rule.set_paused",
+        { rule_id: rule.rule_id, expected_version: rule.row_version, paused: !rule.paused },
+        null,
+        attempt,
+      ),
+    onSuccess: () => {
+      setAttempt(newAttempt());
+      onDone?.();
+    },
+    onError: (error) => {
+      if (wasRefused(error)) setAttempt(newAttempt());
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
+  });
+}
+
+/** A rule that posts on its own does so as whoever switched it on. */
+function SwitchOnDialog({
+  rule,
+  onClose,
+  onCloseFocus,
+}: {
+  rule: BankRule;
+  onClose: () => void;
+  onCloseFocus: (event: Event) => void;
+}): React.JSX.Element {
+  const on = useSwitchRule(onClose);
+  return (
+    <Dialog open onOpenChange={(open) => !open && !on.isPending && onClose()}>
+      <DialogContent
+        title={`Switch on ${rule.name}?`}
+        description="It posts matching lines on its own, and each entry is recorded as yours."
+        size="sm"
+        onCloseAutoFocus={onCloseFocus}
+        footer={
+          <>
+            <DialogClose asChild>
+              <Button disabled={on.isPending}>Cancel</Button>
+            </DialogClose>
+            <Button variant="primary" pending={on.isPending} onClick={() => on.mutate(rule)}>
+              Switch on
+            </Button>
+          </>
+        }
+      >
+        {on.isError ? <InlineError message={queryError(on.error)} /> : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RemoveDialog({
   rule,
   onClose,
   onCloseFocus,
@@ -60,7 +122,7 @@ function TurnOffDialog({
         null,
         attempt,
       ),
-    meta: { success: "Rule turned off" },
+    meta: { success: "Rule removed" },
     onSuccess: onClose,
     // Refused or not, what is on screen may be out of date.
     onSettled: () => queryClient.invalidateQueries({ queryKey: ruleKeys.all(tenant) }),
@@ -68,8 +130,8 @@ function TurnOffDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && !off.isPending && onClose()}>
       <DialogContent
-        title={`Turn off ${rule.name}?`}
-        description="It stops matching new lines. What it already posted stays."
+        title={`Remove ${rule.name}?`}
+        description="It leaves the order and matches no more lines. What it already posted stays."
         size="sm"
         onCloseAutoFocus={onCloseFocus}
         footer={
@@ -78,7 +140,7 @@ function TurnOffDialog({
               <Button disabled={off.isPending}>Cancel</Button>
             </DialogClose>
             <Button variant="primary" pending={off.isPending} onClick={() => off.mutate()}>
-              Turn off
+              Remove
             </Button>
           </>
         }
@@ -99,7 +161,11 @@ function RuleWords({ rule, place }: { rule: BankRule; place: number | null }) {
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="min-w-0 break-words text-base font-medium text-text">{rule.name}</span>
-          {rule.auto_apply && rule.status === "ACTIVE" ? <Badge>Posts on its own</Badge> : null}
+          {rule.status === "ACTIVE" && rule.paused ? (
+            <Badge>Off</Badge>
+          ) : rule.status === "ACTIVE" && rule.auto_apply ? (
+            <Badge>Posts on its own</Badge>
+          ) : null}
         </span>
         <span className="break-words text-sm text-text-2">{conditionWords(rule)}</span>
         <span className="break-words text-sm text-text-2">
@@ -198,7 +264,9 @@ export function RulesPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const [shown, setShown] = useState<RuleStatus>("ACTIVE");
   const [ordering, setOrdering] = useState(false);
-  const [turningOff, setTurningOff] = useState<BankRule | null>(null);
+  const [removing, setRemoving] = useState<BankRule | null>(null);
+  const [switchingOn, setSwitchingOn] = useState<BankRule | null>(null);
+  const flip = useSwitchRule();
   const opener = useOpener();
   const active = useQuery({
     queryKey: ruleKeys.list(tenant, "ACTIVE"),
@@ -212,7 +280,7 @@ export function RulesPage(): React.JSX.Element {
   });
   const rules = useMemo(() => active.data ?? [], [active.data]);
   const off = archived.data ?? [];
-  // The choice is offered only once a rule has been turned off.
+  // The choice is offered only once a rule has been removed.
   const status = off.length > 0 ? shown : "ACTIVE";
   const list = status === "ACTIVE" ? rules : off;
   const reordering = ordering && status === "ACTIVE" && rules.length > 1;
@@ -242,8 +310,8 @@ export function RulesPage(): React.JSX.Element {
           value={status}
           onChange={setShown}
           options={[
-            { value: "ACTIVE", label: `On · ${rules.length}`, icon: "check" },
-            { value: "ARCHIVED", label: `Off · ${off.length}`, icon: "close" },
+            { value: "ACTIVE", label: `Rules · ${rules.length}`, icon: "check" },
+            { value: "ARCHIVED", label: `Removed · ${off.length}`, icon: "close" },
           ]}
         />
       ) : null}
@@ -279,7 +347,7 @@ export function RulesPage(): React.JSX.Element {
         <OrderList rules={rules} onDone={() => setOrdering(false)} />
       ) : (
         <ol
-          aria-label={status === "ACTIVE" ? "Rules that are on" : "Rules that are off"}
+          aria-label={status === "ACTIVE" ? "Rules, first to last" : "Removed rules"}
           className="m-0 flex list-none flex-col border-t border-border p-0"
         >
           {list.map((rule, index) => (
@@ -295,6 +363,22 @@ export function RulesPage(): React.JSX.Element {
                   >
                     <RuleWords rule={rule} place={index + 1} />
                   </Link>
+                  <Switch
+                    aria-label={rule.name}
+                    // The answer is shown at once; a refusal puts it back.
+                    checked={
+                      flip.isPending && flip.variables.rule_id === rule.rule_id
+                        ? rule.paused
+                        : !rule.paused
+                    }
+                    disabled={flip.isPending}
+                    onFocus={opener.remember}
+                    onCheckedChange={() => {
+                      flip.reset();
+                      if (rule.paused && rule.auto_apply) setSwitchingOn(rule);
+                      else flip.mutate(rule);
+                    }}
+                  />
                   <DropdownMenu modal={false}>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -310,9 +394,7 @@ export function RulesPage(): React.JSX.Element {
                       <DropdownMenuItem onSelect={() => navigate(editHref(rule))}>
                         Edit
                       </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => setTurningOff(rule)}>
-                        Turn off
-                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => setRemoving(rule)}>Remove</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </>
@@ -321,10 +403,10 @@ export function RulesPage(): React.JSX.Element {
                   <RuleWords rule={rule} place={null} />
                   <Button
                     size="compact"
-                    aria-label={`Turn on ${rule.name}`}
+                    aria-label={`Use ${rule.name} again`}
                     onClick={() => navigate(againHref(rule))}
                   >
-                    Turn on
+                    Use again
                   </Button>
                 </>
               )}
@@ -332,10 +414,18 @@ export function RulesPage(): React.JSX.Element {
           ))}
         </ol>
       )}
-      {turningOff ? (
-        <TurnOffDialog
-          rule={turningOff}
-          onClose={() => setTurningOff(null)}
+      {flip.isError ? <InlineError message={queryError(flip.error)} /> : null}
+      {switchingOn ? (
+        <SwitchOnDialog
+          rule={switchingOn}
+          onClose={() => setSwitchingOn(null)}
+          onCloseFocus={opener.restore}
+        />
+      ) : null}
+      {removing ? (
+        <RemoveDialog
+          rule={removing}
+          onClose={() => setRemoving(null)}
           onCloseFocus={opener.restore}
         />
       ) : null}

@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetClientEnvironment } from "@finops/api-client";
+import { resetClientEnvironment, type WaitingPayment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
 import * as saving from "../../lib/save-file";
@@ -43,6 +43,82 @@ const start = (extra: (call: Call) => Response | undefined = () => undefined) =>
       return json({ scope: { role: "COMPANY_OWNER", granted_capabilities: granted } });
     return undefined;
   });
+
+const waiting = (over: Partial<WaitingPayment> = {}): WaitingPayment => ({
+  payment_run_line_id: "rl-1",
+  run_id: "run-1",
+  intent_id: "i-1",
+  party_id: "v-1",
+  party_name: "Dune Logistics",
+  amount: HUGE,
+  currency: "INR",
+  pay_date: "2026-12-28",
+  exported_at: "2026-12-28T06:00:00Z",
+  payment_reference: "LM1",
+  book_id: "book-1",
+  bank_account_id: "bank-1",
+  bank_account_name: "ICICI Current",
+  bills: "B-104",
+  row_version: 1,
+  bank_lines: [],
+  ...over,
+});
+const statementLine = (id: string, by_reference: boolean) => ({
+  bank_line_id: id,
+  booking_date: "2026-12-29",
+  description: `NEFT ${id}`,
+  reference: null,
+  payee: null,
+  by_reference,
+});
+
+describe("payments sent and not recorded", () => {
+  it("are recorded against the statement line a person picks", async () => {
+    world.runs = [runOf(two, { status: "EXPORTED" })];
+    world.waiting = [
+      waiting({ bank_lines: [statementLine("a", true), statementLine("b", false)] }),
+      waiting({ payment_run_line_id: "rl-2", party_name: "Fig & Olive" }),
+    ];
+    const server = start((call) => {
+      if (call.name !== "banking.line.categorize") return undefined;
+      world.waiting = [];
+      return json({ ok: true, receipt: { state: "SUCCEEDED", result: {} }, effects: [] });
+    });
+    const user = userEvent.setup();
+    mount(<RunsPage />);
+    const list = await screen.findByRole("list", { name: "Sent, not recorded yet" });
+    const [first, other] = within(list).getAllByRole("listitem");
+    expect(first).toHaveTextContent("On your statement, with the same reference");
+    expect(first).toHaveTextContent("₹9,99,99,99,99,99,99,99,99,999.12");
+    expect(other).toHaveTextContent("Not on a statement yet");
+    expect(within(other!).queryByRole("button")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Record the payment to Dune Logistics" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("radio", { name: /NEFT a/ })).toBeChecked();
+    await user.click(dialog.getByRole("radio", { name: /NEFT b.*Same amount/ }));
+    expect(server.commands()).toHaveLength(0);
+    await user.click(dialog.getByRole("button", { name: "Record payment" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.commands()[0]!.body!.payload).toEqual({
+      bank_line_id: "b",
+      book_id: "book-1",
+      payment_run_line_id: "rl-1",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "Sent, not recorded yet" })).toBeNull(),
+    );
+  });
+
+  it("say nothing of statement lines to someone who may not see them", async () => {
+    world.runs = [runOf(two, { status: "EXPORTED" })];
+    world.waiting = [waiting({ bank_lines: undefined })];
+    start();
+    mount(<RunsPage />);
+    expect(
+      await screen.findByRole("list", { name: "Sent, not recorded yet" }),
+    ).not.toHaveTextContent(/statement/);
+  });
+});
 
 describe("making a run", () => {
   it("lists what is approved by day and account, and the runs made", async () => {

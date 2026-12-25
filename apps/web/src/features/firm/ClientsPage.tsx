@@ -58,7 +58,6 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
-  toast,
   type TableSort,
 } from "@finops/ui/primitives";
 
@@ -78,6 +77,7 @@ import {
   togglePinned,
   workspaceLabel,
 } from "../../lib/workspace-order";
+import { IMPORTS_HREF } from "../migration/api";
 import { roleLabel } from "../settings/team-roles";
 import {
   EXPIRY_OPTIONS,
@@ -330,7 +330,7 @@ function OwnWorkspaceForm({
 }: {
   firm: Firm;
   workspaces: ReadonlyArray<{ value: string; label: string }>;
-  onAttached: () => void;
+  onAttached: (tenantId: string) => void;
 }): React.JSX.Element {
   const queryClient = useQueryClient();
   const [tenant, setTenant] = useState<string | null>(
@@ -338,11 +338,10 @@ function OwnWorkspaceForm({
   );
   const attach = useMutation({
     mutationFn: (tenantId: string) => firmApi.attachOwn(firm.id, tenantId),
-    onSuccess: async () => {
+    onSuccess: async (_done, tenantId) => {
       await queryClient.invalidateQueries({ queryKey: firmKeys.clients(firm.id) });
       void queryClient.invalidateQueries({ queryKey: firmKeys.firms() });
-      toast.success("Client added");
-      onAttached();
+      onAttached(tenantId);
     },
   });
   return (
@@ -378,6 +377,13 @@ function OwnWorkspaceForm({
   );
 }
 
+/** Opens the client's workspace at the import of its books. */
+export function importBooksOf(tenantId: string): void {
+  recordOpened(tenantId);
+  selectWorkspace(tenantId);
+  navigate(IMPORTS_HREF);
+}
+
 /** A link for the client's owner, or a workspace the caller owns themself. The
  * second way is offered only when there is such a workspace. */
 function AddClient({
@@ -389,6 +395,8 @@ function AddClient({
   clients: readonly FirmClient[];
   onDone: () => void;
 }): React.JSX.Element {
+  /** The workspace just added: the next thing is usually its old books. */
+  const [attached, setAttached] = useState<string | null>(null);
   const tenants = useQuery({
     queryKey: workspaceKeys.tenants(),
     staleTime: stale.tenants,
@@ -405,6 +413,22 @@ function AddClient({
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [tenants.data, clients]);
 
+  if (attached)
+    return (
+      <div className="flex flex-col gap-4">
+        <p role="status" className="text-sm text-text">
+          {clients.find((client) => client.tenant_id === attached)?.name ?? "The workspace"} is a
+          client now.
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button onClick={() => importBooksOf(attached)}>Import their books</Button>
+          <Button variant="primary" onClick={onDone}>
+            Done
+          </Button>
+        </div>
+      </div>
+    );
+
   const link = (
     <div className="flex flex-col gap-6">
       <ClientLinkForm firm={firm} />
@@ -420,7 +444,7 @@ function AddClient({
       </TabsList>
       <TabsContent value="link">{link}</TabsContent>
       <TabsContent value="own">
-        <OwnWorkspaceForm firm={firm} workspaces={own} onAttached={onDone} />
+        <OwnWorkspaceForm firm={firm} workspaces={own} onAttached={setAttached} />
       </TabsContent>
     </Tabs>
   );
