@@ -5,12 +5,19 @@
 //! Nothing here posts to the ledger. Everything a customer sees is built from
 //! records frozen when the document was issued, never from live master data.
 
+pub mod dunning;
 pub mod image;
+pub mod links;
 pub mod load;
+pub mod message;
+pub mod outbound;
+pub mod pay;
 pub mod pdf;
+pub mod preferences;
 pub mod presentation;
 pub mod printed;
 pub mod profile;
+pub mod reminders;
 pub mod statement;
 pub mod view;
 

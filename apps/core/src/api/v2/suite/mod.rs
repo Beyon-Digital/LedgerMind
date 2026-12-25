@@ -38,7 +38,16 @@ pub static OPS: &[&str] = &[
     crate::finance::documents_out::profile::OP_SAVE,
     crate::finance::documents_out::presentation::OP_CAPTURE,
     crate::finance::documents_out::statement::OP_PREPARE,
+    crate::finance::documents_out::links::OP_CREATE,
+    crate::finance::documents_out::links::OP_REVOKE,
+    crate::finance::documents_out::preferences::OP_SET,
+    crate::finance::documents_out::reminders::OP_SEND,
+    crate::finance::documents_out::dunning::OP_SAVE,
+    crate::finance::documents_out::dunning::OP_ACTIVATE,
+    crate::finance::documents_out::dunning::OP_DEACTIVATE,
 ];
+/// Worker operations: on no route, listed so a person can see they exist.
+pub static INTERNAL: &[&str] = &[crate::finance::documents_out::dunning::OP_RUN];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
 pub static READS: &[(&str, &str, &str)] = reads::READS;

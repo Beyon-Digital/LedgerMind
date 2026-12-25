@@ -1357,6 +1357,7 @@ dependencies = [
  "futures",
  "global-catalog-migration",
  "hayro",
+ "hmac 0.12.1",
  "http-body-util",
  "image",
  "jsonwebtoken",

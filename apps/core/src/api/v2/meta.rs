@@ -105,6 +105,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     operations.extend(
         ops::INTERNAL
             .iter()
+            .chain(suite::INTERNAL.iter())
             .map(|op| capability_row(op, &ctx, true, vault)),
     );
     let reads: Vec<Value> = ops::READS

@@ -16,7 +16,9 @@ use serde_json::{json, Map, Value};
 use crate::api::v2::wire::{self, ApiErr, ReadCtx};
 use crate::finance::authorization::capability as cap;
 use crate::finance::commands::error::CommandError;
-use crate::finance::documents_out::{self, load, presentation, profile, statement};
+use crate::finance::documents_out::{
+    self, dunning, links, load, outbound, preferences, presentation, profile, reminders, statement,
+};
 use crate::AppState;
 
 pub static READS: &[(&str, &str, &str)] = &[
@@ -44,6 +46,36 @@ pub static READS: &[(&str, &str, &str)] = &[
         "receivables",
         "statement_pdf",
         "/api/v2/finance/reads/receivables/statement_pdf",
+    ),
+    (
+        "commercial",
+        "list_document_links",
+        "/api/v2/finance/reads/commercial/list_document_links",
+    ),
+    (
+        "integrations",
+        "list_document_deliveries",
+        "/api/v2/finance/reads/integrations/list_document_deliveries",
+    ),
+    (
+        "commercial",
+        "get_email_preferences",
+        "/api/v2/finance/reads/commercial/get_email_preferences",
+    ),
+    (
+        "receivables",
+        "list_dunning_notices",
+        "/api/v2/finance/reads/receivables/list_dunning_notices",
+    ),
+    (
+        "receivables",
+        "get_dunning_policy",
+        "/api/v2/finance/reads/receivables/get_dunning_policy",
+    ),
+    (
+        "receivables",
+        "preview_dunning",
+        "/api/v2/finance/reads/receivables/preview_dunning",
     ),
 ];
 
@@ -219,6 +251,226 @@ async fn statement_pdf(
     .await
 }
 
+/// What a link is for: `header_id` or `statement_id`, exactly one.
+fn link_target(
+    header: Option<uuid::Uuid>,
+    statement: Option<uuid::Uuid>,
+) -> Result<links::Target, ApiErr> {
+    match (header, statement) {
+        (Some(header), None) => Ok(links::Target::Document(header)),
+        (None, Some(statement)) => Ok(links::Target::Statement(statement)),
+        _ => Err(ApiErr::invalid("one_of_header_id_or_statement_id")),
+    }
+}
+
+/// `commercial.document_link.create`.
+async fn create_link(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, links::OP_CREATE, |c| {
+        Box::pin(async move {
+            let target = link_target(c.opt_uuid("header_id")?, c.opt_uuid("statement_id")?)?;
+            let days = c.opt_i64("expires_in_days")?.unwrap_or(links::DEFAULT_DAYS);
+            Ok(links::create(c.registry, c.ctx, c.key(), target, days).await?)
+        })
+    })
+    .await
+}
+
+/// `commercial.document_link.revoke`.
+async fn revoke_link(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, links::OP_REVOKE, |c| {
+        Box::pin(async move {
+            let link = c.uuid("link_id")?;
+            Ok(links::revoke(c.registry, c.ctx, c.key(), link).await?)
+        })
+    })
+    .await
+}
+
+/// `commercial.party.email_preference.set`.
+async fn set_preference(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, preferences::OP_SET, |c| {
+        Box::pin(async move {
+            let scope = preferences::Scope::parse(&c.string("scope")?)
+                .ok_or_else(|| ApiErr::invalid_field("scope", "unknown_value"))?;
+            let opt_out = match c.string("action")?.as_str() {
+                "OPT_OUT" => true,
+                "OPT_IN" => false,
+                _ => return Err(ApiErr::invalid_field("action", "unknown_value")),
+            };
+            let spec = preferences::PreferenceSpec {
+                party_id: c.uuid("party_id")?,
+                scope,
+                opt_out,
+                reason: c.string("reason")?,
+            };
+            Ok(preferences::set(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
+/// `receivables.reminder.send`.
+async fn send_reminder(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, reminders::OP_SEND, |c| {
+        Box::pin(async move {
+            let item = c.uuid("open_item_id")?;
+            let recipient = c.opt_uuid("recipient_channel_id")?;
+            Ok(reminders::send(c.registry, c.ctx, c.key(), item, recipient).await?)
+        })
+    })
+    .await
+}
+
+/// `receivables.dunning.policy.save`.
+async fn save_policy(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, dunning::OP_SAVE, |c| {
+        Box::pin(async move {
+            let expected = c.opt_i64("expected_revision")?.unwrap_or(0);
+            let policy = dunning::Policy::parse(c.payload)?;
+            Ok(dunning::save(c.registry, c.ctx, c.key(), expected, policy).await?)
+        })
+    })
+    .await
+}
+
+/// `receivables.dunning.policy.activate`.
+async fn activate(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, dunning::OP_ACTIVATE, |c| {
+        Box::pin(async move { Ok(dunning::switch(c.registry, c.ctx, c.key(), true).await?) })
+    })
+    .await
+}
+
+/// `receivables.dunning.policy.deactivate`.
+async fn deactivate(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, dunning::OP_DEACTIVATE, |c| {
+        Box::pin(async move { Ok(dunning::switch(c.registry, c.ctx, c.key(), false).await?) })
+    })
+    .await
+}
+
+/// `commercial/list_document_links?header_id=|statement_id=` — with the address
+/// of each link that still opens, so only for those who may make one.
+async fn list_links(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::INVOICE_ISSUE])?;
+            let target = link_target(r.q_uuid("header_id")?, r.q_uuid("statement_id")?)?;
+            let items = links::list(tx, r.ctx, target).await.map_err(storage)?;
+            Ok(wire::paged(items, None))
+        })
+    })
+    .await
+}
+
+/// `integrations/list_document_deliveries?header_id=`.
+async fn list_deliveries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, READERS)?;
+            let header = r.q_uuid_req("header_id")?;
+            let items = outbound::history(tx, &r.entity(), &header)
+                .await
+                .map_err(storage)?;
+            Ok(wire::paged(items, None))
+        })
+    })
+    .await
+}
+
+/// `commercial/get_email_preferences?party_id=`.
+async fn get_preferences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, READERS)?;
+            let party = r.q_uuid_req("party_id")?;
+            preferences::read(tx, &r.entity(), &party)
+                .await
+                .map_err(storage)
+        })
+    })
+    .await
+}
+
+/// `receivables/list_dunning_notices?header_id=&party_id=`.
+async fn list_notices(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, READERS)?;
+            let (header, party) = (r.q_uuid("header_id")?, r.q_uuid("party_id")?);
+            let items = reminders::notices(tx, &r.entity(), header, party)
+                .await
+                .map_err(storage)?;
+            Ok(wire::paged(items, None))
+        })
+    })
+    .await
+}
+
+/// `receivables/get_dunning_policy` — the saved policy and whether it is on,
+/// with the schedule suggested to someone who has none.
+async fn get_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SENDERS)?;
+            let held = dunning::current(tx, &r.entity()).await.map_err(storage)?;
+            let held = held.unwrap_or(json!({ "revision": 0, "policy": null, "active": false }));
+            let blocker = outbound::ready().err().map(|e| e.reason().to_string());
+            Ok(json!({
+                "revision": held["revision"], "policy": held["policy"], "active": held["active"],
+                "suggested": dunning::Policy::suggested().to_json(),
+                "unavailable_reason": blocker,
+            }))
+        })
+    })
+    .await
+}
+
+/// `receivables/preview_dunning` — who the saved policy, or the suggested one,
+/// would write to today.
+async fn preview_dunning(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SENDERS)?;
+            let held = dunning::current(tx, &r.entity()).await.map_err(storage)?;
+            let policy = match held {
+                Some(held) => dunning::Policy::parse(&held["policy"])?,
+                None => dunning::Policy::suggested(),
+            };
+            Ok(dunning::preview(tx, r.ctx, &policy).await?)
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -252,5 +504,57 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/receivables/statement_pdf",
             get(statement_pdf),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.document_link.create",
+            post(create_link),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.document_link.revoke",
+            post(revoke_link),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.party.email_preference.set",
+            post(set_preference),
+        )
+        .route(
+            "/api/v2/finance/commands/receivables.reminder.send",
+            post(send_reminder),
+        )
+        .route(
+            "/api/v2/finance/commands/receivables.dunning.policy.save",
+            post(save_policy),
+        )
+        .route(
+            "/api/v2/finance/commands/receivables.dunning.policy.activate",
+            post(activate),
+        )
+        .route(
+            "/api/v2/finance/commands/receivables.dunning.policy.deactivate",
+            post(deactivate),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/list_document_links",
+            get(list_links),
+        )
+        .route(
+            "/api/v2/finance/reads/integrations/list_document_deliveries",
+            get(list_deliveries),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/get_email_preferences",
+            get(get_preferences),
+        )
+        .route(
+            "/api/v2/finance/reads/receivables/list_dunning_notices",
+            get(list_notices),
+        )
+        .route(
+            "/api/v2/finance/reads/receivables/get_dunning_policy",
+            get(get_policy),
+        )
+        .route(
+            "/api/v2/finance/reads/receivables/preview_dunning",
+            get(preview_dunning),
         )
 }

@@ -190,6 +190,16 @@ pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
         reason: "the business details and bank account customers see are set by a person",
         in_words: "Change the business details or bank account printed on your documents",
     },
+    Excluded {
+        covers: Covers::Prefix("receivables.dunning."),
+        reason: "automatic payment reminders are set up and turned on by a person",
+        in_words: "Set up, turn on or run automatic payment reminders",
+    },
+    Excluded {
+        covers: Covers::Prefix("commercial.party.email_preference."),
+        reason: "whether a customer wants email is recorded by a person or the customer",
+        in_words: "Change whether a customer receives email",
+    },
 ];
 
 /// Operations an AI-originated call may never perform, whatever any policy set

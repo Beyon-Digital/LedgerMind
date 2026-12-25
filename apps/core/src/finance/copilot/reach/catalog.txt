@@ -79,9 +79,12 @@ commercial.document.fulfill	ALWAYS
 commercial.document.issue	OFFER
 commercial.document.update	PLANNED
 commercial.document.void	ALWAYS
+commercial.document_link.create	ALWAYS
+commercial.document_link.revoke	ALWAYS
 commercial.document_series.upsert	EXCLUDE
 commercial.party.bulk_update	ALWAYS
 commercial.party.create	OFFER
+commercial.party.email_preference.set	EXCLUDE
 commercial.party.import_rows	ALWAYS
 commercial.party.merge	ALWAYS
 commercial.party.update	OFFER
@@ -288,6 +291,10 @@ projects.wip_policy.retire	EXCLUDE
 purchases.expense.record	OFFER
 receivables.allocation.apply	EXCLUDE
 receivables.allocation.reverse	ALWAYS
+receivables.dunning.policy.activate	EXCLUDE
+receivables.dunning.policy.deactivate	EXCLUDE
+receivables.dunning.policy.save	EXCLUDE
+receivables.dunning.run	NOT_FOR_MODEL
 receivables.open_item.close	PLANNED
 receivables.open_item.dispute	OFFER
 receivables.open_item.materialize	EXCLUDE
@@ -295,6 +302,7 @@ receivables.open_item.promise	OFFER
 receivables.open_item.resolve_dispute	ALWAYS
 receivables.open_item.write_off	ALWAYS
 receivables.quote.convert	ALWAYS
+receivables.reminder.send	ALWAYS
 receivables.statement.prepare	ALWAYS
 recon.adjustment.record	ALWAYS
 recon.candidates.generate	OFFER
