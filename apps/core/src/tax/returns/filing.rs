@@ -100,7 +100,7 @@ pub struct LaterVoid {
     /// The period that reported it.
     pub reported_in: String,
     pub voided_on: NaiveDate,
-    /// The input credit that return took for it, net.
+    /// The input credit filed returns took for it, net.
     pub credit: Heads,
 }
 
@@ -186,8 +186,8 @@ pub async fn filed_periods(
     .collect()
 }
 
-/// Refuse a change to what a filed GSTR-3B was worked out from: its review and
-/// its statements stay as they were (requirement 7.6).
+/// Refuse a change to the review a filed GSTR-3B was worked out from: it stays
+/// as it was (requirement 7.6).
 pub async fn refuse_if_filed(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
@@ -300,14 +300,18 @@ pub async fn corrections(
                         h.document_kind, h.document_number, \
                         COALESCE(j.accounting_date, \
                                  (h.voided_at AT TIME ZONE 'Asia/Kolkata')::date) AS voided_on, \
-                        (v.payload->'document_credits'->(r.header_id::text))::text AS credit \
+                        (SELECT jsonb_agg(w.payload->'document_credits'->(r.header_id::text)) \
+                         FROM filed g \
+                         JOIN tax_return_versions w ON w.entity_id = $1::uuid \
+                              AND w.registration_id = $2::uuid AND w.form = $3 \
+                              AND w.period_start = g.period_start \
+                              AND w.period_months = g.period_months \
+                              AND w.version = g.version \
+                         WHERE jsonb_exists(w.payload->'document_credits', r.header_id::text) \
+                        )::text AS credits \
                  FROM reported r \
                  JOIN commercial_headers_v2 h ON h.header_id = r.header_id \
                       AND h.entity_id = $1::uuid AND h.status = 'VOID' \
-                 JOIN tax_return_versions v ON v.entity_id = $1::uuid \
-                      AND v.registration_id = $2::uuid AND v.form = $3 \
-                      AND v.period_start = r.period_start \
-                      AND v.period_months = r.period_months AND v.version = r.version \
                  LEFT JOIN book_journals j ON j.id = h.void_journal_id \
                  WHERE NOT EXISTS (SELECT 1 FROM filed c \
                                    WHERE r.header_id = ANY(c.correction_ids)) \
@@ -323,10 +327,11 @@ pub async fn corrections(
         if first_open(preferences, &filed, &of, voided_on)? != *period {
             continue;
         }
-        let credit = match col::<Option<String>>(&row, "credit")? {
+        // A later return than the one that reported it may have claimed it.
+        let credits: Vec<Heads> = match col::<Option<String>>(&row, "credits")? {
             Some(text) => serde_json::from_str(&text)
                 .map_err(|_| CommandError::dependency("document_credit_decode"))?,
-            None => Heads::default(),
+            None => Vec::new(),
         };
         out.voids.push(LaterVoid {
             header_id: uuid_of(&col::<String>(&row, "header_id")?, "header_id")?,
@@ -335,7 +340,7 @@ pub async fn corrections(
             number: col::<Option<String>>(&row, "document_number")?.unwrap_or_default(),
             reported_in: of.label(),
             voided_on,
-            credit,
+            credit: credits.into_iter().sum(),
         });
     }
     Ok(out)
@@ -487,6 +492,14 @@ async fn record(
         return Err(CommandError::forbidden("payload_digest_mismatch"));
     }
     check_current(&now)?;
+    if now
+        .version
+        .payload
+        .claim_by
+        .is_some_and(|last| input.filed_on > last)
+    {
+        return Err(CommandError::forbidden("credit_time_limit_passed"));
+    }
     check_evidence(tx, &inv.context, &input.evidence_ids).await?;
     let gstr1_missing = input.form == ReturnForm::Gstr3b
         && of(tx, &entity_id, &own.id, ReturnForm::Gstr1, period)

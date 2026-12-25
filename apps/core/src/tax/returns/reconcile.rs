@@ -16,8 +16,10 @@ use uuid::Uuid;
 use super::books::SupplierRef;
 use super::classify::Reported;
 use super::gstr2b::{Row, RowKind, Statement};
+use super::late_credit::{can_claim, claim_by, is_lost_in, is_near, OlderRow};
 use super::review::{Decisions, NoteLink};
 use super::values::{paise, DocKind, Exception, Heads};
+use super::TaxPeriod;
 use crate::render::format_money;
 
 /// One month's statement as preparation reads it.
@@ -42,6 +44,10 @@ pub enum Outcome {
     #[serde(rename = "IN_2B_NOT_IN_BOOKS")]
     In2bNotInBooks,
     ItcNotAvailable,
+    /// A bill of an earlier, filed return that no statement has listed yet.
+    WaitingForSupplier,
+    /// The last day for taking its credit has passed.
+    CreditTimeLimitPassed,
 }
 
 /// A document of either side with what became of it.
@@ -68,6 +74,9 @@ pub struct Compared {
     /// The statement month the row is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month: Option<String>,
+    /// The last day on which a return can take the credit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_by: Option<NaiveDate>,
     /// The credit this return takes for it, before blocked credit is reversed.
     pub claimed: Heads,
     /// What differs, or the portal's reason.
@@ -107,23 +116,49 @@ impl Credit {
 pub struct Reconciled {
     pub rows: Vec<Compared>,
     pub credit: Credit,
-    /// The net credit each document adds or takes back.
+    /// The net credit each document adds or takes back. A document whose
+    /// credit was taken is here even when blocked credit leaves nothing.
     pub by_document: BTreeMap<Uuid, Heads>,
+    /// The earliest last day of any bill whose credit is taken.
+    pub claim_by: Option<NaiveDate>,
     pub exceptions: Vec<Exception>,
 }
 
 impl Reconciled {
     fn count(&mut self, header_id: Uuid, net: Heads) {
-        if !net.is_zero() {
-            *self.by_document.entry(header_id).or_default() += net;
-        }
+        *self.by_document.entry(header_id).or_default() += net;
+    }
+
+    /// The credit of a bill was taken: it has to be furnished by `last`.
+    fn take(&mut self, header_id: Uuid, net: Heads, last: NaiveDate) {
+        self.count(header_id, net);
+        self.claim_by = Some(self.claim_by.map_or(last, |d| d.min(last)));
     }
 }
 
-/// What identifies a supplier's document on both sides.
-type Key = (String, String, NaiveDate, bool);
+/// Everything the credit of one return is worked out from.
+#[derive(Debug, Clone, Copy)]
+pub struct Purchases<'a> {
+    /// The registration's own GSTIN.
+    pub own_gstin: &'a str,
+    pub period: TaxPeriod,
+    /// The purchases of the period.
+    pub documents: &'a [Reported],
+    /// Bills of filed returns that still wait for their credit.
+    pub waiting: &'a [Reported],
+    /// The statement of each month of the period.
+    pub statements: &'a [MonthStatement],
+    /// Rows of earlier months.
+    pub older: &'a [OlderRow],
+    /// The rows filed returns have taken.
+    pub taken: &'a BTreeSet<Key>,
+    pub decisions: &'a Decisions,
+}
 
-fn key(gstin: &str, number: &str, date: NaiveDate, credit: bool) -> Key {
+/// What identifies a supplier's document on both sides.
+pub type Key = (String, String, NaiveDate, bool);
+
+pub(super) fn key(gstin: &str, number: &str, date: NaiveDate, credit: bool) -> Key {
     (
         gstin.to_string(),
         number.trim().to_ascii_uppercase(),
@@ -163,17 +198,29 @@ fn parts(doc: &Reported) -> Parts {
 
 struct Rows<'s> {
     list: Vec<(&'s str, &'s Row)>,
+    /// How many of them, from the first, are of the return's own months.
+    own: usize,
     by_key: HashMap<Key, Vec<usize>>,
     used: BTreeSet<usize>,
 }
 
 impl<'s> Rows<'s> {
-    fn of(statements: &'s [MonthStatement]) -> Self {
-        let list: Vec<(&str, &Row)> = statements
+    /// The rows a return may use: those of its own months and the older ones,
+    /// without the ones a filed return has taken.
+    fn of(p: &Purchases<'s>) -> Self {
+        let own = p
+            .statements
             .iter()
             .filter_map(|m| Some((m.month.as_str(), m.statement.as_ref()?)))
-            .flat_map(|(month, s)| s.rows.iter().map(move |r| (month, r)))
-            .collect();
+            .flat_map(|(month, s)| s.rows.iter().map(move |r| (month, r)));
+        let older = p.older.iter().map(|o| (o.month.as_str(), &o.row));
+        let is_free = |(_, r): &(&str, &Row)| {
+            let credit = r.kind == RowKind::CreditNote;
+            !p.taken.contains(&key(&r.ctin, &r.number, r.date, credit))
+        };
+        let mut list: Vec<(&str, &Row)> = own.filter(is_free).collect();
+        let own = list.len();
+        list.extend(older.filter(is_free));
         let mut by_key: HashMap<Key, Vec<usize>> = HashMap::new();
         for (i, (_, r)) in list.iter().enumerate() {
             by_key
@@ -188,9 +235,15 @@ impl<'s> Rows<'s> {
         }
         Rows {
             list,
+            own,
             by_key,
             used: BTreeSet::new(),
         }
+    }
+
+    /// Whether more than one row has this key.
+    fn is_ambiguous(&self, wanted: &Key) -> bool {
+        self.by_key.get(wanted).is_some_and(|found| found.len() > 1)
     }
 
     /// The one unused row with this key. Two rows with one key are never
@@ -234,19 +287,25 @@ fn compared(doc: &Reported, kind: RowKind, books: Heads) -> Compared {
         books: Some(books),
         statement: None,
         month: None,
+        claim_by: None,
         claimed: Heads::default(),
         reason: None,
     }
 }
 
-/// Compare the purchases of a period with its statements and work out the
-/// credit. `own_gstin` is the registration's.
-pub fn reconcile(
-    own_gstin: &str,
-    documents: &[Reported],
-    statements: &[MonthStatement],
-    decisions: &Decisions,
-) -> Reconciled {
+/// Compare the purchases of a period, and the bills that still wait, with the
+/// statements, and work out the credit.
+pub fn reconcile(input: &Purchases<'_>) -> Reconciled {
+    let Purchases {
+        own_gstin,
+        period,
+        documents,
+        waiting: earlier,
+        statements,
+        taken,
+        decisions,
+        ..
+    } = *input;
     let mut out = Reconciled::default();
     for m in statements {
         match &m.statement {
@@ -273,11 +332,14 @@ pub fn reconcile(
         }
     }
     let attested = !decisions.claim_no_credit && decisions.is_attested();
-    let mut rows = Rows::of(statements);
-    let bills: Vec<(&Reported, Option<SupplierRef>)> = documents
+    let mut rows = Rows::of(input);
+    // Each bill with whether it is of an earlier return.
+    let bills: Vec<(&Reported, Option<SupplierRef>, bool)> = documents
         .iter()
-        .filter(|d| d.kind == DocKind::Bill)
-        .map(|d| (d, decisions.supplier_ref(d)))
+        .map(|d| (d, false))
+        .chain(earlier.iter().map(|d| (d, true)))
+        .filter(|(d, _)| d.kind == DocKind::Bill)
+        .map(|(d, late)| (d, decisions.supplier_ref(d), late))
         .collect();
     let key_of = |d: &Reported, r: &Option<SupplierRef>| -> Option<Key> {
         let gstin = d.gstin.as_deref().filter(|g| *g != own_gstin)?;
@@ -285,14 +347,54 @@ pub fn reconcile(
         Some(key(gstin, &r.number, r.date, false))
     };
     let mut copies: HashMap<Key, usize> = HashMap::new();
-    for k in bills.iter().filter_map(|(d, r)| key_of(d, r)) {
+    for k in bills.iter().filter_map(|(d, r, _)| key_of(d, r)) {
         *copies.entry(k).or_default() += 1;
     }
 
     let mut waiting = false;
-    for (doc, reference) in &bills {
+    for (doc, reference, late) in &bills {
         let p = parts(doc);
         let about = |e: Exception| e.about(doc.header_id, &doc.number);
+        if (p.ordinary + p.own).is_zero() {
+            continue;
+        }
+        // The supplier's date decides the financial year, when it is known.
+        let invoice = reference.as_ref().map_or(doc.date, |r| r.date);
+        let last = claim_by(invoice);
+        if !can_claim(&period, invoice) {
+            // An earlier bill is named once, in the period its day falls in.
+            if !*late || is_lost_in(&period, invoice) {
+                out.exceptions.push(about(Exception::warning(
+                    "credit_time_limit_passed",
+                    format!(
+                        "Its credit had to be taken by {last}, 30 November after the financial \
+                         year of the invoice, so it is not claimed."
+                    ),
+                )));
+                if !p.ordinary.is_zero() {
+                    let mut line = compared(doc, RowKind::Invoice, p.ordinary);
+                    line.outcome = Outcome::CreditTimeLimitPassed;
+                    line.reference = reference.clone();
+                    line.claim_by = Some(last);
+                    // Its row is not one the books lack.
+                    if let Some((month, row)) = key_of(doc, reference).and_then(|k| rows.take(&k)) {
+                        line.statement = Some(row.tax);
+                        line.month = Some(month.to_string());
+                    }
+                    out.rows.push(line);
+                }
+            }
+            continue;
+        }
+        let mut near = is_near(&period, invoice).then(|| {
+            about(Exception::warning(
+                "credit_time_limit_near",
+                format!(
+                    "Its credit is not claimed yet. It can only be taken in a return furnished \
+                     by {last}, or before the annual return if that comes first."
+                ),
+            ))
+        });
         if !(p.unreviewed + p.own_unreviewed).is_zero() {
             out.exceptions.push(about(Exception::warning(
                 "credit_unreviewed",
@@ -310,13 +412,16 @@ pub fn reconcile(
                     out.credit.reverse_charge += claimed;
                 }
                 out.credit.blocked += p.own_blocked;
-                out.count(doc.header_id, claimed - p.own_blocked);
+                if !claimed.is_zero() {
+                    out.take(doc.header_id, claimed - p.own_blocked, last);
+                }
             } else {
                 out.exceptions.push(about(Exception::warning(
                     "reverse_charge_credit_not_claimed",
                     "The tax you pay on this purchase is owed, and its credit is not claimed \
                      until you say so in the review.",
                 )));
+                out.exceptions.extend(near.take());
             }
         }
         if p.ordinary.is_zero() {
@@ -324,6 +429,10 @@ pub fn reconcile(
         }
         let mut line = compared(doc, RowKind::Invoice, p.ordinary);
         line.reference = reference.clone();
+        line.claim_by = Some(last);
+        if *late {
+            line.outcome = Outcome::WaitingForSupplier;
+        }
         if reference.is_none() {
             out.exceptions.push(about(Exception::warning(
                 "supplier_reference_missing",
@@ -343,6 +452,15 @@ pub fn reconcile(
             )));
         } else if doc.gstin.as_deref() == Some(own_gstin) {
             line.reason = Some("The supplier has your own GSTIN.".into());
+        } else if wanted.as_ref().is_some_and(|k| taken.contains(k)) {
+            line.reason = Some("An earlier return claimed this supplier invoice.".into());
+            out.exceptions.push(about(Exception::warning(
+                "credit_already_claimed",
+                "A filed return has already taken the credit of this supplier invoice for \
+                 another bill, so it is not claimed again.",
+            )));
+        } else if wanted.as_ref().is_some_and(|k| rows.is_ambiguous(k)) {
+            line.reason = Some("The statements list this supplier invoice twice.".into());
         } else if let Some((month, row)) = wanted.as_ref().and_then(|k| rows.take(k)) {
             line.statement = Some(row.tax);
             line.month = Some(month.to_string());
@@ -358,15 +476,22 @@ pub fn reconcile(
             };
             if line.outcome == Outcome::Matched {
                 waiting |= !attested;
-                if attested && !decisions.is_excluded(&doc.header_id) {
+                if attested && decisions.is_excluded(&doc.header_id) {
+                    line.reason = Some("You left it out of the claim.".into());
+                } else if attested {
                     let gross = p.ordinary.smaller(&row.tax);
                     line.claimed = (gross - p.unreviewed).floored();
                     out.credit.other += line.claimed;
                     let blocked = p.blocked.smaller(&line.claimed);
                     out.credit.blocked += blocked;
-                    out.count(doc.header_id, line.claimed - blocked);
+                    if !line.claimed.is_zero() {
+                        out.take(doc.header_id, line.claimed - blocked, last);
+                    }
                 }
             }
+        }
+        if line.claimed.is_zero() {
+            out.exceptions.extend(near);
         }
         out.rows.push(line);
     }
@@ -381,7 +506,9 @@ pub fn reconcile(
     for doc in documents.iter().filter(|d| d.kind == DocKind::DebitNote) {
         let p = parts(doc);
         out.credit.notes += p.own;
-        out.count(doc.header_id, -p.own);
+        if !p.own.is_zero() {
+            out.count(doc.header_id, -p.own);
+        }
         if p.ordinary.is_zero() {
             continue;
         }
@@ -434,7 +561,9 @@ pub fn reconcile(
     }
 
     for (i, (month, row)) in rows.list.iter().enumerate() {
-        if rows.used.contains(&i) {
+        // An older invoice was named in the return of its own month.
+        let is_named = i >= rows.own && row.kind != RowKind::CreditNote;
+        if is_named || rows.used.contains(&i) {
             continue;
         }
         let mut claimed = Heads::default();
@@ -467,6 +596,7 @@ pub fn reconcile(
             books: None,
             statement: Some(row.tax),
             month: Some((*month).to_string()),
+            claim_by: (row.kind != RowKind::CreditNote).then(|| claim_by(row.date)),
             claimed,
             reason: row.reason.clone(),
         });

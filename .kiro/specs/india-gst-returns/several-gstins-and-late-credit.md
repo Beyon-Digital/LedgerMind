@@ -100,7 +100,13 @@ A prepared return that claims credit past its day at the moment of export or fil
 
 A filed GSTR-3B keeps the credit it was filed with, so what arrives later cannot put it out of date. A GSTR-2B may therefore be imported after its month was filed; a review still may not change.
 
-### B.4 Property
+### B.4 What is still decided by a person
+
+- A bill whose credit is only partly settled (some lines not reviewed) claims the settled part once. The rest is named in that return (`credit_unreviewed`) and is not looked for again.
+- A bill without the supplier's number waits and is named each time until someone gives the number; it is never matched by guess.
+- A supplier invoice that statements list twice, or that two unclaimed bills name, is not claimed until a person sorts it out.
+
+### B.5 Property
 
 Property 23: over any order of bills, statements and filings, each eligible bill's credit is claimed at most once, and it is claimed in the first open return in which a statement lists it within the limit; until then it is shown as waiting, and it is never missing from the return without a word.
 
@@ -110,4 +116,4 @@ Property 23: over any order of bills, statements and filings, each eligible bill
 - [ ] A2 A document's registration: choice, guards, corrections, preview. Written, awaiting CI (Property 24, `several_gstins_stay_apart`)
 - [ ] A3 Number series and printing. Written, awaiting CI
 - [ ] A4 Working-paper draft, settlement comparison, client types; tests without the dropped constraint. Written, awaiting CI; the client's own checks pass
-- [ ] B1 Late credit: loader, reconciliation, time limit, Property 23, client types
+- [ ] B1 Late credit: loader, reconciliation, time limit, Property 23, client types. Written 25 December 2026, awaiting CI; the client's own checks pass

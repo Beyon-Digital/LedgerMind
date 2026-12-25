@@ -325,7 +325,8 @@ pub fn inputs(form: ReturnForm, period: TaxPeriod, all: &[Doc]) -> Inputs {
         statements: Vec::new(),
         carried: None,
         credit_in_books: None,
-        filed_opening: None,
+        earlier: Default::default(),
+        filed: None,
         preferences_version: 0,
     }
 }

@@ -1247,9 +1247,17 @@ async fn evidence_of(
     )
 }
 
-/// A GSTR-2B file for June 2026: `(supplier number, taxable, igst)` rows from
-/// one supplier, dated as the payables intake dates its bills.
+/// A supplier's invoice as a statement lists it: number, taxable value, IGST.
+type Reported = (&'static str, &'static str, &'static str);
+
+/// A GSTR-2B file for June 2026, as [`statement_file`] writes it.
 fn june_statement(gstin: &str, supplier: &str, rows: &[(&str, &str, &str)]) -> String {
+    statement_file("062026", gstin, supplier, rows)
+}
+
+/// A GSTR-2B file of a month, `MMYYYY`: `(supplier number, taxable, igst)` rows
+/// from one supplier, dated as the payables intake dates its bills.
+fn statement_file(month: &str, gstin: &str, supplier: &str, rows: &[(&str, &str, &str)]) -> String {
     let rows: Vec<String> = rows
         .iter()
         .map(|(number, taxable, igst)| {
@@ -1261,7 +1269,7 @@ fn june_statement(gstin: &str, supplier: &str, rows: &[(&str, &str, &str)]) -> S
         })
         .collect();
     format!(
-        "{{\"data\":{{\"gstin\":\"{gstin}\",\"rtnprd\":\"062026\",\"docdata\":{{\"b2b\":[\
+        "{{\"data\":{{\"gstin\":\"{gstin}\",\"rtnprd\":\"{month}\",\"docdata\":{{\"b2b\":[\
          {{\"ctin\":\"{supplier}\",\"inv\":[{}]}}]}}}}}}",
         rows.join(",")
     )
@@ -1823,7 +1831,8 @@ pub async fn p12_filing_is_a_persons_direct_act(reg: &DbRegistry, t: &Tenant) {
 /// Requirements 2.3a, 2.4 and 7.6 on one bill: its credit is claimed and
 /// filed; cancelled later, it stops the next return until a person has seen it
 /// and then gives the credit back there; the filed period takes no new
-/// version, review, statement or frequency, and still agrees with the books.
+/// version, review or frequency, and still agrees with the books when another
+/// statement for it arrives.
 pub async fn a_cancelled_bills_credit_comes_back_in_the_next_return(reg: &DbRegistry, t: &Tenant) {
     base::activate_canonical_lane(reg, t).await;
     let own = uuid(&enable_determining_india(reg, t).await);
@@ -1914,8 +1923,12 @@ pub async fn a_cancelled_bills_credit_comes_back_in_the_next_return(reg: &DbRegi
         reviewed(reg, t, own, june, 1, json!({"claim_no_credit": true})).await,
         refused
     );
+    // A statement may arrive after the filing; it belongs to later returns.
     let other = june_statement(base::HOME_GSTIN, &their_gstin, &[]);
-    assert_eq!(statement_of(other, 1).await, refused);
+    statement_of(other, 1).await.expect("a later statement");
+    let read = detail(reg, t, own, form, june, LATER).await;
+    assert_eq!(read["conditions"]["stale"], false, "it still stands");
+    assert_eq!(read["credit"]["other"]["igst"], "180.0000");
     let quarterly = preferences::save(
         reg,
         &t.ctx,
@@ -1931,6 +1944,133 @@ pub async fn a_cancelled_bills_credit_comes_back_in_the_next_return(reg: &DbRegi
         (&json!("GSTR3B"), &json!("FILED"))
     );
     assert_eq!(row["filing"]["arn"], ARN);
+}
+
+/// Part B of `several-gstins-and-late-credit.md` on real bills and files: two
+/// June bills are filed without their credit and wait. The supplier reports one
+/// in July, and the other in a June statement that is imported after June was
+/// filed. July claims both, June stays as it was filed, and neither is claimed
+/// again: not in August, and not for a second bill with the same number. The
+/// credit cannot be filed after its last day, and it comes back when the bill
+/// is cancelled.
+pub async fn late_credit_is_claimed_once(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let form = ReturnForm::Gstr3b;
+    let (june, july, august) = ("2026-06", "2026-07", "2026-08");
+    let their_gstin = base::gstin_in("06");
+    let supplier = base::make_party(
+        reg,
+        t,
+        "Gurgaon Supplies",
+        Some("REGISTERED"),
+        Some(&their_gstin),
+        &[("BILLING", "IN", "Haryana")],
+    )
+    .await;
+    let work = [(c.service_18, "1000.00000000")];
+    let one = registered_bill(reg, t, supplier, &work, "L/1", "2026-06-15").await;
+    let two = registered_bill(reg, t, supplier, &work, "L/2", "2026-06-15").await;
+    let media = vault();
+    let proof = evidence_of(reg, t, &media, "GST_ACKNOWLEDGMENT", b"arn").await;
+    let import = |month: &'static str, version: i32, rows: &'static [Reported]| {
+        let (media, their_gstin) = (&media, &their_gstin);
+        async move {
+            let portal = format!("{}{}", &month[5..], &month[..4]);
+            let text = statement_file(&portal, base::HOME_GSTIN, their_gstin, rows);
+            let file = evidence_of(reg, t, media, "GSTR2B_STATEMENT", text.as_bytes()).await;
+            let input = statement::Import {
+                registration_id: own,
+                period: month.into(),
+                evidence_id: file,
+                expected_version: version,
+            };
+            ended(statement::import(reg, &t.ctx, &key("2b"), input, Some(media)).await)
+                .expect("statement");
+        }
+    };
+    let mut decided = attestation();
+    decided["sales_complete"] = json!(true);
+    decided["purchases_complete"] = json!(true);
+    let line = |payload: &Payload, header: Uuid| {
+        payload
+            .reconciliation
+            .iter()
+            .find(|r| r.header_id == Some(header))
+            .map(|r| (format!("{:?}", r.outcome), r.claim_by))
+    };
+    let igst = |payload: &Payload| payload.credit.as_ref().expect("table 4").net().igst;
+    let last = Some(day("2027-11-30"));
+
+    // June is filed with neither bill in its statement.
+    import(june, 0, &[]).await;
+    reviewed(reg, t, own, june, 0, decided.clone())
+        .await
+        .expect("review");
+    prepared(reg, t, own, form, june, 0).await.expect("June");
+    let input = filing_of(reg, t, own, form, june, proof).await;
+    file(reg, &t.ctx, input).await.expect("filed");
+
+    // In July both wait, and they are no purchases of July.
+    import(july, 0, &[]).await;
+    reviewed(reg, t, own, july, 0, decided.clone())
+        .await
+        .expect("review");
+    let payload = built(reg, t, own, form, july).await;
+    for bill in [one, two] {
+        let waits = ("WaitingForSupplier".to_string(), last);
+        assert_eq!(line(&payload, bill), Some(waits));
+    }
+    assert!(payload.documents.is_empty() && igst(&payload).is_zero());
+
+    // The supplier reports them, one in each statement.
+    import(july, 1, &[("L/1", "1000", "180")]).await;
+    let payload = built(reg, t, own, form, july).await;
+    assert_eq!(igst(&payload), Decimal::from(180));
+    import(june, 1, &[("L/2", "1000", "180")]).await;
+    let payload = built(reg, t, own, form, july).await;
+    for bill in [one, two] {
+        assert_eq!(line(&payload, bill), Some(("Matched".to_string(), last)));
+    }
+    assert_eq!(igst(&payload), Decimal::from(360));
+    assert_eq!(payload.claim_by, last);
+    assert!(payload.tie_out.holds && !payload.is_blocked());
+    let read = detail(reg, t, own, form, june, LATER).await;
+    assert_eq!(read["conditions"]["stale"], false, "June still stands");
+    assert_eq!(read["credit"]["other"]["igst"], "0.0000");
+
+    // The credit is not filed after its last day.
+    prepared(reg, t, own, form, july, 0).await.expect("July");
+    let input = filing_of(reg, t, own, form, july, proof).await;
+    let mut too_late = input.clone();
+    too_late.filed_on = day("2027-12-01");
+    let done = filing::mark_filed(reg, &t.ctx, &key("late"), too_late, day("2027-12-31")).await;
+    assert_eq!(ended(done), Err("credit_time_limit_passed".to_string()));
+    file(reg, &t.ctx, input).await.expect("filed");
+
+    // In August there is nothing left to claim, whoever asks.
+    let again = issued(reg, t, DocumentKind::Bill, supplier, &work, "2026-08-10").await;
+    import(august, 0, &[]).await;
+    decided["supplier_refs"] = json!({again.to_string(): {"number": "L/1", "date": "2026-06-15"}});
+    reviewed(reg, t, own, august, 0, decided)
+        .await
+        .expect("review");
+    let payload = built(reg, t, own, form, august).await;
+    assert!(igst(&payload).is_zero());
+    assert_eq!((line(&payload, one), line(&payload, two)), (None, None));
+    let claimed = payload
+        .exceptions
+        .iter()
+        .find(|e| e.code == "credit_already_claimed");
+    assert_eq!(claimed.and_then(|e| e.header_id), Some(again));
+
+    // A bill of June, claimed in July and cancelled in August.
+    base::void_on(reg, t, one, "2026-08-20").await;
+    let payload = built(reg, t, own, form, august).await;
+    assert_eq!(payload.corrections.len(), 1);
+    assert_eq!(payload.corrections[0].header_id, one);
+    assert_eq!(payload.corrections[0].credit.igst, Decimal::from(180));
 }
 
 /// Something that happens to the books of June to December.

@@ -14,6 +14,7 @@ pub mod classify;
 pub mod export;
 pub mod filing;
 pub mod gstr2b;
+pub mod late_credit;
 pub mod liability;
 pub mod preferences;
 pub mod prepare;

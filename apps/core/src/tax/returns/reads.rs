@@ -120,6 +120,9 @@ pub struct Conditions {
     pub latest: bool,
     /// The active pack knows this return.
     pub can_prepare: bool,
+    /// The last day for some of the credit it takes has gone by, and it was not
+    /// filed.
+    pub credit_out_of_time: bool,
 }
 
 impl Conditions {
@@ -130,6 +133,7 @@ impl Conditions {
             "due_date_passed": self.due_date_passed,
             "stale": self.stale,
             "latest": self.latest,
+            "credit_out_of_time": self.credit_out_of_time,
         })
     }
 }
@@ -155,6 +159,7 @@ pub fn not_ready(
             "purchases_not_confirmed",
         ),
         (!version.payload.is_blocked(), "blocking_exceptions"),
+        (!now.credit_out_of_time, "credit_time_limit_passed"),
         (sheet.refused.is_empty(), "file_not_possible"),
         (
             sheet.is_accepted(form, &review.decisions),
@@ -238,6 +243,8 @@ pub async fn current(
         stale,
         latest,
         can_prepare: !rules.is_empty(),
+        credit_out_of_time: filing.is_none()
+            && found.payload.claim_by.is_some_and(|last| today > last),
     };
     let (sheet, file) = export::portal_json(&found.payload)?;
     Ok(Some(Current {
@@ -334,6 +341,7 @@ pub async fn detail(
     out["conditions"] = now.conditions.to_json();
     out["filing"] = json!(now.filing.as_ref().map(Filing::to_json));
     out["corrections"] = json!(p.corrections);
+    out["credit_claim_by"] = json!(p.claim_by);
     out["review"] = review_json(&now.review);
     out["rounding"] = rounding_json(&now.sheet, form, &now.review, page);
     out["file_refusals"] = json!(page.of(&now.sheet.refused));
@@ -619,6 +627,7 @@ mod tests {
             stale: false,
             latest: true,
             can_prepare: true,
+            credit_out_of_time: false,
         };
         assert_eq!(
             not_ready(&version, &review, &good, &sheet),
@@ -666,6 +675,13 @@ mod tests {
                     ..good.clone()
                 },
                 "return_rules_missing",
+            ),
+            (
+                Conditions {
+                    credit_out_of_time: true,
+                    ..good.clone()
+                },
+                "credit_time_limit_passed",
             ),
         ] {
             assert_eq!(not_ready(&version, &ready, &change, &sheet), [reason]);

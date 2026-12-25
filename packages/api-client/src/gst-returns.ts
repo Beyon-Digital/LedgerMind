@@ -363,6 +363,9 @@ export interface GstReturnConditions {
   /** The books changed since: prepare the return again. */
   stale: boolean;
   latest: boolean;
+  /** The last day for some of the credit it takes went by before it was
+   * filed. */
+  credit_out_of_time?: boolean;
 }
 
 export interface GstChallan {
@@ -432,6 +435,8 @@ export interface GstPreparedReturn extends GstReturnTables {
     filed_by: UuidString;
     recorded_at: string;
   } | null;
+  /** The last day this return can be filed with all the credit it takes. */
+  credit_claim_by?: string | null;
   /** Documents cancelled after an earlier return reported them. */
   corrections: Array<{
     header_id: UuidString;
@@ -512,7 +517,11 @@ export type Gstr2bOutcome =
   | "AMOUNT_MISMATCH"
   | "IN_BOOKS_NOT_IN_2B"
   | "IN_2B_NOT_IN_BOOKS"
-  | "ITC_NOT_AVAILABLE";
+  | "ITC_NOT_AVAILABLE"
+  /** A bill of an earlier, filed return that no statement has listed yet. */
+  | "WAITING_FOR_SUPPLIER"
+  /** The last day for taking its credit has passed. */
+  | "CREDIT_TIME_LIMIT_PASSED";
 
 export interface Gstr2bRow {
   outcome: Gstr2bOutcome;
@@ -526,6 +535,8 @@ export interface Gstr2bRow {
   books?: GstHeads;
   statement?: GstHeads;
   month?: string;
+  /** The last day on which a return can take the credit. */
+  claim_by?: string;
   claimed: GstHeads;
   reason?: string;
 }
@@ -676,6 +687,7 @@ export const GST_NOT_READY: Record<string, string> = {
   sales_not_confirmed: "Confirm that every sale is recorded",
   purchases_not_confirmed: "Confirm that every purchase is recorded",
   blocking_exceptions: "Resolve the problems in the return",
+  credit_time_limit_passed: "Leave out the credit whose last day has passed",
   file_not_possible: "Some rows cannot be put in the file",
   rounding_not_accepted: "Accept the rounding to two decimals",
   format_not_supported: "The tax pack names a newer file format",
