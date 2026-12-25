@@ -58,6 +58,7 @@ container_case!(previews_follow_issued_documents, "gstreturns-02");
 container_case!(p4_the_ledger_tie_out_is_exact, "gstreturns-03");
 container_case!(versions_follow_the_books, "gstreturns-04");
 container_case!(purchases_meet_the_portals_statement, "gstreturns-05");
+container_case!(liability_uses_the_recorded_balance, "gstreturns-06");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

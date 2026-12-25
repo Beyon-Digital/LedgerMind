@@ -12,6 +12,7 @@ pub mod books;
 pub mod calendar;
 pub mod classify;
 pub mod gstr2b;
+pub mod liability;
 pub mod preferences;
 pub mod prepare;
 #[cfg(test)]

@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -15,7 +16,7 @@ use uuid::Uuid;
 
 use super::books::SupplierRef;
 use super::classify::Reported;
-use super::values::Nature;
+use super::values::{Heads, Nature};
 use super::{col, lock_entity, registration, require_person, stmt, TaxPeriod};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
@@ -25,6 +26,9 @@ use crate::finance::commands::{CommandError, Execution};
 use crate::tax::commands::{envelope, recorded, require_configure};
 use crate::tax::gst::{valid_gstin, ItcConditions};
 use crate::tax::profile::types::invalid;
+
+/// More than any credit ledger holds, and small enough to add up safely.
+const LARGEST_BALANCE: Decimal = Decimal::from_parts(1_000_000_000, 0, 0, false, 0);
 
 pub const REVIEW_OPERATION: &str = "tax.return.review";
 
@@ -67,6 +71,9 @@ pub struct Decisions {
     pub note_links: BTreeMap<Uuid, NoteLink>,
     /// Purchases on reverse charge whose tax was paid and is claimed.
     pub reverse_charge_credit: BTreeMap<Uuid, bool>,
+    /// The credit ledger's balance when the period began.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening_credit: Option<Heads>,
 }
 
 impl Decisions {
@@ -108,6 +115,14 @@ impl Decisions {
             return Err(invalid(
                 "outward_treatments",
                 "say NIL_RATED, EXEMPT or NON_GST",
+            ));
+        }
+        if self.opening_credit.is_some_and(|h| {
+            h.has_negative() || h.map(|v| v.round_dp(4)) != h || h.total() >= LARGEST_BALANCE
+        }) {
+            return Err(invalid(
+                "opening_credit",
+                "a balance is not negative and has at most four decimal places",
             ));
         }
         let bad = |s: &str| s.trim().is_empty() || s.len() > 100;

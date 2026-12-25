@@ -135,6 +135,7 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     ("tax", "return", "/api/v2/finance/reads/tax/return"),
     ("tax", "gstr2b", "/api/v2/finance/reads/tax/gstr2b"),
+    ("tax", "liability", "/api/v2/finance/reads/tax/liability"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -669,6 +670,28 @@ async fn gstr2b(
     .await
 }
 
+/// The tax a period makes payable: output tax, credit set against it in the
+/// lawful order, and the cash left to pay.
+async fn return_liability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let start = r.q_string_req("period_start")?;
+            let months = r.q_i64("period_months")?.unwrap_or(1);
+            let period = returns::TaxPeriod::parse(&start, months)?;
+            let entity_id = r.ctx.entity_id();
+            let today = returns::calendar::today_ist();
+            Ok(returns::reads::liability(tx, &entity_id, &registration, period, today).await?)
+        })
+    })
+    .await
+}
+
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
@@ -1068,6 +1091,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/tax/return", get(return_detail))
         .route("/api/v2/finance/reads/tax/gstr2b", get(gstr2b))
+        .route("/api/v2/finance/reads/tax/liability", get(return_liability))
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),

@@ -1386,6 +1386,89 @@ pub async fn purchases_meet_the_portals_statement(reg: &DbRegistry, t: &Tenant) 
 }
 
 // ---------------------------------------------------------------------------
+// Liability (slice 5)
+// ---------------------------------------------------------------------------
+
+/// Requirements 6.1 to 6.5: output tax is taken from the issued documents, the
+/// balance a person recorded is set against it in the lawful order, what is
+/// left is cash, and without a recorded balance the credit is taken as nothing.
+pub async fn liability_uses_the_recorded_balance(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let work = [(c.service_18, "1000.00000000")];
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &work,
+        "2026-06-15",
+    )
+    .await;
+    let form = ReturnForm::Gstr3b;
+    reviewed(
+        reg,
+        t,
+        own,
+        "2026-06",
+        0,
+        json!({"claim_no_credit": true, "sales_complete": true, "purchases_complete": true}),
+    )
+    .await
+    .expect("review");
+    let payload = built(reg, t, own, form, "2026-06").await;
+    assert!(!payload.is_blocked(), "{:?}", payload.exceptions);
+    assert!(payload
+        .exceptions
+        .iter()
+        .any(|e| e.code == "opening_credit_unknown"));
+    assert_eq!(
+        payload.liability.expect("table 6").cash.total(),
+        Decimal::from(180)
+    );
+
+    let balance = json!({"opening_credit": {"igst": "100", "cgst": "0", "sgst": "0"}});
+    reviewed(reg, t, own, "2026-06", 1, balance)
+        .await
+        .expect("balance");
+    let negative = json!({"opening_credit": {"igst": "-1"}});
+    assert!(reviewed(reg, t, own, "2026-06", 2, negative).await.is_err());
+    prepared(reg, t, own, form, "2026-06", 0)
+        .await
+        .expect("prepared");
+    let (_conn, tx) = begin(reg, t).await;
+    let read = reads::liability(
+        &tx,
+        &t.ctx.entity_id(),
+        &own,
+        period("2026-06"),
+        day("2026-07-21"),
+    )
+    .await
+    .expect("read");
+    tx.rollback().await.ok();
+    assert_eq!(read["version"], 1);
+    assert_eq!(read["conditions"]["due_on"], "2026-07-20");
+    assert_eq!(read["conditions"]["due_date_passed"], true);
+    let l = &read["liability"];
+    assert_eq!(l["opening_source"], "RECORDED");
+    assert_eq!(
+        l["output_tax"],
+        json!({"igst": "0.0000", "cgst": "90.0000", "sgst": "90.0000"})
+    );
+    assert_eq!(
+        l["set_off"]["from_igst"],
+        json!({"igst": "0.0000", "cgst": "90.0000", "sgst": "10.0000"})
+    );
+    assert_eq!(
+        l["cash"],
+        json!({"igst": "0.0000", "cgst": "0.0000", "sgst": "80.0000"})
+    );
+    assert_eq!(l["closing_credit"]["igst"], "0.0000");
+}
+
+// ---------------------------------------------------------------------------
 // Append-only history
 // ---------------------------------------------------------------------------
 

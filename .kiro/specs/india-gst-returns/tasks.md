@@ -154,3 +154,10 @@ Nothing below has been compiled or run by CI yet: Rust is only built there. A ta
 - **4.4** `reconcile.rs`, `BUILDER_VERSION = 2`, `GET reads/tax/gstr2b?registration_id&period&version`. Totals are compared per document at two decimals and the smaller side is claimed. Blocked credit goes to 4(B)(1), unreviewed credit is not claimed, and credit on reverse charge waits for a person.
 - **4.5** Properties 5, 6 and 7 (unit); import, refusals and matching (DB); Property 13 covers `gstr2b_statements`.
 - **4.6** Web: not done here.
+
+### 25 December 2026: slice 5, written, awaiting CI
+
+- **5.1** `liability.rs`, `BUILDER_VERSION = 3`, tables 3.2 and 6 in the payload. Tax on reverse charge is computed and always cash. A credit-ledger balance is a review decision (`opening_credit`); without one the credit is zero with `opening_credit_unknown`. Credit taken back beyond what there is warns (`negative_credit`) and is not carried.
+- **5.2** `GET reads/tax/liability?registration_id&period_start&period_months`.
+- **5.3** Property 8 with the brute-force minimum (unit) and a recorded balance (DB). The algorithm was also checked outside Rust against 6,000 random cases on a 0 to 6 grid with a Python brute force.
+- **5.4** Web: not done here.

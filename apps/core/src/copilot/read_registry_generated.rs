@@ -7669,6 +7669,26 @@ mod tax {
         let entity_id = r.ctx.entity_id();
         Ok(returns::reads::gstr2b(tx, &entity_id, &registration, month, wanted, page).await?)
     }
+    // tax.liability
+    pub(super) async fn read_tax_liability<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let start = r.q_string_req("period_start")?;
+        let months = r.q_i64("period_months")?.unwrap_or(1);
+        let period = returns::TaxPeriod::parse(&start, months)?;
+        let entity_id = r.ctx.entity_id();
+        let today = returns::calendar::today_ist();
+        Ok(returns::reads::liability(tx, &entity_id, &registration, period, today).await?)
+    }
+    pub(super) fn prep_read_tax_liability<'c>(
+        registry: &'c crate::db::DbRegistry,
+        ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
+    ) -> super::PrepFut<'c> {
+        seed(registry, ctx)
+    }
 }
 
 mod suite_onboarding {
@@ -11691,6 +11711,26 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "tax.liability",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "period_start",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_months",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "tax.packs",
         params: &[],
     },
@@ -13319,6 +13359,7 @@ pub static TX_READS: &[&str] = &[
     "tax.gstr2b",
     "tax.hsn-search",
     "tax.item-classifications",
+    "tax.liability",
     "tax.packs",
     "tax.preview",
     "tax.profile",
@@ -14879,6 +14920,9 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "tax.liability" => {
+            boxed(async move { tax::read_tax_liability(r, tx).await.map(into_value) })
+        }
         "tax.packs" => boxed(async move { tax::read_tax_packs(r, tx).await.map(into_value) }),
         "tax.preview" => boxed(async move { tax::read_tax_preview(r, tx).await.map(into_value) }),
         "tax.profile" => boxed(async move { tax::read_tax_profile(r, tx).await.map(into_value) }),
@@ -14979,6 +15023,7 @@ pub fn prepare<'c>(
     Some(match name {
         "tax.calendar" => tax::prep_read_tax_calendar(registry, ctx),
         "tax.catalog" => tax::prep_read_tax_catalog(registry, ctx),
+        "tax.liability" => tax::prep_read_tax_liability(registry, ctx),
         "tax.packs" => tax::prep_read_tax_packs(registry, ctx),
         "tax.registrations" => tax::prep_read_tax_registrations(registry, ctx),
         "tax.resolve" => tax::prep_read_tax_resolve(registry, ctx),

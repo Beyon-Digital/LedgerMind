@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::books::{self, Doc, Which};
 use super::calendar::{load_preferences, period_of};
 use super::classify::{classify, nothing_is_missing, HsnRow, Reported, SectionTotal, SeriesRow};
+use super::liability::{self, InterstateRow, Liability};
 use super::reads::kinds_of;
 use super::reconcile::{reconcile, Compared, Credit, MonthStatement};
 use super::review::{self, digest_of, Decisions, Review};
@@ -33,7 +34,7 @@ pub const PREPARE_OPERATION: &str = "tax.return.prepare";
 
 /// Raised whenever [`build`] would give something else for the same inputs, so
 /// a version prepared by an older build shows as out of date.
-pub const BUILDER_VERSION: i32 = 2;
+pub const BUILDER_VERSION: i32 = 3;
 
 /// The shape of a stored payload: `gst-return/<builder version>`.
 pub fn payload_schema() -> String {
@@ -83,6 +84,11 @@ pub struct Payload {
     /// Table 4 of a GSTR-3B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit: Option<Credit>,
+    /// Table 3.2 of a GSTR-3B.
+    pub interstate: Vec<InterstateRow>,
+    /// Table 6 of a GSTR-3B.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liability: Option<Liability>,
     pub exceptions: Vec<Exception>,
 }
 
@@ -142,6 +148,16 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         }
         None => (Vec::new(), None),
     };
+    let liability = credit.as_ref().map(|c| {
+        let (worked_out, problems) =
+            liability::compute(&found.table_3b, c.net(), i.decisions.opening_credit);
+        exceptions.extend(problems);
+        worked_out
+    });
+    let interstate = match i.form {
+        ReturnForm::Gstr3b => liability::interstate(&found.documents, i.registration.state()),
+        ReturnForm::Gstr1 => Vec::new(),
+    };
     exceptions.sort();
     exceptions.dedup();
     Ok(Payload {
@@ -161,6 +177,8 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         tie_out,
         reconciliation,
         credit,
+        interstate,
+        liability,
         exceptions,
     })
 }

@@ -281,6 +281,8 @@ pub async fn detail(
     out["series"] = json!(p.series);
     out["tie_out"] = json!(p.tie_out);
     out["credit"] = json!(p.credit);
+    out["interstate"] = json!(p.interstate);
+    out["liability"] = json!(p.liability);
     out["reconciliation_counts"] = json!(counts(&p.reconciliation));
     out["document_count"] = json!(p.documents.len());
     out["documents"] = json!(page.of(&p.documents));
@@ -347,4 +349,38 @@ pub async fn gstr2b(
         "rows": page.of(&payload.reconciliation),
         "credit": payload.credit,
     }))
+}
+
+/// The tax a period makes payable, from its latest prepared GSTR-3B.
+pub async fn liability(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
+    period: TaxPeriod,
+    today: NaiveDate,
+) -> Result<Value, CommandError> {
+    let own = registration(tx, registration_id).await?;
+    let form = ReturnForm::Gstr3b;
+    let now = current(tx, entity_id, own.clone(), form, period, None, today).await?;
+    let mut out = json!({
+        "registration_id": own.id.to_string(),
+        "gstin": own.gstin,
+        "period": period.label(),
+        "period_start": period.start_text(),
+        "period_months": period.months(),
+        "version": null,
+        // Interest and late fee are entered when the payment is recorded.
+        "interest_and_late_fee": "not_calculated",
+    });
+    if let Some(now) = now {
+        let p = &now.version.payload;
+        out["version"] = json!(now.version.version);
+        out["payload_digest"] = json!(now.version.payload_digest);
+        out["table_3b"] = json!(p.table_3b);
+        out["interstate"] = json!(p.interstate);
+        out["credit"] = json!(p.credit);
+        out["liability"] = json!(p.liability);
+        out["conditions"] = now.conditions.to_json();
+    }
+    Ok(out)
 }
