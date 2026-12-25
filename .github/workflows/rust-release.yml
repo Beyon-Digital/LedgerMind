@@ -68,17 +68,6 @@ jobs:
     name: Check and build core (${{ github.event_name }})
     if: inputs.suite != 'container'
     runs-on: ubuntu-22.04
-    # The *_db.rs tests print a notice and pass when no Postgres is named, so
-    # without this they would look green while proving nothing.
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     # HC01: finite job timeout — a wedged build/test job fails instead of
     # holding the pipeline open until the 6h runner default.
     timeout-minutes: 60
@@ -129,6 +118,23 @@ jobs:
       - name: Run clippy
         working-directory: apps/core
         run: cargo clippy --locked --all-targets --features ocr -- -D warnings
+
+      # The *_db.rs tests print a notice and pass when no Postgres is named, so
+      # without this they would look green while proving nothing. A workspace's
+      # template takes more locks in one transaction than the default allows,
+      # and a `services:` container cannot be given server settings.
+      - name: Start Postgres for the database tests
+        if: inputs.suite != 'clippy'
+        run: |
+          set -euo pipefail
+          docker run -d --name core-tests-pg -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=postgres postgres:16 \
+            -c max_locks_per_transaction=2048 -c max_connections=300
+          for _ in $(seq 60); do
+            docker exec core-tests-pg pg_isready -h 127.0.0.1 -U postgres && exit 0
+            sleep 1
+          done
+          docker logs core-tests-pg; exit 1
 
       # HC01: counts, not just exit code — a green run with zero executed
       # tests is BLOCKED, never PASS. The wrapper parses `test result:`
