@@ -14,7 +14,7 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
 ## Endpoints
 
 ### Identity
-- `GET /me` → `{ "subject": string, "scopes": string[], "role": "viewer"|"support"|"operator"|"owner", "capabilities": string[] }`. A capability is listed only when all of its routes exist in this core: `model_prices`, `admin_roles`, `user_sessions`, `system_health`, `credit_pools`, `plan_entitlements`, `mutation_reasons` ("Reasons" below), `credit_grant_idempotency` (the key on `POST /users/{id}/credits`). `moderation` is not built yet.
+- `GET /me` → `{ "subject": string, "scopes": string[], "role": "viewer"|"support"|"operator"|"owner", "capabilities": string[] }`. A capability is listed only when all of its routes exist in this core: `model_prices`, `admin_roles`, `user_sessions`, `system_health`, `credit_pools`, `plan_entitlements`, `mutation_reasons` ("Reasons" below), `credit_grant_idempotency` (the key on `POST /users/{id}/credits`), `moderation`.
 
 ### Operator roles
 Each role includes the one before it. Every read is open to every role.
@@ -23,8 +23,8 @@ Each role includes the one before it. Every read is open to every role.
 |---|---|
 | `viewer` | nothing (it may revoke its own session) |
 | `support` | activate, deactivate and sign out a person |
-| `operator` | tenants, subscriptions, credits, credit pools, plans, prices, plan entitlements, models and model prices; may test a provider and discover models |
-| `owner` | operators (`/admins`), platform settings, and creating, changing, deleting or choosing the default AI provider |
+| `operator` | tenants, subscriptions, credits, credit pools, plans, prices, plan entitlements, models and model prices, moderation items and a person's AI access; may test a provider and discover models |
+| `owner` | operators (`/admins`), platform settings, content-check settings, and creating, changing, deleting or choosing the default AI provider |
 
 A change the role may not make is 403 `FORBIDDEN` with a sentence to show and `details: { "role", "needed" }`; the other 403 (not an operator) has no `details`. The table is `apps/core/src/admin/roles.rs`.
 
@@ -175,7 +175,23 @@ A pool belongs to an accounting firm. A call by a firm's person in one of that f
 - `GET /accounts/{id}/entitlements` → `{ "items": [{ "key", "value", "source": "plan"|"billing"|"grant", "expires_at": string|null, "plan_code": string|null, "tenant_id": string|null }] }`, one item per source. A plan counts for the owner of the workspace subscribed to it. `billing` was set by a registered billing principal, `grant` by anything else.
 
 ### Health
-- `GET /health` → `{ "checked_at", "components": [{ "name", "state": "ok"|"degraded"|"down"|"unknown", "detail", "since" }] }`, always 200. Names: `catalog_database`, `workspace_databases`, `worker`, `job_queue`, `ai_provider`, `secrets_key`, `billing_service`. It asks up to 100 workspaces and answers within about 11 seconds. `since` is when the answering process first saw that state, so it restarts with the process and may differ between replicas. `ai_provider` says whether a model is set up; it does not call the vendor (`POST /ai/providers/{id}/test` does).
+- `GET /health` → `{ "checked_at", "components": [{ "name", "state": "ok"|"degraded"|"down"|"unknown", "detail", "since" }] }`, always 200. Names: `catalog_database`, `workspace_databases`, `worker`, `job_queue`, `ai_provider`, `ai_records`, `secrets_key`, `billing_service`. It asks up to 100 workspaces and answers within about 11 seconds. `since` is when the answering process first saw that state, so it restarts with the process and may differ between replicas. `ai_provider` says whether a model is set up; it does not call the vendor (`POST /ai/providers/{id}/test` does).
+
+### Moderation
+How recording, checks and refused calls work: `docs/finance-os/operations/ai-records.md`.
+
+`Item = { "id", "status": "open"|"dismissed"|"actioned", "source": "auto"|"report", "surface": "prompt"|"answer", "categories": [{ "name", "score": "0.9" }], "tenant_id": string|null, "tenant_name": string|null, "user_id": string|null, "report_reason": string|null, "recorded": boolean, "created_at", "resolved_at": string|null, "resolved_by": string|null, "resolution_reason": string|null }`. `tenant_id` is null for a relayed call. `recorded: false` means no text was kept.
+
+- `GET /moderation/items?status=&source=&limit=&cursor=` → a page of Item. Never the text.
+- `GET /moderation/items/{id}` → Item plus `"notes": [{ "id", "created_at", "created_by", "note" }]`.
+- `POST /moderation/items/{id}/open` `{ "reason" }` → Item plus `"excerpt": string` (at most 4,000 characters) and `"excerpt_available": boolean`. False, with an empty excerpt, when the call was not recorded or its record is no longer kept. Audited as `moderation.item_open` before the text is read, and written to the workspace's own event log.
+- `POST /moderation/items/{id}/resolve` `{ "status": "dismissed"|"actioned", "reason" }` → Item. 409 `CONFLICT` when already resolved.
+- `POST /moderation/items/{id}/notes` `{ "note" }` → 201 `{ "notes": Note[] }`. At most 2,000 characters; also on a resolved item.
+- `GET /moderation/settings` → `{ "prompt_mode", "answer_mode": "off"|"flag"|"block", "thresholds": { name: "0" to "1" }, "provider_code" }`.
+- `PUT /moderation/settings` the same plus `"reason"` → the settings. The whole value is replaced; `provider_code` left out is `moderation`. 422 when a check is on with no threshold.
+- `GET /users/{id}/ai-access` → `{ "user_id", "blocked": boolean, "blocked_at", "blocked_by", "reason" }`.
+- `PUT /users/{id}/ai-access` `{ "blocked": boolean, "reason" }` → the same. Applies to the person's next model call, relayed calls included.
+- Audit actions: `moderation.item_open`, `moderation.item_resolve`, `moderation.item_note`, `moderation.settings`, `user.ai_block`, `user.ai_allow`.
 
 ### Reasons
 These accept an optional `"reason"` (at most 500 characters), written to the audit row: every change to AI providers, models, plans, prices, settings and a workspace's subscription. Where a route takes no other body, send `{ "reason": "..." }` or nothing.
@@ -185,7 +201,7 @@ These accept an optional `"reason"` (at most 500 characters), written to the aud
 
 ## Run-time settings
 
-`GET /settings` lists `relay`, `billing_service`, `web_search`, `mail_gateway` and `credits`; `value` is null while the environment applies.
+`GET /settings` lists `relay`, `billing_service`, `web_search`, `mail_gateway`, `credits` and `ai_records`; `value` is null while the environment applies.
 Each item also says `"environment_set": boolean`: whether the environment of the answering process supplies anything for it (never what). Beside
 `items`, `"secrets_key": { "set": boolean, "usable": boolean }` is about `ADMIN_SECRETS_KEY`.
 `PUT /settings/{key}` takes `{"value": {…}, "secret"?: "…", "clear_secret"?: bool, "reason"?: "…"}`; omit `secret` to keep the stored one.
@@ -200,10 +216,13 @@ interval on other processes). A stored billing address never receives `BILLING_S
 | `mail_gateway` | `url` (https, or http on localhost) | access token |
 | `web_search` | `provider` (`brave` or `duckduckgo`) | Brave API key |
 | `credits` | `signup_grant`, `min_reserve` (decimal strings, not negative, at most 6 places), `enforce` (boolean) | none |
+| `ai_records` | `mode` (`required`, `when_possible`, `off`), `retention_days`, `min_retention_days` (whole numbers) | none |
 
 For `credits` each field stands alone: one left out keeps its environment variable (`AI_CREDITS_SIGNUP_GRANT`,
 `AI_CREDITS_MIN_RESERVE`, `AI_CREDITS_ENFORCE`) or default. `PUT` replaces the whole `value`, so send every field you want
 to keep. Its answer adds `"effective": { "signup_grant", "min_reserve", "enforce" }`, the values in force.
+`ai_records` has no environment variables; its `"effective"` is `{ "recording": "required"|"when_possible"|"not_recording"|"refusing_calls",
+"retention_days", "min_retention_days" }`.
 
 **Rotating `ADMIN_SECRETS_KEY`:** set the new key there and the old one in `ADMIN_SECRETS_KEY_PREVIOUS` (comma-separated),
 restart, and once start-up has re-sealed the stored secrets remove the old one. `ADMIN_BASE_PATH` (build time) serves the

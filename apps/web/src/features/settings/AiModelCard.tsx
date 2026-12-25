@@ -203,7 +203,7 @@ export function AiModelCard(): React.JSX.Element | null {
                 <p className="text-sm text-text-2">
                   Your books stay on this computer. When you sign in for LedgerMind AI, what you ask
                   Copilot, and the parts of your books it reads to answer you, are sent to our
-                  servers.
+                  servers. We keep an encrypted record of each question and answer there.
                 </p>
               ) : null}
             </form>

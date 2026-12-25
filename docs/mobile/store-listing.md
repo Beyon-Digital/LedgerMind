@@ -108,7 +108,8 @@ run the app.
 - Photo library: the system's picker hands over the chosen photo only.
 - Face ID and fingerprints stay on the device.
 - Copilot messages, and the text of documents when AI reading is on, go to the
-  workspace's AI provider. Prompts and answers are kept for audit.
+  workspace's AI provider. Prompts and answers are kept for audit, encrypted,
+  for a year unless the workspace or the service sets another period.
 - Deleting data: say how an account is deleted, once that is decided (below).
 
 ## Pictures to take
