@@ -13,7 +13,7 @@ it exists. Nothing here has been published.
 | Apple Developer ID certificate, its password and identity | Apple Developer Program | macOS warns at first launch and asks for the keychain again after each update |
 | Apple ID, app-specific password and team ID | the same Apple account | macOS still warns: the app is signed but not notarized |
 | A Windows code-signing certificate or signing service | a certificate provider | Windows warns at install |
-| An update key pair, with a safe place for the private half and its password | made once, with the command below | No automatic updates. If it is lost later, installed apps can never be updated again |
+| An update key pair, with a safe place for the private half and its password | made once, with the command below | No automatic updates. If it is lost later, installed apps can no longer update themselves |
 | An https address for update information | our hosting | No automatic updates |
 | A yes to the first release, `desktop-v0.1.0`, once the code is on `main` | the owner | Nothing is published |
 

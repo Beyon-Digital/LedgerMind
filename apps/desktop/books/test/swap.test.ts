@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
@@ -131,6 +131,29 @@ test("a power cut in the middle is put back from the journal alone", async () =>
   assert.equal(await recover(dir), "put_back");
   assert.equal(await which(dir), "old");
   assert.ok(!existsSync(join(dir, "ai-records-key")), "the other books' key went with them");
+});
+
+test("leftovers that cannot be deleted spoil neither the swap nor the next start", async () => {
+  await books(dir, "old", true);
+  await books(join(dir, INCOMING), "new", true);
+  await books(join(dir, EARLIER), "older", true);
+  const stuck = join(dir, EARLIER, "media");
+  await chmod(stuck, 0o500);
+  try {
+    await swap(dir, INCOMING);
+    assert.equal(await which(dir), "new");
+    assert.equal(await recover(dir, true), "untidy");
+    assert.equal(await which(dir), "new");
+    // The replaced books wait there: another swap may not begin over them.
+    await books(join(dir, INCOMING), "newest", true);
+    await assert.rejects(swap(dir, INCOMING));
+    assert.equal(await which(join(dir, "leaving-books")), "old");
+    assert.equal(await which(dir), "new");
+  } finally {
+    await chmod(stuck, 0o700).catch(() => undefined);
+  }
+  assert.equal(await recover(dir, true), "finished");
+  assert.equal(await which(join(dir, EARLIER)), "old");
 });
 
 test("open books are never moved or deleted", async () => {

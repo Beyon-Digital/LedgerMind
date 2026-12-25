@@ -45,7 +45,7 @@ const OPS: Record<string, (r: Request) => Promise<unknown>> = {
     }),
   putInPlace: (r) => swap(text(r, "dataDir"), INCOMING),
   putBack: (r) => swap(text(r, "dataDir"), EARLIER),
-  recover: (r) => recover(text(r, "dataDir")),
+  recover: (r) => recover(text(r, "dataDir"), true),
   forgetEarlier: (r) => forgetEarlier(text(r, "dataDir")),
   export: (r) =>
     exportBooks({

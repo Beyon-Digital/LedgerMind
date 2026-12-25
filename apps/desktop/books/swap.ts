@@ -62,14 +62,26 @@ async function putBack(dataDir: string, { from, had }: Journal): Promise<void> {
   await rm(join(dataDir, JOURNAL), { force: true });
 }
 
-/** After a stop in the middle of a swap. Does nothing when there was none. */
-export async function recover(dataDir: string): Promise<"nothing" | "put_back" | "finished"> {
+/** After a stop in the middle of a swap. Does nothing when there was none.
+ * `opening`: the books are about to be opened. The right ones are in place once
+ * the journal says so, and leftovers that cannot be deleted now must not keep
+ * the person out; the journal stays, so a later start tries again. Another swap
+ * must not begin before that is done: it would lose the books set aside. */
+export async function recover(
+  dataDir: string,
+  opening = false,
+): Promise<"nothing" | "put_back" | "finished" | "untidy"> {
   const raw = await readFile(join(dataDir, JOURNAL), "utf8").catch(() => null);
   if (raw === null) return "nothing";
   const journal = JSON.parse(raw) as Journal;
   if (journal.from !== INCOMING && journal.from !== EARLIER) throw new Error("Unknown journal.");
   if (journal.stage === "moved") {
-    await finish(dataDir, journal.from);
+    try {
+      await finish(dataDir, journal.from);
+    } catch (error) {
+      if (!opening) throw error;
+      return "untidy";
+    }
     return "finished";
   }
   await putBack(dataDir, journal);
@@ -112,7 +124,8 @@ export async function swap(
     throw error;
   }
   await before("tidy");
-  await finish(dataDir, from);
+  // The books are in place and the journal says so: the next start tidies.
+  await finish(dataDir, from).catch(() => undefined);
 }
 
 /** Delete the books kept from before the last restore. */

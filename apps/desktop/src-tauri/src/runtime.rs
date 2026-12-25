@@ -45,7 +45,7 @@ pub struct Sidecar {
     closed: AtomicBool,
 }
 
-fn closed(app: &AppHandle) -> bool {
+pub fn closed(app: &AppHandle) -> bool {
     app.state::<Sidecar>().closed.load(Ordering::SeqCst)
 }
 
@@ -147,7 +147,11 @@ fn session_key() -> Option<String> {
 pub fn start(app: &AppHandle, place: Place, data_dir: PathBuf) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let opened = books::recover(&app, &data_dir).and_then(|()| {
+        let recovered = books::recover(&app, &data_dir);
+        if recovered.is_ok() && places::asks_again(&app, &place) {
+            return;
+        }
+        let opened = recovered.and_then(|()| {
             let secret = new_secret()?;
             let key = session_key();
             spawn_local(&app, &data_dir, &secret, key.as_deref(), &place)?;
@@ -187,13 +191,12 @@ pub async fn start_server(app: AppHandle, origin: String, data_dir: PathBuf) {
 /// Close the open workspace: the agent first, which must not outlive the runtime
 /// it reports to. Does nothing when nothing is open.
 pub fn stop(app: &AppHandle) {
-    app.state::<agent::Agent>().stop();
     let sidecar = app.state::<Sidecar>();
-    let child = {
-        let mut process = lock(&sidecar.process);
-        sidecar.closed.store(true, Ordering::SeqCst);
-        process.take()
-    };
+    // Before either lock is taken: whoever holds one has stored its child by the
+    // time it is ours, and whoever comes later sees this.
+    sidecar.closed.store(true, Ordering::SeqCst);
+    app.state::<agent::Agent>().stop();
+    let child = lock(&sidecar.process).take();
     if let Some(mut child) = child {
         stop_sidecar(&mut child);
     }
@@ -517,6 +520,10 @@ fn open_when_ready(app: tauri::AppHandle, data_dir: PathBuf, key: Option<String>
                             return;
                         }
                         if closed(&app) {
+                            // `stop` came while the window was being made.
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.destroy();
+                            }
                             return;
                         }
                         let target = agent::Target::Local {
