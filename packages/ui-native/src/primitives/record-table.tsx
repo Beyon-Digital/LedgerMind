@@ -25,7 +25,7 @@ export interface RecordColumn<Row> {
   render?: (row: Row) => React.ReactNode;
   /** A figure: right aligned, tabular numerals, never wrapped or cut. */
   numeric?: boolean;
-  /** Share of the width on a wide table. Default 1. */
+  /** Share of the width on a wide table. Default 1, a figure 1.5. */
   flex?: number;
   /** Which way this column orders the rows now. Used with `onSort`. */
   sort?: TableSort;
@@ -70,6 +70,15 @@ export function RecordTable<Row>({
   const wide = useWideLayout();
   const inColumns = layout ? layout === "columns" : wide;
   const rule = { borderBottomColor: colors.borderDefault };
+  // On a wide table a column with nothing in it only takes room from the rest.
+  const shown = columns.filter(
+    (column, index) =>
+      index === 0 ||
+      column.render !== undefined ||
+      column.onSort !== undefined ||
+      rows.length === 0 ||
+      rows.some((row) => column.cell(row)),
+  );
   const [first, ...rest] = columns;
   const figure = rest.find((column) => column.numeric);
   const under = rest.filter((column) => column !== figure);
@@ -85,12 +94,12 @@ export function RecordTable<Row>({
 
   const content = (row: Row) =>
     inColumns ? (
-      columns.map((column, index) => (
+      shown.map((column, index) => (
         <View
           key={column.id}
           style={[
             styles.cell,
-            { flex: column.flex ?? 1 },
+            { flex: widthOf(column) },
             column.numeric && styles.end,
           ]}
         >
@@ -146,12 +155,12 @@ export function RecordTable<Row>({
             />
           ) : null}
           {inColumns
-            ? columns.map((column) => (
+            ? shown.map((column) => (
                 <View
                   key={column.id}
                   style={[
                     styles.cell,
-                    { flex: column.flex ?? 1 },
+                    { flex: widthOf(column) },
                     column.numeric && styles.end,
                   ]}
                 >
@@ -205,6 +214,11 @@ export function RecordTable<Row>({
     </View>
   );
 }
+
+/** A figure gets more room than words: it is never cut, and one that had to
+ * shrink would no longer line up with the others. */
+const widthOf = <Row,>(column: RecordColumn<Row>): number =>
+  column.flex ?? (column.numeric ? 1.5 : 1);
 
 function Heading<Row>({
   column,

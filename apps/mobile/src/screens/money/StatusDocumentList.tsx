@@ -246,6 +246,7 @@ export function StatusDocumentList({
                   {
                     id: "status",
                     label: "Status",
+                    flex: 1.5,
                     cell: (doc) => wordsOf(doc).look.label,
                     render: (doc) => (
                       <Badge tone={wordsOf(doc).look.tone}>

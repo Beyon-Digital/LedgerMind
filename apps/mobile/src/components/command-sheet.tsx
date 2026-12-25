@@ -91,6 +91,7 @@ export function ReasonAndDate({
   onDate,
   locked,
   optionalReason = false,
+  maxLength = REASON_MAX,
 }: {
   reason: string;
   onReason: (text: string) => void;
@@ -99,6 +100,7 @@ export function ReasonAndDate({
   onDate?: (iso: string) => void;
   locked: boolean;
   optionalReason?: boolean;
+  maxLength?: number;
 }): React.JSX.Element {
   return (
     <>
@@ -106,7 +108,7 @@ export function ReasonAndDate({
         <TextField
           accessibilityLabel="Reason"
           multiline
-          maxLength={REASON_MAX}
+          maxLength={maxLength}
           editable={!locked}
           placeholder={optionalReason ? "Optional" : undefined}
           value={reason}

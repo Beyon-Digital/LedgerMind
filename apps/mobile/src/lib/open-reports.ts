@@ -120,3 +120,50 @@ export async function getStatement(
     more: data.page?.has_more === true,
   };
 }
+
+/** One control account, in one currency, against the documents behind it. */
+export interface TieOutRow {
+  side: string;
+  currency: string;
+  account_id: string;
+  account_number: string;
+  gl_balance: string;
+  subledger_residual: string;
+  settlement_held: string;
+  difference: string;
+}
+
+/** Something the check could not cover, named by the server's own codes. */
+export interface TieOutGap {
+  role: string;
+  reason: string;
+}
+
+export async function getTieOut(
+  bookId: string,
+  asOf: string,
+  options: CallOptions = {},
+): Promise<{ rows: TieOutRow[]; gaps: TieOutGap[] }> {
+  const data = unwrapV2Read<{ rows?: TieOutRow[]; gaps?: TieOutGap[] }>(
+    await financeV2.reads.readReportingControlTieOut(
+      { spec: { as_of: asOf, book_id: bookId, currency: null } as never },
+      options,
+    ),
+  );
+  return { rows: data.rows ?? [], gaps: data.gaps ?? [] };
+}
+
+const ROLE_WORDS: Record<string, string> = {
+  AR_CONTROL: "what customers owe",
+  AP_CONTROL: "what you owe vendors",
+  CUSTOMER_ADVANCE: "customer advances",
+  VENDOR_ADVANCE: "vendor advances",
+};
+
+/** What was left out of the check, in words. */
+export function gapWords(gap: TieOutGap): string {
+  const about = ROLE_WORDS[gap.role] ?? "one of the control accounts";
+  return gap.reason.startsWith("ambiguous_control_leg")
+    ? `An entry for ${about} touches more than one control account, so it was not checked.`
+    : `No account is set for ${about}, so it was not checked.`;
+}

@@ -94,6 +94,15 @@ export function useCopilotCapabilities() {
   });
 }
 
+/** The AI credit balance with its newest entries. */
+export function useAiCredits() {
+  return useQuery({
+    queryKey: workspaceKeys.copilotCredits(tenant()),
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => copilotApi.credits(10, { signal }),
+  });
+}
+
 export function useCreateConversation(): UseMutationResult<
   Awaited<ReturnType<typeof copilotApi.createConversation>>,
   Error,

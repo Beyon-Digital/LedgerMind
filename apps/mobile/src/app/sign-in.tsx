@@ -234,5 +234,10 @@ export default function SignInScreen(): React.JSX.Element {
 const styles = StyleSheet.create({
   shell: { flex: 1, paddingHorizontal: 28 },
   hero: { flexGrow: 1, justifyContent: "center", paddingBottom: 24 },
-  actions: { marginBottom: 12 },
+  actions: {
+    marginBottom: 12,
+    width: "100%",
+    maxWidth: 480,
+    alignSelf: "center",
+  },
 });

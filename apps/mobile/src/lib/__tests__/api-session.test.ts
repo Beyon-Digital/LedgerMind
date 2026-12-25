@@ -90,3 +90,17 @@ it("keeps a newer session when an older request is rejected", async () => {
   expect(mockRenew).not.toHaveBeenCalled();
   expect(mockSignOut).not.toHaveBeenCalled();
 });
+
+it("sends nothing with a session that has run out and cannot be renewed yet", async () => {
+  mockFresh.mockRejectedValue(new TypeError("Can’t reach the server."));
+  await expect(call("POST")).rejects.toThrow("Can’t reach the server.");
+  expect(mockFetch).not.toHaveBeenCalled();
+  expect(mockSignOut).not.toHaveBeenCalled();
+});
+
+it("does not sign out when a rejected session could not be renewed for lack of an answer", async () => {
+  mockRenew.mockRejectedValue(new TypeError("Can’t reach the server."));
+  mockFetch.mockResolvedValue({ status: 401 });
+  await expect(call()).rejects.toThrow("Can’t reach the server.");
+  expect(mockSignOut).not.toHaveBeenCalled();
+});

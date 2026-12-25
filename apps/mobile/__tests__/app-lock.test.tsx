@@ -241,6 +241,19 @@ describe("when the app comes back", () => {
     expect(appLockState().locked).toBe(true);
   });
 
+  it("is left as it was when the session behind it is renewed", async () => {
+    await opened();
+    mockToken = "renewed";
+    authChanged();
+    expect(appLockState().locked).toBe(false);
+    noteAppState("background", T0);
+    noteAppState("active", T0 + LOCK_AFTER_MS + 1);
+    // Coming to the front is also when a renewal left undone goes through.
+    mockToken = "renewed again";
+    authChanged();
+    expect(appLockState().locked).toBe(true);
+  });
+
   it("locks when the clock was turned back while away", async () => {
     await opened();
     noteAppState("background", T0);

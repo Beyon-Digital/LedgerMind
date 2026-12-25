@@ -15,6 +15,7 @@ export function SearchPicker({
   options,
   onChange,
   clearLabel,
+  disabled,
 }: {
   /** What the field is for; also the sheet's title. */
   label: string;
@@ -24,6 +25,7 @@ export function SearchPicker({
   onChange: (value: string) => void;
   /** For an optional field: the choice that empties it. */
   clearLabel?: string;
+  disabled?: boolean;
 }): React.JSX.Element {
   return (
     <Combobox
@@ -38,6 +40,7 @@ export function SearchPicker({
       onValueChange={(next) => onChange(next ?? "")}
       clearable={clearLabel !== undefined}
       clearLabel={clearLabel}
+      disabled={disabled}
     />
   );
 }

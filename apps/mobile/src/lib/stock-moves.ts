@@ -2,6 +2,7 @@
 //! commands as the web's `inventory/stockApi`. Quantities and costs are exact
 //! decimal text; the one difference worked out here uses whole numbers.
 
+import { MONEY_SCALE, ZERO, add, formatMoney, parseDec, sign } from "./decimal";
 import { runSalesCommand as run } from "./sales";
 
 const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
@@ -141,3 +142,50 @@ export const cancelTransfer = (
     key,
     bookId,
   );
+
+/** Changes what held stock is worth and leaves its quantity alone. It carries
+ * the balance version the person saw. */
+export const revalueStock = (
+  input: {
+    item_id: string;
+    warehouse_id: string;
+    location_id: string | null;
+    value_delta: string;
+    offset_account_number: string;
+    accounting_date: string;
+    book_id: string;
+    reason: string;
+    expected_balance_version: number | null;
+  },
+  key: string,
+) =>
+  run(
+    "inventory.adjust",
+    {
+      ...input,
+      kind: "VALUE",
+      qty_delta: null,
+      source_document_id: null,
+      source_movement_id: null,
+    },
+    key,
+    input.book_id,
+  );
+
+/** What a change of value comes to, or what is wrong with it. */
+export function revaluation(
+  text: string,
+  held: string,
+): { change: string; after: string } | { problem: string | null } {
+  if (!text.trim()) return { problem: null };
+  const change = parseDec(text.trim().replace(/,/g, ""), MONEY_SCALE, true);
+  if (!change || sign(change) === 0)
+    return {
+      problem:
+        "Enter an amount other than zero. Use a minus sign to take value off.",
+    };
+  const after = add(parseDec(held, MONEY_SCALE, true) ?? ZERO, change);
+  if (sign(after) < 0)
+    return { problem: "That would take the stock’s value below zero." };
+  return { change: formatMoney(change), after: formatMoney(after) };
+}

@@ -1,7 +1,13 @@
-import React from "react";
+import React, { useState } from "react";
 import { useLocalSearchParams } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import { CardShell, DataCard, Kv, ListRow } from "@finops/ui-native";
+import {
+  CardShell,
+  DataCard,
+  Kv,
+  ListRow,
+  IconButton,
+} from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -20,6 +26,9 @@ import { ScreenShell } from "../../components/shell";
 import { movementIcon } from "../../lib/row-icons";
 import { ReorderRules } from "./ReorderRules";
 import { StockMoves, useStockMoves } from "./StockMoves";
+import { RevalueSheet } from "./RevalueSheet";
+import { useCan } from "../../lib/items";
+import { isPositive } from "../../lib/stock-moves";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { formatAmount } from "@finops/api-client";
 
@@ -53,6 +62,8 @@ export function InventoryItemScreen(): React.JSX.Element {
   });
   const it = item.data;
   const moves = useStockMoves(balances.data?.items ?? []);
+  const can = useCan();
+  const [revaluing, setRevaluing] = useState(false);
 
   return (
     <ScreenShell route="/inventory" title="Item" headerActions={moves.actions}>
@@ -99,6 +110,21 @@ export function InventoryItemScreen(): React.JSX.Element {
           void item.refetch();
           void balances.refetch();
         }}
+        aside={
+          it &&
+          can("inventory.adjust") &&
+          (balances.data?.items ?? []).some((b) =>
+            isPositive(b.qty_physical),
+          ) ? (
+            <IconButton
+              icon="money"
+              variant="ghost"
+              size={44}
+              accessibilityLabel="Change stock value"
+              onPress={() => setRevaluing(true)}
+            />
+          ) : undefined
+        }
         empty={{ title: "No stock", body: "This item has no on-hand balance." }}
       >
         {(balances.data?.items ?? []).map((b) => (
@@ -113,6 +139,15 @@ export function InventoryItemScreen(): React.JSX.Element {
         ))}
       </DataCard>
       {it ? <StockMoves item={it} moves={moves} /> : null}
+      {it ? (
+        <RevalueSheet
+          item={it}
+          balances={balances.data?.items ?? []}
+          warehouseName={moves.warehouseName}
+          open={revaluing}
+          onClose={() => setRevaluing(false)}
+        />
+      ) : null}
       {it ? (
         <ReorderRules itemId={itemId} itemName={it.name} uom={it.base_uom} />
       ) : null}

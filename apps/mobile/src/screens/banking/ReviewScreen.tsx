@@ -9,6 +9,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   useInfiniteQuery,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { formatAmount } from "@finops/api-client";
@@ -34,10 +35,13 @@ import { fetchMatch, matchNeedsDecision } from "../../lib/payments";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import {
   CommandRefused,
+  acceptRule,
   confirmSuggestedMatch,
   matchRecordedEntry,
   oneStepRefusal,
   reviewQueue,
+  ruleAccounts,
+  ruleOf,
   type ReviewLine,
 } from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
@@ -48,10 +52,13 @@ import { RefusalNotice } from "./RefusalNotice";
 function LineCard({
   line,
   bookId,
+  ruleAccount,
   onCategorize,
 }: {
   line: ReviewLine;
   bookId: string | null;
+  /** The name of the account this line's rule posts to. */
+  ruleAccount: string | undefined;
   onCategorize: () => void;
 }): React.JSX.Element {
   const { colors } = useTheme();
@@ -121,7 +128,25 @@ function LineCard({
         });
     },
   });
-  const busy = confirm.isPending || match.isPending;
+  const rule = ruleOf(line);
+  const ruleKey = useRef<string | null>(null);
+  const accept = useMutation({
+    meta: { success: "Posted" },
+    mutationFn: async () => {
+      if (!bookId) throw new Error("No book to post to.");
+      ruleKey.current ??= attemptKey("banking.rule.apply");
+      await acceptRule(line, bookId, ruleKey.current);
+    },
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
+        invalidateLedgerWrites(client, tenant),
+      ]),
+    onError: (error) => {
+      if (error instanceof CommandRefused) ruleKey.current = null;
+    },
+  });
+  const busy = confirm.isPending || match.isPending || accept.isPending;
 
   return (
     <Card>
@@ -158,6 +183,12 @@ function LineCard({
             {`Suggested match: ${suggestion.label}`}
           </NText>
         ) : null}
+        {rule ? (
+          <NText variant="label" color={colors.textSecondary}>
+            {`Rule: ${[rule.name, ruleAccount].filter(Boolean).join(" · ")}`}
+          </NText>
+        ) : null}
+        {accept.error ? <RefusalNotice error={accept.error} /> : null}
         {confirm.error ? (
           <Notice tone="danger">{queryError(confirm.error)}</Notice>
         ) : null}
@@ -184,6 +215,17 @@ function LineCard({
               onPress={() => confirm.mutate()}
             >
               Confirm
+            </Button>
+          ) : null}
+          {rule ? (
+            <Button
+              icon="check"
+              loading={accept.isPending}
+              disabled={busy || !bookId}
+              accessibilityLabel={`Accept ${rule.name}: ${name}`}
+              onPress={() => accept.mutate()}
+            >
+              Accept
             </Button>
           ) : null}
           <Button
@@ -242,6 +284,13 @@ export function ReviewScreen(): React.JSX.Element {
   });
   const lines = queue.data?.pages.flatMap((page) => page.items) ?? [];
   const summaries = accounts.data ?? [];
+  // A suggestion names its account by id; the rules know its name.
+  const rules = useQuery({
+    queryKey: [...workspaceKeys.banking(tenant), "rule-accounts"],
+    staleTime: stale.accounts,
+    enabled: lines.some((line) => ruleOf(line) !== null),
+    queryFn: ({ signal }) => ruleAccounts({ signal }),
+  });
 
   return (
     <ScreenShell
@@ -288,6 +337,7 @@ export function ReviewScreen(): React.JSX.Element {
               key={line.bank_line_id}
               line={line}
               bookId={bookId}
+              ruleAccount={rules.data?.[ruleOf(line)?.rule_id ?? ""]}
               onCategorize={() => setCategorizing(line)}
             />
           ))}

@@ -34,9 +34,16 @@ import {
 import type { IconName } from "@finops/icons";
 
 import { Disclosure } from "../../components/disclosure";
+import {
+  creditLabel,
+  isOut,
+  OUT_OF_CREDITS,
+  signedCredits,
+} from "../../lib/ai-credits";
 import { ScreenShell } from "../../components/shell";
 import { useApplyPreset, useAutonomy } from "../../lib/autonomy-hooks";
 import {
+  useAiCredits,
   useCopilotCapabilities,
   useCopilotModels,
 } from "../../lib/copilot-hooks";
@@ -49,7 +56,7 @@ import {
   type MemoryNote,
 } from "../../lib/settings";
 import { refusalReason } from "../../lib/surface-commands";
-import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 
 type Saved = { tone: "positive" | "danger"; words: string };
 
@@ -426,6 +433,57 @@ function NotesSection(): React.JSX.Element {
   );
 }
 
+/** The balance, and what it was last spent on. */
+function CreditsSection(): React.JSX.Element {
+  const { colors } = useTheme();
+  const credits = useAiCredits();
+  const data = credits.data;
+  return (
+    <View style={{ gap: 8 }}>
+      <SectionTitle icon="wallet" title="AI credits" />
+      {credits.isPending ? (
+        <RowSkeleton />
+      ) : !data ? (
+        <Notice
+          tone="danger"
+          action={
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={() => void credits.refetch()}
+            >
+              Try again
+            </Button>
+          }
+        >
+          {queryError(credits.error)}
+        </Notice>
+      ) : (
+        <>
+          <NText variant="heading" color={colors.textPrimary}>
+            {`${formatAmount(data.balance, null)} ${data.unit}`}
+          </NText>
+          {isOut(data) ? (
+            <Notice tone="warning">{OUT_OF_CREDITS}</Notice>
+          ) : null}
+          {data.recent.length > 0 ? (
+            <Disclosure label="Activity">
+              {data.recent.map((entry) => (
+                <ListRow
+                  key={entry.id}
+                  title={creditLabel(entry)}
+                  subtitle={shortDate(entry.at)}
+                  amount={signedCredits(entry.amount)}
+                />
+              ))}
+            </Disclosure>
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+}
+
 function ToolsSection(): React.JSX.Element | null {
   const { colors } = useTheme();
   const capabilities = useCopilotCapabilities();
@@ -463,6 +521,7 @@ export function AiSettingsScreen(): React.JSX.Element {
       <View style={{ gap: 24 }}>
         <AutonomySection />
         <ModelSection />
+        <CreditsSection />
         <NotesSection />
         <ToolsSection />
       </View>

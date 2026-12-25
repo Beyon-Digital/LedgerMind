@@ -200,11 +200,24 @@ export function ScreenShell({
       {header}
       <KeyboardLift inset={bleed ? 0 : insets.bottom}>
         <View
-          style={
+          style={[
             bleed
               ? styles.bleed
-              : [styles.content, { flex: 1, paddingBottom: 12 + insets.bottom }]
-          }
+              : [
+                  styles.content,
+                  { flex: 1, paddingBottom: 12 + insets.bottom },
+                ],
+            // A list and the search above it share the same two edges.
+            wide && [
+              styles.centred,
+              {
+                maxWidth:
+                  bleed || tabRoot || measure === "list"
+                    ? LIST_MEASURE
+                    : PAGE_MEASURE,
+              },
+            ],
+          ]}
         >
           {children}
         </View>

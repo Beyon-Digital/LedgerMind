@@ -57,6 +57,7 @@ import type {
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/workspace";
 import { askRecordFromParams } from "../../lib/ask-context";
+import { askError } from "../../lib/ai-credits";
 import { uploadDocument } from "../../lib/documents";
 import { useDocumentSource } from "../../components/document-source";
 import { queryError } from "../../lib/ui-hooks";
@@ -413,7 +414,7 @@ export function CopilotScreen(): React.JSX.Element {
         setActiveId(result.conversation.id);
         setPendingRunId(null);
       },
-      onError: (error) => setSendError(queryError(error)),
+      onError: (error) => setSendError(askError(error)),
     });
   };
   const sendNow = (text: string) => {
@@ -447,7 +448,7 @@ export function CopilotScreen(): React.JSX.Element {
           });
           setPendingRunId(started.id);
         })
-        .catch((error) => setSendError(queryError(error)));
+        .catch((error) => setSendError(askError(error)));
     if (selectedId) {
       void send
         .sendMode(message, mode, {
@@ -456,7 +457,7 @@ export function CopilotScreen(): React.JSX.Element {
           context_refs,
         })
         .then(({ run: started }) => setPendingRunId(started.id))
-        .catch((error) => setSendError(queryError(error)));
+        .catch((error) => setSendError(askError(error)));
       return;
     }
     // No conversation yet — start one so prompt chips / send work from the
@@ -467,7 +468,7 @@ export function CopilotScreen(): React.JSX.Element {
         setPendingRunId(null);
         void deliver(result.conversation.id);
       },
-      onError: (error) => setSendError(queryError(error)),
+      onError: (error) => setSendError(askError(error)),
     });
   };
 
@@ -498,7 +499,7 @@ export function CopilotScreen(): React.JSX.Element {
         setRetries((previous) => ({ ...previous, [runId]: started.id }));
         if (openId.current === conversationId) setPendingRunId(started.id);
       })
-      .catch((error) => setSendError(queryError(error)))
+      .catch((error) => setSendError(askError(error)))
       .finally(() => {
         retryInFlight.current = false;
         setRetrying(false);

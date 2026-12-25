@@ -174,5 +174,11 @@ export default function VerifyCodeScreen(): React.JSX.Element {
 const styles = StyleSheet.create({
   shell: { flex: 1, paddingHorizontal: 28 },
   brand: { alignItems: "center", paddingHorizontal: 4, gap: 12 },
-  actions: { marginBottom: 12, marginTop: 28 },
+  actions: {
+    marginBottom: 12,
+    marginTop: 28,
+    width: "100%",
+    maxWidth: 480,
+    alignSelf: "center",
+  },
 });

@@ -60,6 +60,24 @@ export interface ReviewLine {
   open_session_id: string | null;
   suggestion: MatchSuggestion | null;
   recorded_entry?: RecordedEntry | null;
+  /** The bank rule that wins this line, worked out when the queue is read. */
+  rule_suggestion?: RuleSuggestion | null;
+}
+
+export interface RuleSuggestion {
+  rule_id: string | null;
+  name: string;
+  row_version: number;
+  account_id: string;
+}
+
+/** The rule to go by: only for a line nothing in the books explains. */
+export function ruleOf(
+  line: ReviewLine,
+): (RuleSuggestion & { rule_id: string }) | null {
+  const rule =
+    line.recorded_entry || line.suggestion ? null : line.rule_suggestion;
+  return rule?.rule_id ? { ...rule, rule_id: rule.rule_id } : null;
 }
 
 export type DocumentKind = "INVOICE" | "BILL";
@@ -321,6 +339,70 @@ export const matchRecordedEntry = (
   input: { bank_line_id: string; book_id: string; match_journal_id: string },
   key: string,
 ) => runCommand("banking.line.categorize", { ...input }, key, input.book_id);
+
+/** The account each rule posts to, by rule. */
+export async function ruleAccounts(
+  options: CallOptions = {},
+): Promise<Record<string, string>> {
+  const page = await readPage<{
+    rule_id: string;
+    account_name: string | null;
+  }>("banking/list_rules", { status: "ACTIVE" }, null, options);
+  return Object.fromEntries(
+    page.items.map((rule) => [rule.rule_id, rule.account_name ?? ""]),
+  );
+}
+
+const RULE_REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/no_rule_matches/, "No rule matches this line any more."],
+  [/rule_no_longer_wins/, "Another rule comes first for this line now."],
+  [/rule_changed/, "The rule changed since this list was loaded."],
+  [/line_not_found/, "This line is no longer here."],
+  [/line_not_awaiting_review/, "This line has already been dealt with."],
+  [
+    /foreign_currency_not_supported|RATE_REQUIRED/,
+    "A rule cannot post in another currency yet. Categorize it instead.",
+  ],
+  [/capability:/, "You do not have permission to do this."],
+];
+
+/** Sends a line where its rule says, at the version the person saw. The command
+ * succeeds even when it refuses the line, so the line's own answer is read. */
+export async function acceptRule(
+  line: ReviewLine,
+  bookId: string,
+  key: string,
+): Promise<void> {
+  const rule = ruleOf(line);
+  if (!rule) throw new Error("No rule matches this line.");
+  const out = await runCommand(
+    "banking.rule.apply",
+    {
+      book_id: bookId,
+      lines: [
+        {
+          bank_line_id: line.bank_line_id,
+          rule_id: rule.rule_id,
+          expected_rule_version: rule.row_version,
+        },
+      ],
+    },
+    key,
+    bookId,
+  );
+  const answer = (
+    out.lines as { outcome?: string; reason?: string | null }[] | undefined
+  )?.[0];
+  if (!answer) throw new Error("The server did not answer for this line.");
+  if (answer.outcome !== "REFUSED") return;
+  const reason = answer.reason ?? "";
+  throw new CommandRefused(
+    oneStepRefusal(new Error(reason))
+      ? reason
+      : (RULE_REFUSALS.find(([pattern]) => pattern.test(reason))?.[1] ??
+        "The rule could not post this line. Categorize it instead."),
+  );
+}
 
 /** The refusals of the one-step entries that need saying in plain words. The
  * reason arrives in the message, from a receipt or from an HTTP refusal. */

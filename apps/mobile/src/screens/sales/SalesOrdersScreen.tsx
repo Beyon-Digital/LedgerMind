@@ -156,10 +156,18 @@ export function SalesOrdersScreen(): React.JSX.Element {
             label: "Date",
             cell: (order) => shortDate(order.order_date),
           },
-          { id: "delivery", label: "Delivery", cell: deliveryProgress },
+          {
+            id: "delivery",
+            label: "Delivery",
+            cell: (order) =>
+              order.lifecycle === "DRAFT"
+                ? null
+                : `${order.lines_delivered} of ${order.line_count} lines`,
+          },
           {
             id: "status",
             label: "Status",
+            flex: 1.2,
             cell: (order) => LIFECYCLE_WORDS[order.lifecycle],
           },
           {

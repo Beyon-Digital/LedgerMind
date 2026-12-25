@@ -131,12 +131,15 @@ export function useSalesCommand<T>({
   prefix,
   run,
   fallback,
+  words,
   success,
   onDone,
 }: {
   prefix: string;
   run: (key: string) => Promise<T>;
   fallback: string;
+  /** Sentences for refusals only this command has. */
+  words?: (reason: unknown) => string | null;
   /** Confirmed with a toast (ADR-0013). */
   success?: string;
   onDone: (result: T) => unknown;
@@ -163,7 +166,9 @@ export function useSalesCommand<T>({
       const lost = outcomeUnknown(reason);
       if (!lost) key.current = null;
       setUnknown(lost);
-      setError(salesRefusal(reason, fallback));
+      setError(
+        (lost ? null : words?.(reason)) ?? salesRefusal(reason, fallback),
+      );
     },
   });
   return {

@@ -14,6 +14,7 @@ import { uploadDocument } from "../../lib/documents";
 import { useCan } from "../../lib/items";
 import { invalidateMediaWrites } from "../../lib/query";
 import { useBankSummaries } from "../../lib/standard-hooks";
+import { formatFromName, handStatement } from "../../lib/statement-file";
 import { queryError } from "../../lib/ui-hooks";
 import { activeTenantId } from "../../lib/workspace";
 import { OpenAccountSheet } from "./OpenAccountSheet";
@@ -28,7 +29,14 @@ export function BankingScreen(): React.JSX.Element {
   const statement = useMutation({
     mutationFn: async () => {
       const picked = await source.choose();
-      return picked ? uploadDocument(picked) : null;
+      if (!picked) return null;
+      // A bank's own file is read here; a photo or a PDF goes to Documents.
+      if (formatFromName(picked.name) !== null) {
+        handStatement(picked);
+        router.push("/banking/import" as never);
+        return null;
+      }
+      return uploadDocument(picked);
     },
     onSuccess: () =>
       invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),

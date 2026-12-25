@@ -367,4 +367,32 @@ describe("RecordTable", () => {
     fireEvent.press(screen.getByRole("checkbox", { name: "Select all rows" }));
     expect(head()).toBe(false);
   });
+
+  it("gives no room in columns to a part that no row has", () => {
+    const part = (due: string | null) => ({ id: String(due), due });
+    const columns = [
+      { id: "id", label: "Record", cell: (row: { id: string }) => row.id },
+      {
+        id: "due",
+        label: "Still due",
+        numeric: true,
+        cell: (row: { due: string | null }) => row.due,
+      },
+    ];
+    const table = (rows: ReturnType<typeof part>[]) => (
+      <ThemeProvider>
+        <RecordTable
+          accessibilityLabel="Records"
+          layout="columns"
+          columns={columns}
+          rows={rows}
+          rowId={(row) => row.id}
+        />
+      </ThemeProvider>
+    );
+    const view = render(table([part(null)]));
+    expect(screen.queryByText("Still due") === null).toBe(true);
+    view.rerender(table([part(null), part("5.00")]));
+    expect(screen.getByText("Still due")).toBeTruthy();
+  });
 });

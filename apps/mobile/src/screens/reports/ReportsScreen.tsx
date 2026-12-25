@@ -20,6 +20,7 @@ import { formatMoney } from "@finops/api-client";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { AgingReport } from "./AgingReport";
 import { PartyStatement } from "./PartyStatement";
+import { TieOutReport } from "./TieOutReport";
 
 type ReportKind =
   | "income"
@@ -27,7 +28,8 @@ type ReportKind =
   | "trial"
   | "receivables"
   | "payables"
-  | "statement";
+  | "statement"
+  | "tie-out";
 
 const KINDS: { value: ReportKind; label: string; icon: IconName }[] = [
   { value: "income", label: "P&L", icon: "trend" },
@@ -36,6 +38,7 @@ const KINDS: { value: ReportKind; label: string; icon: IconName }[] = [
   { value: "receivables", label: "Owed to you", icon: "money-in" },
   { value: "payables", label: "To pay", icon: "money-out" },
   { value: "statement", label: "Statements", icon: "document" },
+  { value: "tie-out", label: "Control accounts", icon: "link" },
 ];
 
 export function ReportsScreen(): React.JSX.Element {
@@ -146,6 +149,7 @@ export function ReportsScreen(): React.JSX.Element {
         <AgingReport key={kind} side={kind === "receivables" ? "AR" : "AP"} />
       ) : null}
       {kind === "statement" ? <PartyStatement /> : null}
+      {kind === "tie-out" ? <TieOutReport /> : null}
       {ledger ? (
         <>
           <View style={styles.metricGrid}>

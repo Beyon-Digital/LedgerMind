@@ -23,6 +23,16 @@ jest.mock("../src/lib/ui-hooks", () => ({
   queryError: (e: Error) => e.message,
 }));
 jest.mock("../src/lib/copilot-hooks", () => ({
+  useAiCredits: () => ({
+    isPending: false,
+    data: {
+      balance: "0.000000",
+      unit: "credits",
+      enforced: true,
+      recent: [],
+      next_cursor: null,
+    },
+  }),
   useCopilotModels: () => ({
     data: {
       models: [
@@ -110,6 +120,13 @@ describe("AI settings on the phone", () => {
     fireEvent.press(screen.getByText("Save"));
     confirmAlert("Change autonomy");
     await screen.findByText(/Someone else changed these settings/);
+  });
+
+  it("says the balance, and that it has run out", async () => {
+    read(autonomyRead());
+    mount();
+    expect(await screen.findByText(/^0(\.0+)? credits$/)).toBeTruthy();
+    expect(screen.getByText("You are out of AI credits.")).toBeTruthy();
   });
 
   it("shows what always needs a person and what Copilot can never do", async () => {

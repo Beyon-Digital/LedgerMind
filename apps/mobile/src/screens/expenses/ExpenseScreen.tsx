@@ -15,6 +15,7 @@ import {
 } from "@finops/ui-native";
 
 import { DateField } from "../../components/date-field";
+import { EmployeePicker } from "../../components/employee-picker";
 import { uploadDocument } from "../../lib/documents";
 import { useDocumentSource } from "../../components/document-source";
 import { usePrimaryBook } from "../../lib/finance";
@@ -63,8 +64,6 @@ export function ExpenseScreen(): React.JSX.Element {
     staleTime: stale.accounts,
     retry: false,
   });
-  // Contract gap: no v2 read lists PAYEE-role parties (the employee
-  // directory), so the claimant field is a free-text party id for now.
   const [employeePartyId, setEmployeePartyId] = useState("");
   const [claimReference, setClaimReference] = useState(
     `EXP-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
@@ -98,7 +97,7 @@ export function ExpenseScreen(): React.JSX.Element {
     lines.every(lineComplete) &&
     !busy;
   const missing: string[] = [];
-  if (!employeePartyId.trim()) missing.push("claimant party id");
+  if (!employeePartyId.trim()) missing.push("claimant");
   lines.forEach((line, i) => {
     if (!lineComplete(line)) {
       const parts = [
@@ -206,14 +205,10 @@ export function ExpenseScreen(): React.JSX.Element {
             title="The claim"
             subtitle={`Amounts in ${currency}`}
           >
-            <FormField
-              label="Claimant"
-              hint="The employee's party id — the directory read is a pending contract gap"
-            >
-              <TextField
+            <FormField label="Claimant">
+              <EmployeePicker
                 value={employeePartyId}
-                placeholder="Party id of the employee (PAYEE role)"
-                onChangeText={setEmployeePartyId}
+                onChange={setEmployeePartyId}
               />
             </FormField>
             <FormField label="Claim reference">

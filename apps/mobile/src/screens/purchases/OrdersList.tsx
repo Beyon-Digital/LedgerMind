@@ -129,12 +129,21 @@ export function OrdersList(): React.JSX.Element {
             {
               id: "date",
               label: "Date",
+              flex: 1.2,
               cell: (order) => fmtDate(order.created_at),
             },
-            { id: "received", label: "Received", cell: receiptProgress },
+            {
+              id: "received",
+              label: "Received",
+              cell: (order) =>
+                order.lifecycle === "DRAFT"
+                  ? null
+                  : `${order.lines_received} of ${order.line_count} lines`,
+            },
             {
               id: "status",
               label: "Status",
+              flex: 1.9,
               cell: (order) => LIFECYCLE[order.lifecycle].label,
             },
             {

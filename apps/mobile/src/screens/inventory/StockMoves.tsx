@@ -95,7 +95,7 @@ export function useStockMoves(balances: readonly StockBalanceRow[]) {
 type Moves = ReturnType<typeof useStockMoves>;
 
 /** What every movement needs: the book, its accounts and a costing method. */
-function useSetup() {
+export function useSetup() {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;

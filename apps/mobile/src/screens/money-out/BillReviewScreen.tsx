@@ -28,11 +28,13 @@ import {
   submitBill,
   type BillEvent,
 } from "../../lib/money-out";
-import { stale, workspaceKeys } from "../../lib/query";
+import { isUnsettledReceipt, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
 import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
+import { matchRefusal } from "../../lib/bill-match";
+import { BillMatchCard, useBillMatch } from "./BillMatch";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -58,6 +60,16 @@ const EVENT_ICONS: Record<string, IconName> = {
   CANCELLED: "close",
   DUPLICATE_CONFIRMED: "copy",
   DUPLICATE_CLEARED: "success",
+};
+
+const LIFECYCLE_WORDS: Record<string, string> = {
+  RECEIVED: "Received",
+  SUBMITTED: "Waiting for approval",
+  APPROVED: "Approved",
+  POSTED: "Posted",
+  REJECTED: "Rejected",
+  CANCELLED: "Cancelled",
+  DUPLICATE: "Duplicate",
 };
 
 const LIFECYCLE_TONES: Record<
@@ -94,6 +106,8 @@ export function BillReviewScreen(): React.JSX.Element {
     staleTime: stale.accounts,
   });
   const bill = detail.data?.bill ?? null;
+  const match = useBillMatch(billId);
+  const matchWaits = match.data?.status === "PENDING_TOLERANCE";
   const vendorName =
     vendors.data?.contacts.find((c) => c.party_id === bill?.party_id)?.name ??
     "Vendor on file";
@@ -113,10 +127,21 @@ export function BillReviewScreen(): React.JSX.Element {
     setBusy(label);
     setNotice("");
     try {
-      await fn();
+      const done = await fn();
+      // The server records a refusal as an answer: it is not a success.
+      if (isUnsettledReceipt(done)) {
+        const { receipt } = done as {
+          receipt: { error_reason?: string | null; error_code?: string | null };
+        };
+        throw new Error(
+          receipt.error_reason ??
+            receipt.error_code ??
+            "It did not go through. Nothing was recorded.",
+        );
+      }
       await refresh();
     } catch (e) {
-      setNotice(queryError(e));
+      setNotice(matchRefusal(e) ?? queryError(e));
     } finally {
       setBusy("");
     }
@@ -150,10 +175,10 @@ export function BillReviewScreen(): React.JSX.Element {
   return (
     <ScreenShell route="/money/bills" title="Review a bill">
       <NText variant="body" color={colors.textSecondary}>
-        {vendorName} · approval is not settlement.
+        {vendorName}
       </NText>
       <Badge tone={LIFECYCLE_TONES[bill.lifecycle] ?? "neutral"}>
-        {bill.lifecycle}
+        {LIFECYCLE_WORDS[bill.lifecycle] ?? "Bill"}
       </Badge>
       <AskCopilotButton
         record={{
@@ -194,7 +219,12 @@ export function BillReviewScreen(): React.JSX.Element {
           ["Vendor", vendorName],
           ["Vendor reference", bill.vendor_reference],
           ["Invoice date", shortDate(bill.vendor_invoice_date)],
-          ["Planned accounting date", bill.planned_accounting_date ?? "—"],
+          [
+            "Accounting date",
+            bill.planned_accounting_date
+              ? shortDate(bill.planned_accounting_date)
+              : "—",
+          ],
         ].map(([label, value]) => (
           <ListRow key={label} title={label} subtitle={value} />
         ))}
@@ -221,14 +251,11 @@ export function BillReviewScreen(): React.JSX.Element {
           </Button>
         ) : null}
       </CardShell>
-      <CardShell
-        icon="arrow"
-        title="Next step"
-        subtitle="Each action posts one command — nothing is optimistic"
-      >
+      <BillMatchCard bill={bill} bookId={bill.book_id ?? book.data ?? null} />
+      <CardShell icon="arrow" title="Next step">
         {bill.lifecycle === "RECEIVED" ? (
           <>
-            <FormField label="Accounting date" hint="The date the post binds">
+            <FormField label="Accounting date">
               <DateField
                 value={accountingDate}
                 placeholder="Pick the accounting date"
@@ -296,16 +323,17 @@ export function BillReviewScreen(): React.JSX.Element {
             >
               Reject
             </Button>
-            <NText variant="caption" color={colors.textTertiary}>
-              The approval binds the exact post payload — changing details later
-              needs a fresh preview.
-            </NText>
           </>
         ) : null}
         {bill.lifecycle === "APPROVED" ? (
           <>
+            {matchWaits ? (
+              <NText variant="small" color={colors.textSecondary}>
+                Decide the purchase order match first.
+              </NText>
+            ) : null}
             <Button
-              disabled={!book.data}
+              disabled={!book.data || matchWaits}
               onPress={() =>
                 void act("post", async () => {
                   // `payables.bill.post` validates expected_version against the
@@ -341,10 +369,6 @@ export function BillReviewScreen(): React.JSX.Element {
             >
               Post to the books
             </Button>
-            <NText variant="caption" color={colors.textTertiary}>
-              Posting issues the bill document and opens the payable — payment
-              stays a separate step.
-            </NText>
           </>
         ) : null}
         {bill.lifecycle === "POSTED" ? (
@@ -359,12 +383,12 @@ export function BillReviewScreen(): React.JSX.Element {
         ) : null}
         {terminal && bill.lifecycle !== "POSTED" ? (
           <NText variant="small" color={colors.textSecondary}>
-            This bill is terminal — nothing left to do here.
+            Nothing left to do.
           </NText>
         ) : null}
         {!terminal ? (
           <>
-            <FormField label="Note / reason" hint="Used by reject or cancel">
+            <FormField label="Note / reason">
               <TextField
                 value={reason}
                 placeholder="Optional"
@@ -391,11 +415,7 @@ export function BillReviewScreen(): React.JSX.Element {
           </>
         ) : null}
       </CardShell>
-      <CardShell
-        icon="clock"
-        title="History"
-        subtitle="The bill's ordered lifecycle journal"
-      >
+      <CardShell icon="clock" title="History">
         {(detail.data?.events ?? []).length === 0 ? (
           <NText variant="small" color={colors.textTertiary}>
             No events yet.
@@ -406,7 +426,7 @@ export function BillReviewScreen(): React.JSX.Element {
               key={event.event_id}
               icon={EVENT_ICONS[event.kind] ?? "clock"}
               title={EVENT_LABELS[event.kind] ?? event.kind.replace(/_/g, " ")}
-              subtitle={`${event.created_at ? shortDate(event.created_at) : ""} · seq ${event.seq}`}
+              subtitle={event.created_at ? shortDate(event.created_at) : ""}
             />
           ))
         )}
