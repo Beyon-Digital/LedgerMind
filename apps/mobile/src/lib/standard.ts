@@ -13,6 +13,8 @@ import {
   type PaymentSuggestion,
   type SortParams,
 } from "@finops/api-client";
+
+import { boughtFields, type Bought } from "./purchase-facts";
 import { Refused } from "./attempt-key";
 
 // ---------------------------------------------------------------------------
@@ -335,6 +337,7 @@ export interface CategorizeInput {
   /** Only when the person says it is a separate payment from the entry already
    * in the books: a second entry is posted. */
   confirm_separate_entry?: boolean;
+  bought?: Bought;
 }
 
 export const categorizeLine = (input: CategorizeInput, key: string) =>
@@ -347,6 +350,7 @@ export const categorizeLine = (input: CategorizeInput, key: string) =>
       ...(input.party_id ? { party_id: input.party_id } : {}),
       memo: input.memo,
       ...(input.confirm_separate_entry ? { confirm_separate_entry: true } : {}),
+      ...(input.bought ? boughtFields(input.bought) : {}),
     },
     key,
     input.book_id,
@@ -359,17 +363,27 @@ export const matchRecordedEntry = (
   key: string,
 ) => runCommand("banking.line.categorize", { ...input }, key, input.book_id);
 
-/** The account each rule posts to, by rule. */
-export async function ruleAccounts(
+/** Where a rule sends a line, and what it says was bought. */
+export interface RuleOutcome {
+  rule_id: string;
+  account_name: string | null;
+  party_id?: string | null;
+  tax_code?: string | null;
+  catalog_item_id?: string | null;
+  hsn_sac?: string | null;
+}
+
+/** The rules in use, by rule. */
+export async function ruleOutcomes(
   options: CallOptions = {},
-): Promise<Record<string, string>> {
-  const page = await readPage<{
-    rule_id: string;
-    account_name: string | null;
-  }>("banking/list_rules", { status: "ACTIVE" }, null, options);
-  return Object.fromEntries(
-    page.items.map((rule) => [rule.rule_id, rule.account_name ?? ""]),
+): Promise<Record<string, RuleOutcome>> {
+  const page = await readPage<RuleOutcome>(
+    "banking/list_rules",
+    { status: "ACTIVE" },
+    null,
+    options,
   );
+  return Object.fromEntries(page.items.map((rule) => [rule.rule_id, rule]));
 }
 
 const RULE_REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -453,6 +467,7 @@ export interface ExpenseInput {
   vendor_party_id?: string | null;
   memo: string;
   evidence_id?: string | null;
+  bought?: Bought;
 }
 
 export const recordExpense = (input: ExpenseInput, key: string) =>
@@ -470,6 +485,7 @@ export const recordExpense = (input: ExpenseInput, key: string) =>
         : {}),
       memo: input.memo,
       ...(input.evidence_id ? { evidence_id: input.evidence_id } : {}),
+      ...(input.bought ? boughtFields(input.bought) : {}),
     },
     key,
     input.book_id,

@@ -67,7 +67,6 @@ export function AssetsScreen(): React.JSX.Element {
       <DataCard
         icon="calendar"
         title="Schedules"
-        subtitle="Depreciation schedules — tap one for its live version."
         loading={schedules.isLoading}
         error={
           schedules.error ? { message: queryError(schedules.error) } : null

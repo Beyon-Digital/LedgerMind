@@ -7,16 +7,12 @@ import { useRouter } from "expo-router";
 import { formatMoney } from "@finops/api-client";
 import { Button, SearchField } from "@finops/ui-native";
 
+import { givenReference, methodWords } from "../../lib/payment-words";
 import { ScreenShell } from "../../components/shell";
 import { stale, workspaceKeys } from "../../lib/query";
 import { listPaymentsReceived } from "../../lib/sales";
 import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { SalesList } from "./parts";
-
-const words = (value: string) => {
-  const lower = value.toLowerCase().replace(/_/g, " ");
-  return lower.charAt(0).toUpperCase() + lower.slice(1);
-};
 
 export function PaymentsReceivedScreen(): React.JSX.Element {
   const router = useRouter();
@@ -79,8 +75,8 @@ export function PaymentsReceivedScreen(): React.JSX.Element {
           title: row.party_name ?? "No contact",
           subtitle: [
             shortDate(row.payment_date),
-            row.method ? words(row.method) : null,
-            row.reference,
+            methodWords(row.method),
+            givenReference(row.reference),
           ]
             .filter(Boolean)
             .join(" · "),
@@ -103,9 +99,13 @@ export function PaymentsReceivedScreen(): React.JSX.Element {
           {
             id: "method",
             label: "Method",
-            cell: (row) => (row.method ? words(row.method) : null),
+            cell: (row) => methodWords(row.method),
           },
-          { id: "reference", label: "Reference", cell: (row) => row.reference },
+          {
+            id: "reference",
+            label: "Reference",
+            cell: (row) => givenReference(row.reference),
+          },
           {
             id: "status",
             label: "Status",

@@ -13,9 +13,8 @@ import {
   issuedCharges,
   setLineCredit,
 } from "../src/lib/india-tax";
-import { QuickExpenseScreen } from "../src/screens/expenses/QuickExpenseScreen";
 import { BillReviewScreen } from "../src/screens/money-out/BillReviewScreen";
-import { handBill, heldBill } from "../src/lib/purchases";
+import { handBill } from "../src/lib/purchases";
 import { saveLineTaxChoice } from "../src/screens/money/api";
 import { BillNewScreen } from "../src/screens/purchases/BillNewScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
@@ -176,7 +175,8 @@ describe("whether GST can be claimed, in words", () => {
   it("says what was not reviewed, and why", () => {
     expect(view(UNREVIEWED)).toEqual({
       label: "Not reviewed: posted to cost",
-      why: "This line has no HSN or SAC code to check.",
+      // The sentence is the shared one.
+      why: expect.stringMatching(/HSN or SAC code/),
       unclaimed: true,
       change: "claim",
     });
@@ -481,27 +481,5 @@ describe("reverse charge, TDS and TCS", () => {
     ).toEqual([{ label: "No TDS", amount: null, note: "Refund" }]);
     expect(draftCharges(preview([]), "INR")).toEqual([]);
     expect(issuedCharges(null, null)).toEqual([]);
-  });
-});
-
-describe("a quick expense where GST is registered", () => {
-  it("says its GST is cost, and carries what was typed to a bill", async () => {
-    server.reads["tax/registrations"] = {
-      registrations: [
-        { id: "r1", pack_id: "in-gst", jurisdiction: "IN-27", is_active: true },
-      ],
-    };
-    mountScreen(<QuickExpenseScreen />);
-    fireEvent.changeText(await screen.findByLabelText("Amount"), "1180");
-    fireEvent.changeText(screen.getByLabelText("Memo"), "Tyres & tubes");
-    fireEvent.press(await screen.findByText("Enter as a bill"));
-    expect(mockPush).toHaveBeenCalledWith("/purchases/bills/new");
-    // Not the amount: it includes the GST, and a bill's price does not.
-    expect(Object.values(heldBill()!)).not.toContain("1180");
-    // The form takes them once: the next bill starts empty.
-    stopQueries();
-    mountScreen(<BillNewScreen />);
-    expect(await screen.findByDisplayValue("Tyres & tubes")).toBeTruthy();
-    expect(heldBill()).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 //! screen.payment-prepare (native) — "Prepare a payment" (decision, preparer
-//! role). Vendor → open items → funding account → value date → connector.
+//! role). Vendor → bills → who it is paid to → how → the account it leaves.
 //! Submits `payments.prepare` (book-scoped via x-book-id) then hands off to
 //! the approver's queue — a preparer can never approve their own payment.
 
@@ -13,19 +13,27 @@ import {
   Choice,
   EmptyState,
   FormField,
+  Kv,
   NText,
   Notice,
   RowSkeleton,
-  Segmented,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
-import { useActiveTenant } from "../../lib/ui-hooks";
+import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { listBeneficiaries } from "../../lib/contacts";
+import {
+  WAY_WORDS,
+  WIRE_WAY,
+  stepRefusal,
+  type PayWay,
+} from "../../lib/payment-words";
+import { getEntityProfile } from "../../lib/preferences";
+import { today } from "../../components/command-sheet";
 import { usePrimaryBook } from "../../lib/finance";
 import {
-  commandErrorText,
   listCashAccounts,
   listContacts,
   listOpenItems,
@@ -54,9 +62,9 @@ export function PreparePaymentScreen(): React.JSX.Element {
       ? { [params.open_item]: { amount: "", picked: true } }
       : {},
   );
-  const [fundingAccountId, setFundingAccountId] = useState("");
-  const [valueDate, setValueDate] = useState("");
-  const [connector, setConnector] = useState<"SANDBOX" | "LIVE">("SANDBOX");
+  const [chosenFunding, setFundingAccountId] = useState("");
+  const [valueDate, setValueDate] = useState(() => today());
+  const [chosenWay, setWay] = useState<PayWay | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const contacts = useQuery({
@@ -105,6 +113,34 @@ export function PreparePaymentScreen(): React.JSX.Element {
     staleTime: stale.accounts,
   });
   const funding = cashAccounts.data ?? [];
+  // With one account to pay from there is nothing to choose.
+  const fundingAccountId =
+    chosenFunding || (funding.length === 1 ? funding[0]!.account_id : "");
+
+  // Both ways need the payee's stored account; only a file sends money to it.
+  const payees = useQuery({
+    queryKey: [...workspaceKeys.contacts(tenant), "payees", partyId ?? "none"],
+    enabled: !!partyId,
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listBeneficiaries(partyId!, { signal }),
+  });
+  const profile = useQuery({
+    queryKey: workspaceKeys.entityProfile(tenant),
+    staleTime: stale.tenants,
+    queryFn: ({ signal }) => getEntityProfile({ signal }),
+  });
+  const payee = payees.data?.find((p) => p.beneficiary_id === beneficiaryId);
+  const payeeGone = !!beneficiaryId && !!payees.data && !payee;
+  const currency = pickedItems[0]?.currency ?? null;
+  // A bank file holds only the books' own currency.
+  const fileFits =
+    !currency ||
+    !profile.data?.functional_currency ||
+    profile.data.functional_currency === currency;
+  const way: PayWay | null = !fileFits
+    ? "self"
+    : (chosenWay ??
+      (payees.isLoading ? null : payee?.account_display ? "file" : "self"));
 
   const canSubmit =
     !!partyId &&
@@ -113,6 +149,8 @@ export function PreparePaymentScreen(): React.JSX.Element {
     !beneficiaryMixed &&
     !!fundingAccountId &&
     !!valueDate &&
+    way !== null &&
+    !payeeGone &&
     targets.length === pickedItems.length &&
     targets.length > 0;
 
@@ -128,7 +166,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
           beneficiary_id: beneficiaryId!,
           funding_account_id: fundingAccountId,
           value_date: valueDate,
-          connector,
+          connector: WIRE_WAY[way!],
         }),
         {
           bookId,
@@ -152,7 +190,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
     },
     onError: (e) => {
       entry.settle(e);
-      setSubmitError(commandErrorText(e));
+      setSubmitError(stepRefusal(e));
     },
   });
 
@@ -161,17 +199,13 @@ export function PreparePaymentScreen(): React.JSX.Element {
     if (!bookId)
       return (
         <CardShell>
-          <EmptyState
-            icon="book"
-            title="No active book"
-            body="This workspace has no primary finance book, so payments can't be prepared."
-          />
+          <EmptyState icon="book" title="No active book" />
         </CardShell>
       );
     return (
       <View style={{ gap: 14 }}>
         {submitError ? (
-          <Notice tone="danger" title="Not submitted">
+          <Notice tone="danger" title="Not prepared">
             {submitError}
           </Notice>
         ) : null}
@@ -197,20 +231,12 @@ export function PreparePaymentScreen(): React.JSX.Element {
             />
           ))}
           {!contacts.isLoading && !contacts.error && vendors.length === 0 ? (
-            <EmptyState
-              icon="vendors"
-              title="No vendors yet"
-              body="Add a vendor first."
-            />
+            <EmptyState icon="vendors" title="No vendors yet" />
           ) : null}
         </CardShell>
 
         {partyId ? (
-          <CardShell
-            icon="receipt"
-            title="Bills to pay"
-            subtitle="Amounts default to the open balance — adjust before submitting."
-          >
+          <CardShell icon="receipt" title="Bills to pay">
             {openItems.isLoading ? <RowSkeleton /> : null}
             {openItems.error ? (
               <NText variant="small" color={colors.dangerDefault}>
@@ -218,11 +244,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
               </NText>
             ) : null}
             {!openItems.isLoading && !openItems.error && items.length === 0 ? (
-              <EmptyState
-                icon="receipt"
-                title="Nothing open"
-                body="Every bill for this vendor is settled, written off or on hold."
-              />
+              <EmptyState icon="receipt" title="Nothing open" />
             ) : null}
             {items.map((item) => {
               const sel = picked[item.open_item_id];
@@ -232,7 +254,11 @@ export function PreparePaymentScreen(): React.JSX.Element {
                   <Choice
                     icon="receipt"
                     title={item.document_number}
-                    subtitle={`due ${item.due_date ?? "—"}`}
+                    subtitle={
+                      item.due_date
+                        ? `Due ${shortDate(item.due_date)}`
+                        : undefined
+                    }
                     selected={on}
                     onPress={() =>
                       setPicked((p) => ({
@@ -262,31 +288,63 @@ export function PreparePaymentScreen(): React.JSX.Element {
               );
             })}
             {beneficiaryMixed ? (
-              <Notice
-                tone="warning"
-                title="Different beneficiaries"
-                style={{ marginTop: 10 }}
-              >
-                The picked bills pay different beneficiaries — submit them as
-                separate payments.
+              <Notice tone="warning" style={{ marginTop: 10 }}>
+                These bills are paid to different bank accounts. Pay them
+                separately.
               </Notice>
             ) : null}
             {pickedItems.some((i) => !i.beneficiary_id) ? (
               <Notice
                 tone="warning"
-                title="Missing beneficiary"
                 style={{ marginTop: 10 }}
+                action={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onPress={() => router.push(`/contacts/${partyId}` as never)}
+                  >
+                    Open the vendor
+                  </Button>
+                }
               >
-                A picked bill has no beneficiary on record — the payment can't
-                be prepared.
+                A bill names no bank account to pay into.
               </Notice>
             ) : null}
           </CardShell>
         ) : null}
 
+        {partyId && pickedItems.length > 0 && !beneficiaryMixed ? (
+          <CardShell icon="payments" title="How to pay">
+            {payeeGone ? (
+              <Notice tone="warning">
+                {stepRefusal(new Error("beneficiary_inactive"))}
+              </Notice>
+            ) : null}
+            {payee ? (
+              <Kv
+                label="Pay to"
+                value={`${payee.label} · ${payee.account_display}`}
+              />
+            ) : null}
+            {(fileFits ? (["file", "self"] as const) : (["self"] as const)).map(
+              (each) => (
+                <Choice
+                  key={each}
+                  icon={each === "file" ? "documents" : "bank"}
+                  title={WAY_WORDS[each].title}
+                  subtitle={WAY_WORDS[each].next}
+                  selected={way === each}
+                  onPress={() => setWay(each)}
+                  style={{ marginTop: 6 }}
+                />
+              ),
+            )}
+          </CardShell>
+        ) : null}
+
         {partyId ? (
-          <CardShell icon="bank" title="Send from">
-            <FormField label="Funding account">
+          <CardShell icon="bank" title="Pay from">
+            <FormField label="Bank account">
               <View style={{ gap: 6 }}>
                 {funding.map((a) => (
                   <Choice
@@ -302,28 +360,14 @@ export function PreparePaymentScreen(): React.JSX.Element {
             </FormField>
             {funding.length === 0 && !cashAccounts.isLoading ? (
               <NText variant="small" color={colors.textTertiary}>
-                No cash accounts yet — treasury setup creates them.
+                No account to pay from yet.
               </NText>
             ) : null}
-            <FormField label="Value date">
+            <FormField label="Pay date">
               <DateField
                 value={valueDate}
-                placeholder="Pick the value date"
+                placeholder="Pick a date"
                 onChange={setValueDate}
-              />
-            </FormField>
-            <FormField label="Connector">
-              <Segmented
-                options={[
-                  {
-                    value: "SANDBOX" as const,
-                    label: "Sandbox",
-                    icon: "shield",
-                  },
-                  { value: "LIVE" as const, label: "Live", icon: "send" },
-                ]}
-                value={connector}
-                onChange={setConnector}
               />
             </FormField>
           </CardShell>

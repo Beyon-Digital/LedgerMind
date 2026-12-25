@@ -21,6 +21,7 @@ export const page = (items: unknown[]) => ({ items, next_cursor: null });
 
 export class StandIn {
   sent: Sent[] = [];
+  /** An answer, or a function of what was asked. */
   reads: Record<string, unknown> = {};
   /** An `Error` is a lost answer; a `Response` is one with its own status. */
   answer: (command: Sent) => unknown = () =>
@@ -60,9 +61,17 @@ export class StandIn {
         if (path.includes("/outcomes/"))
           return json({ found: false, status: "unknown_or_ambiguous" });
         const name = Object.keys(this.reads).find((key) => path.endsWith(key));
-        return name
-          ? json(this.reads[name])
-          : json({ error: { message: `no ${path}` } }, 404);
+        if (!name) return json({ error: { message: `no ${path}` } }, 404);
+        const read = this.reads[name];
+        // A read that is asked something answers what it was asked.
+        const out =
+          typeof read === "function"
+            ? (read as (body: unknown, url: URL) => unknown)(
+                init?.body ? JSON.parse(String(init.body)) : null,
+                new URL(String(input)),
+              )
+            : read;
+        return out instanceof Response ? out : json(out);
       }) as unknown as typeof fetch,
     });
   }

@@ -33,7 +33,12 @@ import { MEMO_MAX, recordExpense, type ExpenseInput } from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { RefusalNotice } from "../banking/RefusalNotice";
-import { useGstRegistered } from "../../lib/india-tax";
+import {
+  NOTHING_SAID,
+  creditShown,
+  useCreditPreview,
+} from "../../lib/purchase-facts";
+import { PurchaseTax } from "../../components/purchase-tax";
 import { handBill } from "../../lib/purchases";
 
 const AMOUNT = /^\d{1,24}(\.\d{1,4})?$/;
@@ -96,6 +101,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
   const [accountId, setAccountId] = useState("");
   const [vendorId, setVendorId] = useState("");
   const [memo, setMemo] = useState("");
+  const [bought, setBought] = useState(NOTHING_SAID);
   const [receiptName, setReceiptName] = useState("");
   const receipt = useRef<Receipt | null>(null);
   // Two equal expenses are two expenses: the key belongs to this one.
@@ -117,15 +123,22 @@ export function QuickExpenseScreen(): React.JSX.Element {
   );
   const account = accounts.find((a) => a.value === accountId);
   const value = amount.trim();
+  const paid = AMOUNT.test(value) && scaledMoney(value) > 0n;
+  const credit = useCreditPreview(
+    paid && date && bank
+      ? { kind: "expense", date, currency: bank.currency, amount: value }
+      : null,
+    bought,
+    vendorId,
+  );
   const valid =
     !!bookId &&
-    AMOUNT.test(value) &&
-    scaledMoney(value) > 0n &&
+    paid &&
     !!date &&
     !!bank &&
-    !!account;
+    !!account &&
+    creditShown(bought, vendorId, credit);
 
-  const gst = useGstRegistered();
   const asBill = () => {
     handBill({
       vendorId,
@@ -145,6 +158,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
     accountId,
     vendorId,
     memo,
+    bought,
     receipt: null,
     attempt: null,
   };
@@ -166,6 +180,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
     setAccountId(draft.accountId);
     setVendorId(draft.vendorId);
     setMemo(draft.memo);
+    setBought(draft.bought ?? NOTHING_SAID);
     receipt.current = draft.receipt;
     setReceiptName(draft.receipt?.file.name ?? "");
     entry.adopt(draft.attempt?.key ?? null);
@@ -192,6 +207,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
           account.label
         ).slice(0, MEMO_MAX),
         evidence_id: evidenceId,
+        bought,
       };
       return recordExpense(input, entry.key());
     },
@@ -288,6 +304,13 @@ export function QuickExpenseScreen(): React.JSX.Element {
           onChange={setVendorId}
         />
       </FormField>
+      <PurchaseTax
+        value={bought}
+        onChange={setBought}
+        hasVendor={!!vendorId}
+        preview={credit}
+        disabled={save.isPending}
+      />
       <FormField label="Memo">
         <TextField
           accessibilityLabel="Memo"
@@ -297,18 +320,6 @@ export function QuickExpenseScreen(): React.JSX.Element {
           onChangeText={setMemo}
         />
       </FormField>
-      {gst ? (
-        <Notice
-          tone="neutral"
-          action={
-            <Button variant="ghost" size="sm" onPress={asBill}>
-              Enter as a bill
-            </Button>
-          }
-        >
-          GST not claimed: posted to cost. An expense has no tax lines.
-        </Notice>
-      ) : null}
       <Button
         variant="secondary"
         icon="upload"
@@ -318,11 +329,13 @@ export function QuickExpenseScreen(): React.JSX.Element {
         {receiptName ? `Receipt: ${receiptName}` : "Attach receipt"}
       </Button>
       {unreachable(save.error) ||
-      ((unreachable(banks.error) || unreachable(chart.error)) &&
+      ((unreachable(banks.error) ||
+        unreachable(chart.error) ||
+        unreachable(credit.error)) &&
         (value !== "" || memo.trim() !== "" || receiptName !== "")) ? (
         <KeepOnPhone onKeep={() => void keep()} failed={phone.failed} />
       ) : save.error ? (
-        <RefusalNotice error={save.error} />
+        <RefusalNotice error={save.error} onBill={asBill} />
       ) : null}
       <Button
         block

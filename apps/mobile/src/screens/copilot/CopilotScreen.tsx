@@ -805,7 +805,7 @@ export function CopilotScreen(): React.JSX.Element {
         {stream.error ? (
           <EmptyState
             icon="refresh"
-            title="Live updates paused"
+            title="Updates paused"
             body="The event stream dropped; results still appear once the run settles."
           />
         ) : null}
