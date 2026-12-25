@@ -35,7 +35,11 @@ export type Capability =
   | "evidence:manage"
   | "policy:manage"
   | "report:export"
-  | "audit:read";
+  | "audit:read"
+  | "payroll:read"
+  | "payroll:prepare"
+  | "payroll:approve"
+  | "payroll:manage";
 
 /** What each capability lets somebody do, as a person would say it. */
 export const CAPABILITY_LABELS: Readonly<Record<Capability, string>> = {
@@ -65,6 +69,10 @@ export const CAPABILITY_LABELS: Readonly<Record<Capability, string>> = {
   "policy:manage": "Change approval and AI rules",
   "report:export": "See and export reports",
   "audit:read": "Read the audit log",
+  "payroll:read": "See what people are paid",
+  "payroll:prepare": "Prepare payroll",
+  "payroll:approve": "Approve and post payroll",
+  "payroll:manage": "Manage employees and payroll settings",
 };
 
 /** The words for a capability; one a newer server added is shown as it is. */
