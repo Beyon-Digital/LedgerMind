@@ -1,8 +1,9 @@
 //! Platform user directory (`global_catalog.users`) and (de)activation.
 //!
-//! Deactivation sets `users.is_active = false`. Note: nothing in the request
-//! authorization path reads that column today (see the hand-off report), so the
-//! flag is recorded and audited but does not by itself revoke sessions.
+//! Deactivation sets `users.is_active = false`. Every request path reads it: the
+//! workspace paths with the membership, the others through
+//! `auth::ensure_account_active`, and the operator gate. Sessions are not ended;
+//! they open nothing.
 
 use axum::{
     extract::{Path, State},
