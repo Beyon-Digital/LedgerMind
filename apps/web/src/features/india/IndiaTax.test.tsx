@@ -406,6 +406,7 @@ describe("India's tax setup", () => {
 describe("tax withheld outside bills", () => {
   it("records a vendor advance under a section and says what was withheld", async () => {
     const server = world((call) => {
+      if (call.name === "banking/list_accounts") return data({ items: [] });
       if (call.name === "treasury/list_cash_accounts")
         return data({
           cash_accounts: [

@@ -11,12 +11,14 @@
 import {
   ApiError,
   financeV2Api,
+  loadPayingAccounts,
   requestJson,
   unwrapV2Read,
   type CallOptions,
   type CommandReceipt,
   type JsonRecord,
   type JsonValue,
+  type OwnBankAccount,
   type PaidBy,
 } from "@finops/api-client";
 
@@ -316,18 +318,26 @@ export function listContacts(
 }
 
 /** `treasury/list_cash_accounts` — book scope binds through `x-book-id`;
- * without it the read 403s `book_required`. */
-export function listCashAccounts(
+ * without it the read 403s `book_required`. The workspace's own bank accounts
+ * are listed too: most workspaces declare none. */
+export async function listCashAccounts(
   bookId: string | null = null,
   options: CallOptions = {},
 ) {
-  return readPath<{ cash_accounts?: CashAccountRow[] }>(
-    "/api/v2/finance/reads/treasury/list_cash_accounts",
-    {},
-    bookId
-      ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
-      : options,
-  ).then((r) => r.cash_accounts ?? []);
+  return loadPayingAccounts<CashAccountRow>(
+    readPath<{ cash_accounts?: CashAccountRow[] }>(
+      "/api/v2/finance/reads/treasury/list_cash_accounts",
+      {},
+      bookId
+        ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
+        : options,
+    ),
+    readPath<{ items?: OwnBankAccount[] }>(
+      "/api/v2/finance/reads/banking/list_accounts",
+      {},
+      options,
+    ),
+  );
 }
 
 export function listSettlementAllocations(

@@ -14,12 +14,14 @@
 import {
   ApiError,
   financeV2Api,
+  loadPayingAccounts,
   requestJson,
   unwrapV2Read,
   type CallOptions,
   type CommandReceipt,
   type JsonRecord,
   type JsonValue,
+  type OwnBankAccount,
   type PaidBy,
 } from "@finops/api-client";
 
@@ -355,18 +357,24 @@ export function listSettlementAllocations(
 /** `treasury/list_cash_accounts` — ledger↔bank mappings for the active book
  * (funding_account_id candidates for payments.prepare; bank_account_id for
  * recon sessions). Book scope binds through `x-book-id` — the read 403s
- * `book_required` without it. Requires `audit:read` — a principal without it
- * gets an honest capability error, not a fabricated list. */
+ * `book_required` without it. The workspace's own bank accounts are listed
+ * too: most workspaces declare none. */
 export async function listCashAccounts(
   bookId: string | null = null,
   options: CallOptions = {},
 ): Promise<CashAccountRow[]> {
-  const res = await readPath<{ cash_accounts?: CashAccountRow[] }>(
-    "/api/v2/finance/reads/treasury/list_cash_accounts",
-    {},
-    bookId ? { ...options, headers: { "x-book-id": bookId, ...options.headers } } : options,
+  return loadPayingAccounts<CashAccountRow>(
+    readPath<{ cash_accounts?: CashAccountRow[] }>(
+      "/api/v2/finance/reads/treasury/list_cash_accounts",
+      {},
+      bookId ? { ...options, headers: { "x-book-id": bookId, ...options.headers } } : options,
+    ),
+    readPath<{ items?: OwnBankAccount[] }>(
+      "/api/v2/finance/reads/banking/list_accounts",
+      {},
+      options,
+    ),
   );
-  return res.cash_accounts ?? [];
 }
 
 // ---------------------------------------------------------------------------

@@ -163,6 +163,7 @@ beforeEach(() => {
         },
       ],
     },
+    "banking/list_accounts": { items: [] },
     "treasury/list_cash_accounts": {
       cash_accounts: [
         {

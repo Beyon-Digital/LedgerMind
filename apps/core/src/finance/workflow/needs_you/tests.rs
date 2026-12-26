@@ -332,6 +332,51 @@ fn work_item(
     }
 }
 
+/// An item says what it is about: which line, which return and for when. One of
+/// a kind without words of its own is named by its key.
+#[test]
+fn work_items_are_titled_in_words() {
+    let titled = |key: &str, reason: Option<&str>, parameters: Value| {
+        let mut row = work_item(WorkItemStatus::Open, json!([]), None, Value::Null, None);
+        row.title_key = key.into();
+        row.reason_code = reason.map(str::to_string);
+        row.safe_parameters = parameters;
+        work_item_candidate(row).item
+    };
+    let line = titled(
+        "workitem.bank.import.row_malformed",
+        Some("malformed_source_row"),
+        json!({ "raw_preview": json!({ "line": "2026-12-07,TAXI,abc" }).to_string() }),
+    );
+    assert_eq!(line.title, "A line of a bank statement could not be read");
+    assert_eq!(line.detail.as_deref(), Some("2026-12-07,TAXI,abc"));
+    assert_eq!(
+        line.waiting_reason.words,
+        "Correct it in the file and import it again"
+    );
+    let monthly = json!({
+        "form": "GSTR3B", "period": "2026-12", "period_start": "2026-12", "period_months": 1,
+    });
+    assert_eq!(
+        titled("tax.return.due", None, monthly).title,
+        "GSTR-3B for Dec 2026 is due"
+    );
+    let quarterly = json!({
+        "form": "GSTR1", "period": "2026-Q3", "period_start": "2026-10", "period_months": 3,
+    });
+    assert_eq!(
+        titled("tax.return.overdue", None, quarterly).title,
+        "GSTR-1 for 2026-Q3 is overdue"
+    );
+    let bare = titled("tax.return.ready", None, Value::Null);
+    assert_eq!(bare.title, "A GST return is ready to check");
+    assert_eq!(bare.detail, None);
+    assert_eq!(
+        titled("workitem.ap.on_hold", None, Value::Null).title,
+        "On hold"
+    );
+}
+
 /// Registered operations with a static capability, one registered operation with
 /// none, and free verbs.
 const ACTION_POOL: [&str; 9] = [
