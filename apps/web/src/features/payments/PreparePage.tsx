@@ -29,7 +29,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
-import { PAID_BY, type JsonRecord, type PaidBy } from "@finops/api-client";
+import { PAID_BY, bankPostsTo, type JsonRecord, type PaidBy } from "@finops/api-client";
 import {
   ChoiceTiles,
   Field,
@@ -49,7 +49,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { Card, ErrorState } from "../common/States";
 import { reasonWords } from "../payment-runs/words";
-import { listBankAccounts, listBeneficiaries, suiteKeys, type BankAccount } from "../suite/api";
+import { listBankAccounts, listBeneficiaries, suiteKeys } from "../suite/api";
 import { payeeOption, PayeePicker, type PayeeOption } from "../suite/PayeePicker";
 import {
   MAX_REFERENCE,
@@ -94,13 +94,6 @@ function useVendorOpenItems(partyId: string | null, bookId: string | null, enabl
     enabled,
   });
 }
-
-/** The account a payment from this bank account is posted to, as the server
- * matches it when it looks for payments a file can hold. */
-const postsTo = (bank: BankAccount) =>
-  bank.posting_role === "CLEARING"
-    ? (bank.clearing_account_id ?? bank.ledger_account_id)
-    : (bank.ledger_account_id ?? bank.clearing_account_id);
 
 /** The bills ticked, and the amount typed for one: all that is open until then. */
 type Picked = Record<string, { amount?: string; picked: boolean }>;
@@ -210,7 +203,7 @@ export function PreparePaymentPage(): React.JSX.Element {
             (bank) =>
               bank.status === "ACTIVE" &&
               bank.currency === currency &&
-              postsTo(bank) === fundingAccountId,
+              bankPostsTo(bank) === fundingAccountId,
           )
         ? "The account you pay from isn’t one of your bank accounts."
         : null;
