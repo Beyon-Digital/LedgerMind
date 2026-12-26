@@ -658,6 +658,9 @@ pub async fn publish(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let model_ref = sql::parse_uuid(&id, "model id")?;
+    if body.len() > crate::api::v2::wire::MAX_BODY_BYTES {
+        return Err(AdminError::Invalid("the body is too large".into()));
+    }
     // The body is optional: none at all publishes without changing the default.
     let body = if body.iter().all(u8::is_ascii_whitespace) {
         PublishModel::default()
