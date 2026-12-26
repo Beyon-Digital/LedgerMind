@@ -496,7 +496,7 @@ async function fill(client, tenant) {
       [on(4), "TRANSFER FROM UNKNOWN REF 77120", "640.00"],
       [on(2), `TRANSFER FROM ${name(last[0])}`, money(cents(last[2])).slice(0, -2)],
     ];
-    const csv = `Date,Amount,Description\n${rows.map((r) => `${r[0]},${r[1]},${r[2]}`).join("\n")}\n`;
+    const csv = `Date,Description,Amount\n${rows.map((r) => `${r[0]},${r[1]},${r[2]}`).join("\n")}\n`;
     return {
       bank_account_id: account.bank_account_id,
       source_kind: "CSV",
