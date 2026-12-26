@@ -16,15 +16,22 @@ const listing = readFileSync(
   "utf8",
 );
 
+/** A text without its comments, an unclosed one included. */
+const withoutComments = (text: string): string =>
+  text
+    .split("<!--")
+    .map((part, at) =>
+      at === 0 ? part : part.split("-->").slice(1).join("-->"),
+    )
+    .join("");
+
 /** The text under a heading, without its comments. */
 const section = (name: string): string => {
-  const body = new RegExp(
+  const found = new RegExp(
     `^## ${name}\\n([\\s\\S]*?)(?=^## |$(?![\\s\\S]))`,
     "m",
-  )
-    .exec(listing)?.[1]
-    ?.replace(/<!--[\s\S]*?-->/g, "")
-    .trim();
+  ).exec(listing)?.[1];
+  const body = withoutComments(found ?? "").trim();
   if (!body) throw new Error(`No "${name}" in the store listing.`);
   return body;
 };

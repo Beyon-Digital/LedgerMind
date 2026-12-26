@@ -16,6 +16,7 @@ import type {
   DraftTaxPreviewLine,
   TaxRegistration,
 } from "./tax-v2";
+import { plainDecimal } from "./trim";
 
 // ---------------------------------------------------------------------------
 // who sees any of this
@@ -205,7 +206,7 @@ export function statedReasonError(reason: string): string | null {
 
 /** `2.5000` as `2.5%`, `20` as `20%`. Text in, text out. */
 export function ratePercent(rate: string): string {
-  return `${rate.includes(".") ? rate.replace(/0+$/, "").replace(/\.$/, "") : rate}%`;
+  return `${plainDecimal(rate)}%`;
 }
 
 export const COMPOSITION_LABELS: Record<CompositionCategory, string> = {
