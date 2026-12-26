@@ -4,7 +4,7 @@
 //! helper unwraps the `{ok,data}` read envelope via `unwrapV2Read`; callers
 //! never see the envelope.
 
-import type { CallOptions } from "@finops/api-client";
+import type { CallOptions, ExecutionResult } from "@finops/api-client";
 import { financeV2, financeV2Api, unwrapV2Read } from "@finops/api-client";
 
 import type { JsonRecord, JsonValue } from "@finops/api-client";
@@ -1137,6 +1137,47 @@ export async function listCashAccounts(
     await financeV2.reads.readTreasuryListCashAccounts({}, inBook(bookId, options)),
   );
   return res.cash_accounts ?? [];
+}
+
+/** What a cash account is, whole: each declaration replaces the last one under
+ * its key. */
+export interface CashAccountInput {
+  cash_key: string;
+  account_id: string;
+  bank_account_id: string | null;
+  role: string;
+  currency: string;
+  restricted_amount: string;
+  restricted_reason: string | null;
+  status: "ACTIVE" | "SUSPENDED";
+}
+
+/** `treasury.cash_accounts.declare`: count an account as cash, change what is
+ * held back in it, or stop counting it. */
+export function declareCashAccount(
+  bookId: string,
+  input: CashAccountInput,
+  key: string,
+): Promise<ExecutionResult> {
+  return financeV2Api.commandWithRecovery(
+    "treasury.cash_accounts.declare",
+    { ...input },
+    key,
+    inBook(bookId, {}),
+  );
+}
+
+/** Records older than this mark the forecast "Stale". */
+const FORECAST_MAX_AGE_SECS = 7 * 86_400;
+
+/** `treasury.forecast.run`: the thirteen weeks from this day. */
+export function runForecast(bookId: string, asOf: string, key: string): Promise<ExecutionResult> {
+  return financeV2Api.commandWithRecovery(
+    "treasury.forecast.run",
+    { as_of: asOf, source_max_age_secs: FORECAST_MAX_AGE_SECS, notes: null },
+    key,
+    inBook(bookId, {}),
+  );
 }
 
 export async function listScenarioEvaluations(

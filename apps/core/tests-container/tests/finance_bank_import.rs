@@ -946,17 +946,10 @@ async fn malformed_rows_surface_and_import_continues() {
     .expect("malformed rows carry raw content");
     assert!(raw.contains("NOT-A-DATE"), "{raw}");
 
-    // WorkItems flag each malformed row (review surface), deduped by
-    // (import, row_index).
-    assert_eq!(
-        count_rows(
-            &fx,
-            "work_items",
-            "WHERE item_type = 'bank.import.row_malformed'"
-        )
-        .await,
-        2
-    );
+    // Nothing is raised for anyone yet: a person may still cancel this import.
+    let raised = "WHERE item_type IN \
+                  ('bank.import.row_malformed', 'bank.import.unmapped_fields')";
+    assert_eq!(count_rows(&fx, "work_items", raised).await, 0);
 
     // The unmapped column (Unused) is visible as an assumption.
     let assumptions = query_value(
@@ -976,6 +969,24 @@ async fn malformed_rows_surface_and_import_continues() {
     assert_eq!(c["committed"], serde_json::json!(2));
     assert_eq!(c["malformed"], serde_json::json!(2));
     assert_eq!(count_rows(&fx, "bank_statement_lines", "").await, 2_i64);
+
+    // The commit raises one WorkItem per unreadable row and one for the
+    // columns nothing was mapped to.
+    for (item_type, expected) in [
+        ("bank.import.row_malformed", 2),
+        ("bank.import.unmapped_fields", 1),
+    ] {
+        assert_eq!(
+            count_rows(
+                &fx,
+                "work_items",
+                &format!("WHERE item_type = '{item_type}'")
+            )
+            .await,
+            expected,
+            "{item_type}"
+        );
+    }
 }
 
 /// CSV and OFX encodings of the SAME logical statement normalize to

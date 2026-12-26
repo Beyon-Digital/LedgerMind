@@ -7,11 +7,22 @@
 //! rides along verbatim).
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { IconName } from "@finops/icons";
 import { Badge, KPIGrid, MoneyText, Select, Surface, Text } from "@finops/ui";
-import { IconChip, Tabs, TabsContent, TabsList, TabsTrigger } from "@finops/ui/primitives";
+import { Landmark, TrendingUp } from "@finops/ui/icons";
+import {
+  Button,
+  IconChip,
+  InlineError,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@finops/ui/primitives";
+import { HeaderAction } from "../../app/HeaderAction";
+import { useAttempt } from "../../lib/attempt";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -32,6 +43,7 @@ import {
   listForecastRuns,
   listScenarioEvaluations,
   listTreasurySuggestions,
+  runForecast,
   type CashPositionAccountRow,
   type ForecastLineRow,
   type ForecastRunRow,
@@ -39,7 +51,11 @@ import {
   type TreasurySuggestionRow,
 } from "../../lib/workbench";
 import type { JsonRecord } from "@finops/api-client";
-import { formatAmount } from "@finops/api-client";
+import { formatAmount, uncountedAccounts } from "@finops/api-client";
+import { inWords } from "../common/list";
+import { todayIsoDate } from "../money-in/model";
+import { listBankAccounts, suiteKeys } from "../suite/api";
+import { CashAccountDialog, CountAccountsDialog } from "./CashAccountDialogs";
 
 type TreasuryTab = "position" | "runs" | "suggestions" | "scenarios" | "accounts";
 
@@ -118,6 +134,8 @@ export function TreasuryPage(): React.JSX.Element {
   const [tab, setTab] = useState<TreasuryTab>("position");
   const [runId, setRunId] = useState<string | null>(null);
   const [suggestionStatus, setSuggestionStatus] = useState("");
+  const [counting, setCounting] = useState(false);
+  const [changing, setChanging] = useState<TreasuryAccountRow | null>(null);
 
   const positions = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "cash-positions", scope.bookId],
@@ -161,15 +179,87 @@ export function TreasuryPage(): React.JSX.Element {
   const accounts = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "treasury-accounts", scope.bookId],
     staleTime: stale.accounts,
-    enabled: tab === "accounts" && scope.bookId != null,
+    enabled: scope.bookId != null,
     queryFn: ({ signal }) => listCashAccounts(scope.bookId, { signal }),
   });
+
+  const banks = useQuery({
+    queryKey: suiteKeys.bankAccounts(),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listBankAccounts({ signal }),
+  });
+  // Known only once both lists are: a half answer would offer what is counted.
+  const uncounted = accounts.data && banks.data ? uncountedAccounts(accounts.data, banks.data) : [];
+  const client = useQueryClient();
+  const refresh = (...lists: string[]) =>
+    Promise.all(
+      lists.map((list) =>
+        client.invalidateQueries({
+          queryKey: [...workspaceKeys.tenant(tenant), list, scope.bookId],
+        }),
+      ),
+    );
+  const countedAgain = () => void refresh("cash-positions", "treasury-accounts");
+  const attempt = useAttempt("treasury.forecast.run");
+  const run = useMutation({
+    mutationFn: () => {
+      const asOf = todayIsoDate();
+      const bookId = scope.bookId as string;
+      return attempt.run([bookId, asOf], (key) => runForecast(bookId, asOf, key));
+    },
+    meta: { success: "Forecast ready" },
+    onSuccess: async () => {
+      setRunId(null);
+      await refresh("forecast-runs");
+    },
+  });
+  const countAction = uncounted.length ? (
+    <Button onClick={() => setCounting(true)}>Count bank accounts</Button>
+  ) : undefined;
 
   const pos = positions.data;
   const evalList: JsonRecord[] = evaluations.data ?? [];
 
   return (
-    <Workbench title="Cash flow forecast" scope={<BookScopeSelect scope={scope} />}>
+    <Workbench
+      title="Cash flow forecast"
+      scope={<BookScopeSelect scope={scope} />}
+      actions={
+        <>
+          {uncounted.length ? (
+            <HeaderAction
+              icon={Landmark}
+              label="Count bank accounts"
+              onClick={() => setCounting(true)}
+            />
+          ) : null}
+          <HeaderAction
+            icon={TrendingUp}
+            label="Run forecast"
+            primary
+            disabled={scope.bookId == null || run.isPending}
+            onClick={() => run.mutate()}
+          />
+        </>
+      }
+    >
+      {counting && scope.bookId ? (
+        <CountAccountsDialog
+          bookId={scope.bookId}
+          accounts={uncounted}
+          onClose={() => setCounting(false)}
+          onDone={countedAgain}
+        />
+      ) : null}
+      {changing && scope.bookId ? (
+        <CashAccountDialog
+          bookId={scope.bookId}
+          account={changing}
+          onClose={() => setChanging(null)}
+          onDone={countedAgain}
+        />
+      ) : null}
+      {run.isError ? <InlineError message={inWords(run.error)} /> : null}
       <TableCard<ForecastLineRow>
         icon="trend"
         title="Forecast"
@@ -308,7 +398,8 @@ export function TreasuryPage(): React.JSX.Element {
                     : null
                 }
                 onRetry={() => void positions.refetch()}
-                emptyTitle="No cash accounts"
+                emptyTitle="No accounts counted as cash"
+                emptyAction={countAction}
               />
             </>
           ) : null}
@@ -437,7 +528,7 @@ export function TreasuryPage(): React.JSX.Element {
               title="Cash accounts"
               columns={[
                 {
-                  label: "Key",
+                  label: "Account",
                   width: "180px",
                   render: (a) => withIcon(ROLE_ICON[a.role] ?? "bank", a.cash_key),
                 },
@@ -455,14 +546,15 @@ export function TreasuryPage(): React.JSX.Element {
                   render: (a) => formatAmount(a.restricted_amount, a.currency),
                 },
                 { label: "Reason", width: "1.4fr", render: (a) => pick(a.restricted_reason) },
-                { label: "Account", width: "90px", render: (a) => shortId(a.account_id) },
               ]}
               rows={accounts.data ?? []}
               getKey={(a) => a.cash_account_id}
               loading={accounts.isLoading}
               error={accounts.error ? queryError(accounts.error) : null}
               onRetry={() => void accounts.refetch()}
-              emptyTitle="No cash accounts"
+              onRowClick={setChanging}
+              emptyTitle="No accounts counted as cash"
+              emptyAction={countAction}
             />
           ) : null}
         </TabsContent>

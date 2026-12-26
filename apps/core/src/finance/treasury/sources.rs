@@ -176,6 +176,8 @@ pub async fn collect_positions(
     TreasuryError,
 > {
     // $1 entity, $2 book, $3 xmax, $4 xips, $5 as_of
+    // The latest revision decides: an account no longer counted must not fall
+    // back to the revision that counted it.
     let cash_vis = snap::visibility_bound(
         "a",
         3,
@@ -185,15 +187,16 @@ pub async fn collect_positions(
         false,
     );
     let sql = format!(
-        "SELECT DISTINCT ON (a.cash_key) \
+        "SELECT * FROM (SELECT DISTINCT ON (a.cash_key) \
            a.cash_account_id::text AS cash_account_id, a.cash_key, a.revision, \
            a.supersedes::text AS supersedes, a.account_id::text AS account_id, \
            a.bank_account_id::text AS bank_account_id, a.role, a.currency, \
            a.restricted_amount::text AS restricted_amount, a.restricted_reason, \
            a.status, a.created_by, a.created_at::text AS created_at \
          FROM treasury_cash_accounts a \
-         WHERE a.entity_id = $1 AND a.book_id = $2 AND a.status = 'ACTIVE' AND {cash_vis} \
-         ORDER BY a.cash_key, a.revision DESC"
+         WHERE a.entity_id = $1 AND a.book_id = $2 AND {cash_vis} \
+         ORDER BY a.cash_key, a.revision DESC) latest \
+         WHERE latest.status = 'ACTIVE' ORDER BY latest.cash_key"
     );
     let mut params = vec![entity_id.into(), book_id.into()];
     params.extend(push_vis(&cutoff.snapshot));

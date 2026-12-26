@@ -449,6 +449,7 @@ function GstEditor({
                         Invoice date
                         <input
                           type="date"
+                          data-empty={r.document_date === "" || undefined}
                           value={r.document_date}
                           onChange={(e) => rowEdit(i, { document_date: e.target.value })}
                         />

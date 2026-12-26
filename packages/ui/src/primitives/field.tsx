@@ -1,6 +1,7 @@
 import { Label as LabelPrimitive } from "radix-ui";
 import * as React from "react";
 
+import { isEmptyDate } from "../lib/empty-date";
 import { cn } from "../lib/utils";
 
 const controlBase =
@@ -37,6 +38,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
       type={type}
       data-slot="input"
       aria-invalid={invalid || undefined}
+      data-empty={isEmptyDate(type, props.value)}
       className={cn(
         controlBase,
         "h-10 px-4",

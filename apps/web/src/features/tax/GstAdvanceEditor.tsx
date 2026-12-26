@@ -141,6 +141,7 @@ export function GstAdvanceEditor({
               <input
                 disabled={disabled}
                 type="date"
+                data-empty={a.payment_date === "" || undefined}
                 value={a.payment_date}
                 onChange={(e) => edit(i, { payment_date: e.target.value })}
               />

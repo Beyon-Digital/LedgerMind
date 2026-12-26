@@ -1882,3 +1882,65 @@ async fn x02_withdrawn_assumption_never_folds() {
         .unwrap();
     assert_eq!(row["status"].as_str().unwrap(), "WITHDRAWN");
 }
+
+/// An account that is no longer counted leaves the position and the opening
+/// balance: the latest revision decides, never the one that counted it.
+#[tokio::test]
+async fn x02_account_no_longer_counted_leaves_the_position() {
+    let Some(fx) = fixture().await else {
+        return;
+    };
+    declare_usd_cash(&fx).await;
+    let position = || {
+        service::cash_positions(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            fx.entity_id,
+            fx.book_id,
+        )
+    };
+    let counted = position().await.expect("position");
+    assert_eq!(counted["accounts"].as_array().unwrap().len(), 1);
+
+    let declare = |key: &'static str, status: &'static str| {
+        service::declare_cash_account(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            key,
+            CashAccountSpec {
+                cash_key: "operating".into(),
+                account_id: fx.cash_account_id,
+                bank_account_id: Some(fx.bank_conn_id),
+                role: "OPERATING_CASH".into(),
+                currency: context::CurrencyCode::parse("USD").unwrap(),
+                restricted_amount: Decimal::ZERO,
+                restricted_reason: None,
+                status: status.into(),
+            },
+        )
+    };
+    committed(&declare("decl-stop", "SUSPENDED").await);
+    let left = position().await.expect("position");
+    assert!(left["accounts"].as_array().unwrap().is_empty(), "{left}");
+    assert_eq!(left["totals"]["confirmed"]["booked"], "0.0000");
+    let run = committed(
+        &service::run_forecast(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "fc-stopped",
+            ForecastSpec {
+                as_of: context::AccountingDate::parse(AS_OF).unwrap(),
+                source_max_age_secs: 86_400,
+                notes: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(run["manifest"]["opening"]["confirmed"], "0.0000");
+
+    // Counted again under the same key, it is back once.
+    committed(&declare("decl-again", "ACTIVE").await);
+    let back = position().await.expect("position");
+    assert_eq!(back["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(back["totals"]["confirmed"], counted["totals"]["confirmed"]);
+}

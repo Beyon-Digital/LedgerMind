@@ -1083,6 +1083,7 @@ pub async fn list_cash_accounts(
                     "role": a.role,
                     "currency": a.currency,
                     "restricted_amount": format_money(&a.restricted_amount),
+                    "restricted_reason": a.restricted_reason,
                     "status": a.status,
                 })).collect::<Vec<_>>(),
             }))
