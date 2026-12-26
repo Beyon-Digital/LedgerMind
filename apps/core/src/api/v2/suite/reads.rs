@@ -2045,6 +2045,10 @@ async fn preview_party_import(
     body: Bytes,
 ) -> Response {
     use crate::finance::commercial::master_data::import::{self, ImportRow, MAX_ROWS};
+    // Held to a command's size, so whatever can be previewed can also be sent.
+    if body.len() > wire::MAX_BODY_BYTES {
+        return ApiErr::invalid_field("body", "body_too_large").into_response();
+    }
     let rows: Result<Vec<ImportRow>, ApiErr> = serde_json::from_slice::<Value>(&body)
         .map_err(|_| ApiErr::invalid_field("body", "expected_json"))
         .and_then(|v| {

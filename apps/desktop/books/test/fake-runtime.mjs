@@ -3,6 +3,7 @@
 // in a data folder, serves the two routes a restore asks, and stops when its
 // stdin closes, the way the real one does.
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { createServer as probe } from "node:net";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -31,7 +32,7 @@ const credentials = join(dir, "pg-credentials.json");
 if (!existsSync(credentials))
   writeFileSync(
     credentials,
-    JSON.stringify({ username: "postgres", password: `p${Math.random()}` }),
+    JSON.stringify({ username: "postgres", password: randomUUID() }),
   );
 const { password } = JSON.parse(readFileSync(credentials, "utf8"));
 const fresh = !existsSync(data);

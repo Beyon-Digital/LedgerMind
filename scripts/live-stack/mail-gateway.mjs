@@ -44,13 +44,20 @@ const escape = (text) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 
+/** The words of an HTML mail. Repeated, because taking one tag out can leave another. */
+function words(html) {
+  let text = html;
+  let before;
+  do {
+    before = text;
+    text = text.replace(/<(style|script)[\s\S]*?<\/\1>/gi, "");
+  } while (text !== before);
+  return text.replace(/<[^>]+>/g, " ");
+}
+
 /** The text as written, with only this stack's own links made clickable. */
 function readable(mail) {
-  const text =
-    mail.text ??
-    String(mail.html)
-      .replace(/<(style|script)[\s\S]*?<\/\1>/gi, "")
-      .replace(/<[^>]+>/g, " ");
+  const text = mail.text ?? words(String(mail.html));
   const links = [
     ...new Set(String(mail.text ?? mail.html).match(/http:\/\/localhost:18444\/[\w/-]*/g) ?? []),
   ];

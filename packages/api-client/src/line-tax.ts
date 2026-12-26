@@ -17,6 +17,7 @@ import type {
 import type { JsonRecord } from "./finance-v2";
 import type { ItcOverride } from "./india-tax";
 import { indiaTaxRefusal } from "./india-tax-words";
+import { plainDecimal, trimEnd } from "./trim";
 
 /** A stored document line as `commercial/list_lines` returns it: the fields a
  * saved tax choice and a line-set update need. Web and native each type their
@@ -68,8 +69,7 @@ export function taxDateLabel(iso: string): string {
 
 /** `9.0000` as `9`, `2.5000` as `2.5`. Text in, text out. */
 function trimRate(rate: string): string {
-  const text = rate.trim();
-  return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+  return plainDecimal(rate.trim());
 }
 
 /** A code's components in words: `CGST 9% + SGST 9%`. Empty when the code has
@@ -325,7 +325,7 @@ export function findTaxRefusal(
   if (!text) return null;
   const found = TOKEN_IN_TEXT.exec(text)?.[0];
   if (!found) return null;
-  return parseTaxRefusal(found.replace(/[.,;)]+$/, ""));
+  return parseTaxRefusal(trimEnd(found, ".,;)"));
 }
 
 function lineWords(ordinals: readonly number[]): string {

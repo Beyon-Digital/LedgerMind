@@ -12,6 +12,7 @@ import type { MoneyString, UuidString } from "./finance-v2.generated";
 import { requestJson } from "./http";
 import type { CallOptions } from "./http";
 import { recordedResult } from "./receipt";
+import { trimEnds } from "./trim";
 
 const READS = "/api/v2/finance/reads/tax";
 
@@ -516,7 +517,7 @@ export function exportProblems(
 
 /** A file name from a document number: `INV/2026-1` is `INV-2026-1.json`. */
 export function exportFileName(prefix: string, number: string): string {
-  const safe = number.replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  const safe = trimEnds(number.replace(/[^A-Za-z0-9-]+/g, "-"), "-");
   return `${prefix}${safe ? `-${safe}` : ""}.json`;
 }
 
