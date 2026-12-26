@@ -26,7 +26,7 @@ use core_lib::finance::authorization::{
 use core_lib::finance::banking::rules::{self, Direction, RuleDraft, TextOp};
 use core_lib::finance::banking::{run_imports_once, ImportRun};
 use core_lib::finance::identity::{self, OrganizationTarget, ProvisionCompanyRequest};
-use core_lib::finance::jobs::ClaimSpec;
+use core_lib::finance::jobs::{self, ClaimSpec};
 use core_lib::workspaces::{schema_name, Preferences, OWNER_SCOPES};
 use http_body_util::BodyExt;
 use proptest::prelude::*;
@@ -951,6 +951,109 @@ fn property_6_rules_never_cross_workspaces() {
 // ---------------------------------------------------------------------------
 // examples: importing
 // ---------------------------------------------------------------------------
+
+/// A file a person is checking waits for that person: the worker leaves it
+/// alone until they commit it, and takes it only once it is staged again
+/// without the check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_being_checked_is_committed_only_by_the_person() {
+    let Some(w) = world().await else { return };
+    let books = &w.a;
+    let worker = w.worker(books).await;
+    let stage = |content: Vec<u8>, name: &'static str, review: bool| {
+        json!({
+            "bank_account_id": books.euro_bank, "source_kind": "MT940",
+            "source_name": name, "content": content,
+            "parser_name": "mt940", "parser_version": 1, "mapping": {},
+            "review": review,
+        })
+    };
+    let lines = "bank_statement_lines l JOIN bank_imports i USING (import_id) \
+                 WHERE i.source_kind = 'MT940'";
+
+    let staged = w
+        .run(
+            books,
+            "banking.import.stage",
+            stage(MT940.to_vec(), "checked", true),
+        )
+        .await;
+    let import = json!({ "import_id": staged["import_id"] });
+    assert!(w.work(&worker).await.is_empty(), "nothing is queued");
+    w.run(books, "banking.import.parse", import.clone()).await;
+    assert!(w.work(&worker).await.is_empty(), "nor once it is read");
+    assert_eq!(w.count(books, lines).await, 0, "nothing is in the books");
+
+    let done = w.run(books, "banking.import.commit", import).await;
+    assert_eq!(done["committed"], 6, "{done}");
+    assert_eq!(done["deduplicated"], 0, "{done}");
+    assert_eq!(w.count(books, lines).await, 6);
+
+    // Checked and left: only staging it again without the check takes it in.
+    let mut other = MT940.to_vec();
+    other.extend_from_slice(b"\n");
+    w.run(
+        books,
+        "banking.import.stage",
+        stage(other.clone(), "left", true),
+    )
+    .await;
+    assert!(w.work(&worker).await.is_empty());
+    w.run(books, "banking.import.stage", stage(other, "left", false))
+        .await;
+    let runs = w.work(&worker).await;
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].succeeded, "{:?}", runs[0]);
+    assert_eq!(w.count(books, lines).await, 6, "the same six lines");
+    w.finish().await;
+}
+
+/// The host rests between passes when there is nothing to do. The daily scans
+/// answer every pass after the day's first with a stored receipt; counting that
+/// as work kept the worker running without a pause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_with_nothing_to_do_rests() {
+    let Some(w) = world().await else { return };
+    let worker = w.worker(&w.a).await;
+    let host = jobs::standard_host(
+        w.registry.clone(),
+        jobs::host::HostConfig {
+            worker_id: "bank-rules-db-host".into(),
+            principal: worker.principal().id(),
+            poll_ms: 50,
+            claim: ClaimSpec {
+                worker: "bank-rules-db-host".into(),
+                limit: 8,
+                lease_ms: 60_000,
+                max_inflight: 8,
+            },
+            heartbeat_ms: 1_000,
+            tenant_refresh_ms: 1_000,
+            tenant_allowlist: Some(vec![w.a.tenant]),
+            schema_epoch: jobs::host::WORKER_SCHEMA_EPOCH,
+        },
+        &[],
+    );
+    let scans = |pass: &jobs::host::HostPass| -> usize {
+        let lanes = pass.tenants.iter().flat_map(|t| &t.lanes);
+        lanes
+            .filter(|(name, _)| name == "projects.recurring.scan")
+            .map(|(_, report)| report.processed)
+            .sum()
+    };
+    let first = host.run_pass().await.expect("first pass");
+    assert_eq!(first.tenants.len(), 1);
+    assert_eq!(scans(&first), 1, "the day's scan ran");
+    let mut busy = 0;
+    let mut pass = host.run_pass().await.expect("pass");
+    while pass.did_work() && busy < 20 {
+        busy += 1;
+        pass = host.run_pass().await.expect("pass");
+    }
+    assert!(!pass.did_work(), "still busy after {busy} passes: {pass:?}");
+    assert_eq!(scans(&pass), 0, "a replay is no work");
+    w.finish().await;
+}
 
 /// Requirements 1.1 to 1.5, 2.x, 3.x and 4.3 of bank-statement-formats, and
 /// 6.1 of bank-rules: a file goes through the worker into the review queue,

@@ -3159,6 +3159,7 @@ async fn import_statement(fx: &Fx, key: &str, csv: &str) {
             parser_name: "csv".into(),
             parser_version: 1,
             mapping: sup::sme_support::csv_mapping(),
+            review: false,
         },
         None,
         None,

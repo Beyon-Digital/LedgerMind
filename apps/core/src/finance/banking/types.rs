@@ -201,6 +201,9 @@ pub struct ImportStageSpec {
     pub parser_name: String,
     pub parser_version: i32,
     pub mapping: serde_json::Value,
+    /// A person checks the lines before they are committed: no job is queued,
+    /// so only their own `banking.import.commit` puts them in.
+    pub review: bool,
 }
 
 /// Import lifecycle — `FAILED` exists for a driver-recorded permanent

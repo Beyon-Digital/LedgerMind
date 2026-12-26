@@ -184,7 +184,10 @@ describe("ImportDialog: CSV setup", () => {
         columns: { booking_date: "Date", amount: "Amount", description: "Memo" },
         currency_default: "INR",
       },
+      review: true,
     });
+    // Checked, not imported: that waits for the person.
+    expect(command("banking.import.commit")).toBeUndefined();
     expect(command("evidence.register")).toBeUndefined();
     expect(uploads).toBe(0);
     expect(command("banking.import.parse")?.payload).toEqual({ import_id: "import-1" });
@@ -582,6 +585,7 @@ describe("ImportDialog: MT940 and CAMT.053", () => {
       parser_version: 1,
       content: bytesOf(text),
       mapping: {},
+      review: true,
     });
   });
 

@@ -385,6 +385,8 @@ export async function stageAndParse(
     parser_name: parser.name,
     parser_version: parser.version,
     mapping: input.format === "CSV" ? buildCsvMapping(input.csv, input.currency) : {},
+    // The person checks the lines first; without this the server commits them.
+    review: true,
   };
 
   if (path === "inline") {

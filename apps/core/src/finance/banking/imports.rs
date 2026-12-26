@@ -167,9 +167,39 @@ fn validate_stage(spec: &ImportStageSpec) -> Result<(), BankingError> {
     Ok(())
 }
 
+/// The resumable pipeline job, which parses and commits. Dedupe-keyed to the
+/// import so a re-stage never spawns a twin.
+async fn queue_job(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    import_id: Uuid,
+) -> Result<(), BankingError> {
+    jobs::queue::enqueue(
+        tx,
+        &inv.context.tenant_id(),
+        &jobs::NewJob {
+            handler: super::service::IMPORT_JOB_HANDLER.to_string(),
+            handler_version: 1,
+            dedupe_key: digest::import_job_dedupe(&import_id),
+            input: json!({"import_id": import_id.to_string()}),
+            entity_id: inv.envelope.entity_id,
+            book_id: None,
+            command_id: Some(inv.command_id),
+            effect_id: None,
+            due_at: None,
+            max_attempts: 5,
+            correlation_id: inv.envelope.correlation_id.clone(),
+            causation_id: inv.envelope.causation_id.clone(),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// `banking.import.stage` — records the import (content + parser pin +
 /// mapping + sha256), registers the evidence object (the file content
-/// IS the provenance), and enqueues the resumable import job. The
+/// IS the provenance), and enqueues the resumable import job unless a
+/// person is to check the lines first (`review`). The
 /// `(entity, account, source_sha256)` UNIQUE makes re-staging the same
 /// source an adopt — never a second import.
 pub async fn stage(
@@ -243,6 +273,11 @@ pub async fn stage(
         {
             return Err(BankingError::idempotency_conflict("bank_import", import_id));
         }
+        // Staged before for a person to check, and now without: it goes in on
+        // its own. An import that already has its job keeps that one.
+        if !spec.review && row.status != "COMMITTED" {
+            queue_job(tx, inv, import_id).await?;
+        }
         let evidence_id = row.evidence_id;
         return Ok((row, true, evidence_id));
     }
@@ -284,27 +319,9 @@ pub async fn stage(
     .await
     .map_err(BankingError::storage)?;
 
-    // The resumable pipeline job — dedupe-keyed to the import so a
-    // re-stage never spawns a twin.
-    jobs::queue::enqueue(
-        tx,
-        &ctx.tenant_id(),
-        &jobs::NewJob {
-            handler: super::service::IMPORT_JOB_HANDLER.to_string(),
-            handler_version: 1,
-            dedupe_key: digest::import_job_dedupe(&import_id),
-            input: json!({"import_id": import_id.to_string()}),
-            entity_id,
-            book_id: None,
-            command_id: Some(inv.command_id),
-            effect_id: None,
-            due_at: None,
-            max_attempts: 5,
-            correlation_id: inv.envelope.correlation_id.clone(),
-            causation_id: inv.envelope.causation_id.clone(),
-        },
-    )
-    .await?;
+    if !spec.review {
+        queue_job(tx, inv, import_id).await?;
+    }
 
     let row = get_import(tx, import_id)
         .await?

@@ -470,6 +470,7 @@ fn stage_spec(account_id: Uuid, content: &str, name: &str) -> ImportStageSpec {
         parser_name: "csv".to_string(),
         parser_version: 1,
         mapping: csv_mapping(),
+        review: false,
     }
 }
 
@@ -482,6 +483,7 @@ fn ofx_stage_spec(account_id: Uuid, content: &str, name: &str) -> ImportStageSpe
         parser_name: "ofx".to_string(),
         parser_version: 1,
         mapping: serde_json::json!({}),
+        review: false,
     }
 }
 

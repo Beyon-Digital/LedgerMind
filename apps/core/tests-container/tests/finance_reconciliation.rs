@@ -777,6 +777,7 @@ async fn stage_and_drive(fx: &Fx, key: &str, account_id: Uuid, content: &str) ->
             parser_name: "csv".into(),
             parser_version: 1,
             mapping: csv_mapping(),
+            review: false,
         },
         None,
         None,

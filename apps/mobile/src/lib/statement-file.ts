@@ -712,6 +712,8 @@ export async function checkStatement(input: StageInput): Promise<StagedImport> {
     parser_version: parser.version,
     mapping:
       input.format === "CSV" ? buildCsvMapping(input.csv, input.currency) : {},
+    // The person checks the lines first; without this the server commits them.
+    review: true,
   };
   if (bytes.length <= INLINE_LIMIT_BYTES) payload.content = Array.from(bytes);
   else payload.evidence_id = await storeStatement(file, bytes, input.bookId);
