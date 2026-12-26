@@ -38,6 +38,9 @@ mod finance {
     pub mod authorization {
         pub use core_lib::finance::authorization::*;
     }
+    pub mod copilot {
+        pub use core_lib::finance::copilot::act_gate;
+    }
 }
 
 #[allow(dead_code)]

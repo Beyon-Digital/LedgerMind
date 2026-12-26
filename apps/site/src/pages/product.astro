@@ -1,0 +1,255 @@
+---
+import ApprovalCard from "../components/ApprovalCard.astro";
+import ComingList from "../components/ComingList.astro";
+import CtaBand from "../components/CtaBand.astro";
+import Icon from "../components/Icon.astro";
+import { coming } from "../data/coming";
+import { pages } from "../data/pages";
+import Base from "../layouts/Base.astro";
+
+const page = pages.product;
+const parts = [
+  { id: "copilot", label: "Copilot and approvals" },
+  { id: "books", label: "Books" },
+  { id: "tax", label: "GST and tax" },
+  { id: "banking", label: "Banking" },
+];
+
+const copilot = [
+  [
+    "It proposes.",
+    "Switch on a trigger and the Copilot reads uploaded documents and imported bank lines, then drafts the entries.",
+  ],
+  [
+    "You approve.",
+    "Each proposal waits in the Inbox with its amount and its before and after. Approve or reject.",
+  ],
+  [
+    "Review everything is the default.",
+    "Every new workspace starts there. Routine on its own lets journals under a cap post in an open period; everything else still waits.",
+  ],
+  [
+    "Some steps always need a person.",
+    "Releasing a payment and marking a tax return filed, under every policy.",
+  ],
+  [
+    "It is on the record.",
+    "Each Copilot change to the ledger is checked against the policy and recorded before it is carried out. Conversations are kept in the workspace’s history.",
+  ],
+];
+
+const books = [
+  ["Sales.", "Quotes, sales orders, invoices and credit notes."],
+  ["Purchases.", "Purchase orders, bills, expenses and vendor credits."],
+  ["Ledger.", "Chart of accounts, journals, items, stock and warehouses."],
+  ["Periods.", "Close a period when the work is done. Reopen it on purpose, not by accident."],
+  [
+    "Reports.",
+    "Profit and loss, balance sheet, trial balance, invoice and bill aging, and customer and vendor statements. Export to CSV or print.",
+  ],
+  ["Exact money.", "Amounts are exact decimals held to four places."],
+];
+
+const packs = [
+  { name: "India GST", note: "The deepest pack, approximate" },
+  { name: "EU VAT", note: "27 member states" },
+  { name: "UK VAT", note: "" },
+  { name: "GCC VAT", note: "UAE, Saudi Arabia, Bahrain, Oman" },
+  { name: "Australia and New Zealand GST", note: "" },
+  { name: "US sales tax", note: "Approximate" },
+];
+
+const tax = [
+  [
+    "India goes deepest.",
+    "Review GSTR-1 and GSTR-3B section by section, import GSTR-2B and match it, and check input tax credit and reverse charge.",
+  ],
+  [
+    "Exports are files.",
+    "Working papers and section schedules, including CSV for the GST Returns Offline Tool.",
+  ],
+  ["You file.", "Nothing is filed with or uploaded to a tax portal."],
+];
+
+const banking = [
+  [
+    "Import statement files.",
+    "CSV with column mapping, OFX or QFX. PDF and image statements go through a review step first.",
+  ],
+  ["Importing never posts.", "Lines are checked for duplicates and queued for a person."],
+  [
+    "Match and reconcile.",
+    "Categorise a line, or reconcile against suggested matches and confirm or reject each one.",
+  ],
+  ["No bank feeds.", "And no payment-provider connections, by design."],
+];
+---
+
+<Base page={page}>
+  <section class="page-head">
+    <div class="wrap">
+      <p class="eyebrow">Product</p>
+      <h1 class="display page-title" style="margin-top:1.25rem">Everything in its place.</h1>
+      <p class="lede">Copilot, books, tax and banking in one ledger.</p>
+      <nav class="jump" aria-label="On this page">
+        <ul>
+          {
+            parts.map((part) => (
+              <li>
+                <a class="btn btn--quiet btn--small" href={`#${part.id}`}>
+                  {part.label}
+                </a>
+              </li>
+            ))
+          }
+        </ul>
+      </nav>
+    </div>
+  </section>
+
+  <section class="section section--ruled" id="copilot">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">Copilot and approvals</p>
+        <h2 class="h2">Your books. Your approval.</h2>
+        <ul class="facts">
+          {
+            copilot.map(([lead, text]) => (
+              <li>
+                <Icon name="check" size={18} />
+                <strong>{lead}</strong> {text}
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+      <ApprovalCard />
+    </div>
+  </section>
+
+  <section class="section section--ruled" id="books">
+    <div class="wrap part">
+      <div>
+        <p class="eyebrow">Books</p>
+        <h2 class="h2">Every number has a beginning.</h2>
+      </div>
+      <div>
+        <ul class="facts">
+          {
+            books.map(([lead, text]) => (
+              <li>
+                <Icon name="check" size={18} />
+                <strong>{lead}</strong> {text}
+              </li>
+            ))
+          }
+        </ul>
+        <ComingList items={coming.books} />
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--ruled" id="tax">
+    <div class="wrap part">
+      <div>
+        <p class="eyebrow">GST and tax</p>
+        <h2 class="h2">Six tax packs.</h2>
+        <ul class="packs">
+          {
+            packs.map((pack) => (
+              <li>
+                <span>{pack.name}</span>
+                {pack.note && <span class="muted">{pack.note}</span>}
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+      <div>
+        <ul class="facts">
+          {
+            tax.map(([lead, text]) => (
+              <li>
+                <Icon name="check" size={18} />
+                <strong>{lead}</strong> {text}
+              </li>
+            ))
+          }
+        </ul>
+        <ComingList items={coming.tax} />
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--ruled" id="banking">
+    <div class="wrap part">
+      <div>
+        <p class="eyebrow">Banking</p>
+        <h2 class="h2">Know where money stands.</h2>
+      </div>
+      <ul class="facts">
+        {
+          banking.map(([lead, text]) => (
+            <li>
+              <Icon name="check" size={18} />
+              <strong>{lead}</strong> {text}
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <CtaBand title="See it on your own books." />
+</Base>
+
+<style>
+  .jump {
+    margin-top: 2.25rem;
+  }
+
+  .jump ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .eyebrow + .h2 {
+    margin-top: 1rem;
+  }
+
+  .h2 + .facts {
+    margin-top: 2rem;
+  }
+
+  .part {
+    display: grid;
+    gap: 2rem;
+  }
+
+  .packs {
+    margin-top: 2rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .packs li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+    padding-block: 0.75rem;
+    border-bottom: 1px solid var(--border);
+    font-weight: 500;
+  }
+
+  .packs .muted {
+    font-weight: 400;
+  }
+
+  @media (min-width: 1024px) {
+    .part {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+      gap: 5rem;
+    }
+  }
+</style>

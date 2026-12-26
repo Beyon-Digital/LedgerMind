@@ -14,27 +14,32 @@ import {
 import { Button, FormField, Notice, TextField } from "@finops/ui-native";
 
 import { DateField } from "../../components/date-field";
+import {
+  DeviceDraftList,
+  KeepOnPhone,
+  useDeviceDrafts,
+} from "../../components/device-drafts";
+import { useDocumentSource } from "../../components/document-source";
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
-import { attemptKey } from "../../lib/attempt-key";
-import {
-  pickDocument,
-  uploadDocument,
-  type PickedDocument,
-} from "../../lib/documents";
+import { useEntryKey } from "../../lib/attempt-key";
+import { unreachable, type ExpenseDraft } from "../../lib/device-drafts";
+import { uploadDocument, type PickedDocument } from "../../lib/documents";
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
 import { accountOptions, useChart, usePartyOptions } from "../../lib/pickers";
 import { invalidateLedgerWrites, workspaceKeys } from "../../lib/query";
-import {
-  CommandRefused,
-  MEMO_MAX,
-  recordExpense,
-  type ExpenseInput,
-} from "../../lib/standard";
+import { MEMO_MAX, recordExpense, type ExpenseInput } from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { RefusalNotice } from "../banking/RefusalNotice";
+import {
+  NOTHING_SAID,
+  creditShown,
+  useCreditPreview,
+} from "../../lib/purchase-facts";
+import { PurchaseTax } from "../../components/purchase-tax";
+import { handBill } from "../../lib/purchases";
 
 const AMOUNT = /^\d{1,24}(\.\d{1,4})?$/;
 
@@ -96,9 +101,11 @@ export function QuickExpenseScreen(): React.JSX.Element {
   const [accountId, setAccountId] = useState("");
   const [vendorId, setVendorId] = useState("");
   const [memo, setMemo] = useState("");
+  const [bought, setBought] = useState(NOTHING_SAID);
   const [receiptName, setReceiptName] = useState("");
   const receipt = useRef<Receipt | null>(null);
-  const attempt = useRef<{ payload: string; key: string } | null>(null);
+  // Two equal expenses are two expenses: the key belongs to this one.
+  const entry = useEntryKey("purchases.expense.record");
 
   // No book balance means another currency or no ledger account: the server
   // would refuse an expense from it, so it is not offered.
@@ -116,13 +123,68 @@ export function QuickExpenseScreen(): React.JSX.Element {
   );
   const account = accounts.find((a) => a.value === accountId);
   const value = amount.trim();
+  const paid = AMOUNT.test(value) && scaledMoney(value) > 0n;
+  const credit = useCreditPreview(
+    paid && date && bank
+      ? { kind: "expense", date, currency: bank.currency, amount: value }
+      : null,
+    bought,
+    vendorId,
+  );
   const valid =
     !!bookId &&
-    AMOUNT.test(value) &&
-    scaledMoney(value) > 0n &&
+    paid &&
     !!date &&
     !!bank &&
-    !!account;
+    !!account &&
+    creditShown(bought, vendorId, credit);
+
+  const asBill = () => {
+    handBill({
+      vendorId,
+      date,
+      accountId,
+      memo: memo.trim(),
+    });
+    router.push("/purchases/bills/new" as never);
+  };
+
+  const phone = useDeviceDrafts("expense");
+  const typed: ExpenseDraft = {
+    kind: "expense",
+    amount,
+    date,
+    bankId,
+    accountId,
+    vendorId,
+    memo,
+    bought,
+    receipt: null,
+    attempt: null,
+  };
+  const keep = async () => {
+    const held = entry.held();
+    const kept = await phone.keep({
+      ...typed,
+      receipt: receipt.current,
+      attempt: held ? { key: held } : null,
+    });
+    if (!kept) return;
+    if (router.canGoBack()) router.back();
+    else router.replace("/home" as never);
+  };
+  const restore = (draft: ExpenseDraft) => {
+    setAmount(draft.amount);
+    setDate(draft.date);
+    setBank(draft.bankId);
+    setAccountId(draft.accountId);
+    setVendorId(draft.vendorId);
+    setMemo(draft.memo);
+    setBought(draft.bought ?? NOTHING_SAID);
+    receipt.current = draft.receipt;
+    setReceiptName(draft.receipt?.file.name ?? "");
+    entry.adopt(draft.attempt?.key ?? null);
+  };
 
   const save = useMutation({
     meta: { success: "Expense saved" },
@@ -145,18 +207,13 @@ export function QuickExpenseScreen(): React.JSX.Element {
           account.label
         ).slice(0, MEMO_MAX),
         evidence_id: evidenceId,
+        bought,
       };
-      // Two equal expenses are two expenses: the key belongs to this attempt.
-      const payload = JSON.stringify(input);
-      if (attempt.current?.payload !== payload)
-        attempt.current = {
-          payload,
-          key: attemptKey("purchases.expense.record"),
-        };
-      return recordExpense(input, attempt.current.key);
+      return recordExpense(input, entry.key());
     },
     onSuccess: async () => {
-      attempt.current = null;
+      entry.settle();
+      await phone.sent();
       await Promise.all([
         client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
         invalidateLedgerWrites(client, tenant),
@@ -164,13 +221,12 @@ export function QuickExpenseScreen(): React.JSX.Element {
       if (router.canGoBack()) router.back();
       else router.replace("/home" as never);
     },
-    onError: (error) => {
-      if (error instanceof CommandRefused) attempt.current = null;
-    },
+    onError: (error) => entry.settle(error),
   });
 
+  const source = useDocumentSource("Receipt");
   const attach = async () => {
-    const file = await pickDocument();
+    const file = await source.choose();
     if (!file) return;
     receipt.current = { file };
     setReceiptName(file.name);
@@ -178,6 +234,15 @@ export function QuickExpenseScreen(): React.JSX.Element {
 
   return (
     <ScreenShell route="/purchases/expenses/new" title="Expense">
+      <DeviceDraftList
+        drafts={phone.drafts}
+        describe={(draft) => draft.memo || draft.amount || "Expense"}
+        onOpen={(draft) => {
+          phone.open(draft);
+          restore(draft.values);
+          save.reset();
+        }}
+      />
       <FormField label={bank ? `Amount (${bank.currency})` : "Amount"}>
         <TextField
           accessibilityLabel="Amount"
@@ -239,6 +304,13 @@ export function QuickExpenseScreen(): React.JSX.Element {
           onChange={setVendorId}
         />
       </FormField>
+      <PurchaseTax
+        value={bought}
+        onChange={setBought}
+        hasVendor={!!vendorId}
+        preview={credit}
+        disabled={save.isPending}
+      />
       <FormField label="Memo">
         <TextField
           accessibilityLabel="Memo"
@@ -256,7 +328,15 @@ export function QuickExpenseScreen(): React.JSX.Element {
       >
         {receiptName ? `Receipt: ${receiptName}` : "Attach receipt"}
       </Button>
-      {save.error ? <RefusalNotice error={save.error} /> : null}
+      {unreachable(save.error) ||
+      ((unreachable(banks.error) ||
+        unreachable(chart.error) ||
+        unreachable(credit.error)) &&
+        (value !== "" || memo.trim() !== "" || receiptName !== "")) ? (
+        <KeepOnPhone onKeep={() => void keep()} failed={phone.failed} />
+      ) : save.error ? (
+        <RefusalNotice error={save.error} onBill={asBill} />
+      ) : null}
       <Button
         block
         size="lg"
@@ -266,6 +346,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
       >
         Save expense
       </Button>
+      {source.sheet}
     </ScreenShell>
   );
 }

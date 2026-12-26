@@ -5,6 +5,7 @@
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
+use super::classification::{self, Codes};
 use super::digest;
 use super::error::MasterDataError;
 use super::rowutil;
@@ -73,6 +74,43 @@ pub async fn get_item(
     .transpose()
 }
 
+/// Fetch a catalog item by (entity, sku) and lock it for the rest of the
+/// transaction.
+async fn lock_item(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    sku: &str,
+) -> Result<Option<CatalogItem>, MasterDataError> {
+    tx.query_one(rowutil::stmt(
+        &format!("{ITEM_SELECT} WHERE entity_id = $1::uuid AND sku = $2 FOR UPDATE"),
+        vec![entity_id.to_string().into(), sku.into()],
+    ))
+    .await?
+    .map(item_from_row)
+    .transpose()
+}
+
+/// Fetch one of the entity's catalog items by id and lock it for the rest of
+/// the transaction.
+pub(super) async fn lock_item_by_id(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    catalog_item_id: Uuid,
+) -> Result<Option<CatalogItem>, MasterDataError> {
+    tx.query_one(rowutil::stmt(
+        &format!(
+            "{ITEM_SELECT} WHERE catalog_item_id = $1::uuid AND entity_id = $2::uuid FOR UPDATE"
+        ),
+        vec![
+            catalog_item_id.to_string().into(),
+            entity_id.to_string().into(),
+        ],
+    ))
+    .await?
+    .map(item_from_row)
+    .transpose()
+}
+
 /// Fetch a catalog item by id.
 pub async fn get_item_by_id(
     tx: &DatabaseTransaction,
@@ -85,6 +123,25 @@ pub async fn get_item_by_id(
     .await?
     .map(item_from_row)
     .transpose()
+}
+
+/// The entity's active items after a SKU, in SKU order: one page.
+pub(super) async fn active_items_after(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    after_sku: &str,
+) -> Result<Vec<CatalogItem>, MasterDataError> {
+    tx.query_all(rowutil::stmt(
+        &format!(
+            "{ITEM_SELECT} WHERE entity_id = $1::uuid AND status = 'ACTIVE' \
+             AND sku COLLATE \"C\" > $2 ORDER BY sku COLLATE \"C\" LIMIT 500"
+        ),
+        vec![entity_id.to_string().into(), after_sku.into()],
+    ))
+    .await?
+    .into_iter()
+    .map(item_from_row)
+    .collect()
 }
 
 /// Fetch a unit of measure.
@@ -184,6 +241,19 @@ pub async fn upsert_item(
     }
     let uom_code = spec.uom.as_ref().map(|u| u.code.clone());
     let item_id = digest::catalog_item_identity(&entity_id, &spec.sku);
+    // The item is locked before it is written, so its history row records the
+    // values this write really replaced (`india-tax-depth` requirement 2.8).
+    let before = lock_item(tx, entity_id, &spec.sku).await?;
+    let codes_before = before.as_ref().map(Codes::of).unwrap_or_default();
+    let codes_after = codes_before.patched(spec.hsn_sac.as_deref(), spec.tax_category.as_deref());
+    // A code is checked when it, or what kind of item carries it, changes: a
+    // rename never fails over a code stored before the dictionary existed.
+    let kind_changed = before
+        .as_ref()
+        .is_some_and(|b| b.item_kind != spec.item_kind);
+    if codes_after.hsn_sac != codes_before.hsn_sac || kind_changed {
+        codes_after.check_code(spec.item_kind)?;
+    }
 
     tx.execute(rowutil::stmt(
         "INSERT INTO catalog_items (catalog_item_id, entity_id, sku, label, description, \
@@ -210,6 +280,20 @@ pub async fn upsert_item(
             spec.tax_category.clone().into(),
         ],
     ))
+    .await?;
+
+    classification::record(
+        tx,
+        inv,
+        &classification::Change {
+            catalog_item_id: item_id,
+            before: &codes_before,
+            after: &codes_after,
+            writer: classification::Writer::Upsert,
+            confidence: None,
+            rationale: None,
+        },
+    )
     .await?;
 
     if let Some(price) = &spec.price {

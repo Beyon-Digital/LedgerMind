@@ -68,12 +68,14 @@ async fn c_corrections_payment_correct(
     wire::command(state, headers, body, "corrections.payment.correct", |c| {
         Box::pin(async move {
             let spec_v = specs::decode_paymentcorrectspec(c)?;
+            let tax = specs::decode_corrected_withholding(c.payload)?;
             Ok(
-                crate::finance::settlements::corrections::service::correct_payment(
+                crate::finance::settlements::corrections::service::correct_payment_with_tax(
                     c.registry,
                     c.ctx,
                     c.key(),
                     spec_v,
+                    tax,
                 )
                 .await?,
             )
@@ -191,13 +193,17 @@ async fn c_payments_payment_record(
     wire::command(state, headers, body, "payments.payment.record", |c| {
         Box::pin(async move {
             let spec_v = specs::decode_recordspec(c)?;
-            Ok(crate::finance::settlements::service::record_payment(
-                c.registry,
-                c.ctx,
-                c.key(),
-                spec_v,
+            let tax = specs::decode_withholding_input(c.payload, "withholding")?;
+            Ok(
+                crate::finance::settlements::service::record_payment_with_tax(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    spec_v,
+                    tax,
+                )
+                .await?,
             )
-            .await?)
         })
     })
     .await
@@ -228,13 +234,17 @@ async fn c_payments_receipt_record(
     wire::command(state, headers, body, "payments.receipt.record", |c| {
         Box::pin(async move {
             let spec_v = specs::decode_recordspec(c)?;
-            Ok(crate::finance::settlements::service::record_receipt(
-                c.registry,
-                c.ctx,
-                c.key(),
-                spec_v,
+            let tax = specs::decode_withholding_input(c.payload, "withholding")?;
+            Ok(
+                crate::finance::settlements::service::record_receipt_with_tax(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    spec_v,
+                    tax,
+                )
+                .await?,
             )
-            .await?)
         })
     })
     .await

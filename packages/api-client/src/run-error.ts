@@ -3,7 +3,15 @@
  * The server's message is written for people only for the codes in
  * `SAYS_ITSELF`. Elsewhere it is internal detail (a provider's address, a
  * stack of causes), so the code picks a plain sentence instead. */
-const SAYS_ITSELF = new Set(["model_not_configured", "insufficient_credits"]);
+const SAYS_ITSELF = new Set([
+  "model_not_configured",
+  "insufficient_credits",
+  // The call could not be recorded, or was stopped before or after the model.
+  "ai_record_unavailable",
+  "ai_blocked",
+  "ai_content_blocked",
+  "ai_check_unavailable",
+]);
 
 const BY_CODE: Record<string, string> = {
   provider_unavailable: "The AI service couldn't be reached. Try again.",

@@ -34,6 +34,13 @@ pub trait DeliveryAdapter: Send + Sync {
         &'a self,
         msg: &'a OutboundMessage,
     ) -> Pin<Box<dyn Future<Output = Result<SendReceipt, Failure>> + Send + 'a>>;
+
+    /// Whether what is sent reaches a real person. Such an adapter only ever
+    /// gets a message pinned for a customer; an intent without one is parked
+    /// (`content_not_pinned`), never sent as the internal artifact.
+    fn customer_facing(&self) -> bool {
+        false
+    }
 }
 
 /// One accepted send recorded by [`RecordedSink`] — the fake's mail

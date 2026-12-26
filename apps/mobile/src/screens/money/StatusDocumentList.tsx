@@ -6,7 +6,12 @@
 import React, { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { formatAmount, scaledMoney } from "@finops/api-client";
+import {
+  DOCUMENT_SORTS,
+  formatAmount,
+  scaledMoney,
+  type DocumentSort,
+} from "@finops/api-client";
 import {
   Button,
   DataCard,
@@ -14,6 +19,10 @@ import {
   ListRow,
   type BadgeTone,
   type FilterChip,
+  PaginationLoadMore,
+  Badge,
+  RecordTable,
+  useWideLayout,
 } from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
 
@@ -30,6 +39,8 @@ import {
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { listCommercialContacts } from "./api";
 import { partyName } from "./shared";
+import { OrderPicker } from "../../components/order-picker";
+import { documentOrders, useListOrder } from "../../lib/list-order";
 
 export const STATUS_LOOK: Record<
   DisplayStatus,
@@ -86,6 +97,7 @@ export function StatusDocumentList({
   kind: DocumentKind;
 }): React.JSX.Element {
   const router = useRouter();
+  const wide = useWideLayout();
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
@@ -93,6 +105,10 @@ export function StatusDocumentList({
   const [search, setSearch] = useState("");
   const invoice = kind === "INVOICE";
   const noun = invoice ? "invoices" : "bills";
+  const ordering = useListOrder<DocumentSort>(
+    DOCUMENT_SORTS,
+    documentOrders(invoice ? "Customer" : "Vendor"),
+  );
   // Keyed under the roots the invoice and bill writes already invalidate.
   const root = [
     ...(invoice
@@ -115,7 +131,7 @@ export function StatusDocumentList({
     queryFn: ({ signal }) => statusTotals(kind, bookId, { signal }),
   });
   const list = useInfiniteQuery({
-    queryKey: [...root, "list", filter, search.trim()],
+    queryKey: [...root, "list", filter, search.trim(), ordering.params],
     staleTime: stale.overview,
     enabled: book.data !== undefined,
     queryFn: ({ pageParam, signal }) =>
@@ -124,6 +140,7 @@ export function StatusDocumentList({
           kind,
           bucket: filter === "ALL" ? null : filter,
           q: search,
+          ...ordering.params,
           cursor: pageParam || null,
         },
         bookId,
@@ -143,6 +160,29 @@ export function StatusDocumentList({
     return route ? () => router.push(route as never) : undefined;
   };
 
+  const wordsOf = (doc: StatusDocument) => {
+    const total =
+      doc.status === "DRAFT" && doc.lines_gross_total
+        ? doc.lines_gross_total
+        : doc.gross_total;
+    return {
+      look: STATUS_LOOK[doc.display_status] ?? STATUS_LOOK.ISSUED,
+      party: doc.party_name ?? partyName(contacts.data, doc.party_id),
+      number: doc.document_number ?? doc.temporary_ref ?? "Draft",
+      date: doc.due_date
+        ? `Due ${shortDate(doc.due_date)}`
+        : doc.issue_date
+          ? shortDate(doc.issue_date)
+          : null,
+      total,
+      part:
+        doc.outstanding_amount != null &&
+        scaledMoney(doc.outstanding_amount) !== scaledMoney(total) &&
+        (doc.display_status === "AWAITING_PAYMENT" ||
+          doc.display_status === "OVERDUE"),
+    };
+  };
+
   return (
     <>
       <FilterChips
@@ -160,6 +200,7 @@ export function StatusDocumentList({
           Load totals again
         </Button>
       ) : null}
+      {wide ? null : <OrderPicker ordering={ordering} />}
       <DataCard
         filter={{
           search,
@@ -181,53 +222,97 @@ export function StatusDocumentList({
         }}
         footer={
           list.hasNextPage ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              loading={list.isFetchingNextPage}
-              onPress={() => void list.fetchNextPage()}
-            >
-              Show more
-            </Button>
+            <PaginationLoadMore
+              hasMore
+              pending={list.isFetchingNextPage}
+              onLoadMore={() => void list.fetchNextPage()}
+              label="Show more"
+            />
           ) : undefined
         }
       >
-        {items.map((doc) => {
-          const look = STATUS_LOOK[doc.display_status] ?? STATUS_LOOK.ISSUED;
-          const party =
-            doc.party_name ?? partyName(contacts.data, doc.party_id);
-          const number = doc.document_number ?? doc.temporary_ref ?? "Draft";
-          const date = doc.due_date
-            ? `Due ${shortDate(doc.due_date)}`
-            : doc.issue_date
-              ? shortDate(doc.issue_date)
-              : null;
-          const total =
-            doc.status === "DRAFT" && doc.lines_gross_total
-              ? doc.lines_gross_total
-              : doc.gross_total;
-          const part =
-            doc.outstanding_amount != null &&
-            scaledMoney(doc.outstanding_amount) !== scaledMoney(total) &&
-            (doc.display_status === "AWAITING_PAYMENT" ||
-              doc.display_status === "OVERDUE");
-          return (
-            <ListRow
-              key={doc.header_id}
-              icon={look.icon}
-              title={party}
-              subtitle={[number, date].filter(Boolean).join(" · ")}
-              status={{ label: look.label, tone: look.tone }}
-              trailingTop={formatAmount(total, doc.currency)}
-              trailingBottom={
-                part
-                  ? `${formatAmount(doc.outstanding_amount, doc.currency)} due`
-                  : undefined
-              }
-              onPress={open(doc)}
-            />
-          );
-        })}
+        {wide && items.length > 0
+          ? [
+              <RecordTable
+                key="table"
+                accessibilityLabel={invoice ? "Invoices" : "Bills"}
+                rows={items}
+                rowId={(doc) => doc.header_id}
+                onPressRow={(doc) => open(doc)?.()}
+                columns={[
+                  {
+                    id: "party",
+                    label: invoice ? "Customer" : "Vendor",
+                    ...ordering.heading("contact"),
+                    flex: 2,
+                    cell: (doc) => wordsOf(doc).party,
+                  },
+                  {
+                    id: "number",
+                    label: "Number",
+                    ...ordering.heading("number"),
+                    cell: (doc) => wordsOf(doc).number,
+                  },
+                  {
+                    id: "date",
+                    label: "Date",
+                    ...ordering.heading("due"),
+                    cell: (doc) => wordsOf(doc).date,
+                  },
+                  {
+                    id: "status",
+                    label: "Status",
+                    ...ordering.heading("status"),
+                    flex: 1.5,
+                    cell: (doc) => wordsOf(doc).look.label,
+                    render: (doc) => (
+                      <Badge tone={wordsOf(doc).look.tone}>
+                        {wordsOf(doc).look.label}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    id: "due",
+                    label: "Still due",
+                    numeric: true,
+                    cell: (doc) =>
+                      wordsOf(doc).part
+                        ? formatAmount(doc.outstanding_amount, doc.currency)
+                        : null,
+                  },
+                  {
+                    id: "total",
+                    label: "Total",
+                    ...ordering.heading("total"),
+                    numeric: true,
+                    cell: (doc) =>
+                      formatAmount(wordsOf(doc).total, doc.currency),
+                  },
+                ]}
+              />,
+            ]
+          : items.map((doc) => {
+              const { look, party, number, date, total, part } = wordsOf(doc);
+              return (
+                <ListRow
+                  key={doc.header_id}
+                  icon={look.icon}
+                  title={party}
+                  // The date keeps together when the line wraps.
+                  subtitle={[number, date?.replace(/ /g, "\u00a0")]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  status={{ label: look.label, tone: look.tone }}
+                  trailingTop={formatAmount(total, doc.currency)}
+                  trailingBottom={
+                    part
+                      ? `${formatAmount(doc.outstanding_amount, doc.currency)} due`
+                      : undefined
+                  }
+                  onPress={open(doc)}
+                />
+              );
+            })}
       </DataCard>
     </>
   );

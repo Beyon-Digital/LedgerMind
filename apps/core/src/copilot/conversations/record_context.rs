@@ -1157,7 +1157,7 @@ async fn gst_return(
     period: &str,
     gstin: Option<&str>,
 ) -> Result<Option<Row>, GroundingError> {
-    let draft = match gst::get(tx, ctx, period, None).await {
+    let draft = match gst::get(tx, ctx, period, None, None).await {
         Ok(Some(draft)) => draft,
         Ok(None) => return Ok(None),
         Err(_) => return Err(read_failed()),

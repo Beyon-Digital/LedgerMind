@@ -41,6 +41,8 @@ impl ParseEnum for crate::finance::banking::types::Connector {
             crate::finance::banking::types::Connector::Csv,
             crate::finance::banking::types::Connector::Ofx,
             crate::finance::banking::types::Connector::Qfx,
+            crate::finance::banking::types::Connector::Mt940,
+            crate::finance::banking::types::Connector::Camt053,
             crate::finance::banking::types::Connector::Manual,
         ]
         .into_iter()
@@ -54,6 +56,8 @@ impl ParseEnum for crate::finance::banking::types::ImportSourceKind {
             crate::finance::banking::types::ImportSourceKind::Csv,
             crate::finance::banking::types::ImportSourceKind::Ofx,
             crate::finance::banking::types::ImportSourceKind::Qfx,
+            crate::finance::banking::types::ImportSourceKind::Mt940,
+            crate::finance::banking::types::ImportSourceKind::Camt053,
         ]
         .into_iter()
         .find(|v| v.as_str() == s)
@@ -405,6 +409,12 @@ impl ParseEnum for crate::finance::settlements::types::IntentConnector {
         ]
         .into_iter()
         .find(|v| v.as_str() == s)
+    }
+}
+
+impl ParseEnum for crate::finance::settlements::types::PaidBy {
+    fn parse_wire(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
     }
 }
 
@@ -1049,6 +1059,7 @@ pub fn decode_importstagespec_v(
         parser_name: string_field(v, "parser_name")?,
         parser_version: i32_field(v, "parser_version")?,
         mapping: value_field(v, "mapping")?,
+        review: opt_bool_field(v, "review")?.unwrap_or(false),
     })
 }
 
@@ -1530,8 +1541,31 @@ fn decode_line_tax_intent(
                 .transpose()?,
             reason: opt_string_field(v, "tax_reason")?,
             carry: None,
+            itc_override: decode_itc_override(v)?,
+            hsn_sac: opt_string_field(v, "hsn_sac")?,
+            supplier_invoice: None,
         },
     )
+}
+
+/// A purchase line's optional `itc_override`: `{outcome, reason}`, where the
+/// outcome is `ELIGIBLE` or `INELIGIBLE`.
+pub(crate) fn decode_itc_override(
+    v: &Value,
+) -> Result<Option<crate::finance::commercial::documents::types::ItcOverrideSpec>, ApiErr> {
+    use crate::finance::commercial::documents::types::ItcOverrideSpec;
+    let Some(stated) = opt_value_field(v, "itc_override")? else {
+        return Ok(None);
+    };
+    closed_object(&stated, "itc_override", &["outcome", "reason"])?;
+    let named = |e: ApiErr| e.field("itc_override");
+    let outcome = string_field(&stated, "outcome").map_err(named)?;
+    Ok(Some(ItcOverrideSpec {
+        outcome: ItcOverrideSpec::parse_outcome(&outcome).ok_or_else(|| {
+            ApiErr::invalid_field("itc_override", "expected_eligible_or_ineligible")
+        })?,
+        reason: opt_string_field(&stated, "reason").map_err(named)?,
+    }))
 }
 
 /// A draft's optional `tax_date` and `place_of_supply` (`{value, reason}`).
@@ -1552,8 +1586,96 @@ fn decode_header_tax_intent(
                 })
                 .transpose()
                 .map_err(|e| e.field("place_of_supply"))?,
+            registration: opt_string_field(v, "tax_registration_id")?,
+            inputs: decode_tax_inputs(v)?,
         },
     )
+}
+
+/// Refuse any key of `v` that is not in `known`, naming it: a misspelt tax
+/// input must never be dropped in silence.
+pub(crate) fn closed_object(v: &Value, field: &str, known: &[&str]) -> Result<(), ApiErr> {
+    let Some(object) = v.as_object() else {
+        return Err(ApiErr::invalid_field(field, "expected_object"));
+    };
+    match object.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(_) => Err(ApiErr::invalid_field(field, "unknown_field")),
+        None => Ok(()),
+    }
+}
+
+/// A draft's optional `tax_inputs`: `reverse_charge` (`{value, reason}`) and
+/// `withholding` (`{section, catch_up_base}`, or `{none_reason}`) and
+/// `collection` (`{section}`).
+/// An absent key keeps what is stored, `null` removes it, and `tax_inputs:
+/// null` removes them all.
+fn decode_tax_inputs(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::TaxInputsSpec, ApiErr> {
+    use crate::finance::commercial::documents::types::{
+        ReverseChargeSpec, TaxInputsSpec, WithholdingSpec,
+    };
+    let Some(inputs) = v.get("tax_inputs") else {
+        return Ok(TaxInputsSpec::default());
+    };
+    if inputs.is_null() {
+        return Ok(TaxInputsSpec::cleared());
+    }
+    closed_object(
+        inputs,
+        "tax_inputs",
+        &["reverse_charge", "withholding", "collection"],
+    )?;
+    let reverse_charge = inputs
+        .get("reverse_charge")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            closed_object(stated, "reverse_charge", &["value", "reason"])?;
+            Ok::<_, ApiErr>(Some(ReverseChargeSpec {
+                value: bool_field(stated, "value")?,
+                reason: opt_string_field(stated, "reason")?,
+            }))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    let withholding = inputs
+        .get("withholding")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            if stated.get("none_reason").is_some() {
+                closed_object(stated, "withholding", &["none_reason"])?;
+                return Ok(Some(WithholdingSpec::None {
+                    reason: opt_string_field(stated, "none_reason")?,
+                }));
+            }
+            closed_object(stated, "withholding", &["section", "catch_up_base"])?;
+            Ok::<_, ApiErr>(Some(WithholdingSpec::Section {
+                section: string_field(stated, "section")?,
+                catch_up_base: opt_string_field(stated, "catch_up_base")?,
+            }))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    let collection = inputs
+        .get("collection")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            closed_object(stated, "collection", &["section"])?;
+            Ok::<_, ApiErr>(Some(string_field(stated, "section")?))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    Ok(TaxInputsSpec {
+        reverse_charge,
+        withholding,
+        collection,
+    })
 }
 
 pub fn decode_draftlinespec_v(
@@ -2658,6 +2780,8 @@ pub fn decode_claimlinespec_v(
         rate_kind: opt_enum_field::<crate::finance::expenses::types::RateKind>(v, "rate_kind")?,
         account_id: opt_uuid_field(v, "account_id")?,
         tax_code: opt_string_field(v, "tax_code")?,
+        purchase: crate::api::v2::suite::purchase_credit::facts(v)?,
+        supplier_invoice: crate::api::v2::suite::purchase_credit::supplier_invoice(v)?,
     })
 }
 
@@ -3810,6 +3934,42 @@ pub fn decode_chargebackspec(
     decode_chargebackspec_v(c.payload)
 }
 
+/// The income tax on a payment or a receipt: `{section, withheld_amount,
+/// certificate_ref}`. Absent and `null` both mean none.
+pub fn decode_withholding_input(
+    v: &Value,
+    field: &str,
+) -> Result<Option<crate::finance::settlements::withholding::WithholdingInput>, ApiErr> {
+    let Some(stated) = opt_value_field(v, field)? else {
+        return Ok(None);
+    };
+    closed_object(
+        &stated,
+        field,
+        &["section", "withheld_amount", "certificate_ref"],
+    )?;
+    let named = |e: ApiErr| e.field(field);
+    Ok(Some(
+        crate::finance::settlements::withholding::WithholdingInput {
+            section: string_field(&stated, "section").map_err(named)?,
+            withheld_amount: opt_money_field(&stated, "withheld_amount").map_err(named)?,
+            certificate_ref: opt_string_field(&stated, "certificate_ref").map_err(named)?,
+        },
+    ))
+}
+
+/// What a correction says about the tax: nothing when the key is absent (the
+/// original's is carried forward), and "none" when it is `null`.
+#[allow(clippy::option_option)]
+pub fn decode_corrected_withholding(
+    v: &Value,
+) -> Result<Option<Option<crate::finance::settlements::withholding::WithholdingInput>>, ApiErr> {
+    if v.get("corrected_withholding").is_none() {
+        return Ok(None);
+    }
+    decode_withholding_input(v, "corrected_withholding").map(Some)
+}
+
 pub fn decode_recordspec_v(
     v: &Value,
 ) -> Result<crate::finance::settlements::types::RecordSpec, ApiErr> {
@@ -3843,13 +4003,15 @@ pub fn decode_settlements_types_preparespec_v(
         party_id: uuid_field(v, "party_id")?,
         book_id: uuid_field(v, "book_id")?,
         targets: list_field(v, "targets", decode_paymenttarget_v)?,
-        beneficiary_id: uuid_field(v, "beneficiary_id")?,
+        beneficiary_id: opt_uuid_field(v, "beneficiary_id")?,
         funding_account_id: uuid_field(v, "funding_account_id")?,
         value_date: date_field(v, "value_date")?,
         connector: enum_field::<crate::finance::settlements::types::IntentConnector>(
             v,
             "connector",
         )?,
+        paid_by: opt_enum_field::<crate::finance::settlements::types::PaidBy>(v, "paid_by")?,
+        paid_reference: opt_string_field(v, "paid_reference")?,
         ttl_secs: opt_i64_field(v, "ttl_secs")?,
     })
 }
@@ -3889,6 +4051,7 @@ pub fn decode_releasespec_v(
         intent_id: uuid_field(v, "intent_id")?,
         book_id: uuid_field(v, "book_id")?,
         accounting_date: date_field(v, "accounting_date")?,
+        paid_reference: opt_string_field(v, "paid_reference")?,
     })
 }
 
@@ -5715,7 +5878,10 @@ pub fn decode_simulation_types_applyspec_v(
 ) -> Result<crate::finance::simulation::types::ApplySpec, ApiErr> {
     Ok(crate::finance::simulation::types::ApplySpec {
         scenario_id: uuid_field(v, "scenario_id")?,
-        approver_spec: value_field(v, "approver_spec")?,
+        approver_spec: crate::finance::workflow::approval::caller_spec(value_field(
+            v,
+            "approver_spec",
+        )?),
         ttl_secs: opt_i64_field(v, "ttl_secs")?,
         request_nonce: i64_field(v, "request_nonce")?,
     })

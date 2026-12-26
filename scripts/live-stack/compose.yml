@@ -1,0 +1,128 @@
+# The whole product on one Mac, from prebuilt server binaries. Use it through
+# `node scripts/live-stack/live.mjs`, which sets LIVE_DIR and makes the settings
+# files; docs/finance-os/operations/live-walkthrough.md is the guide.
+#
+# A file of its own, not an override of docker-compose.yml: an override inherits
+# the developer stack's database address, so one setting missed here would reach
+# somebody's real data. This one has its own project, volumes and ports, and
+# nothing in it names another database.
+#
+# Every container shares one network (`pod`), so 127.0.0.1 means the same thing
+# to the servers as to the Mac: the sign-in service has one address everywhere,
+# and the mail gateway is on "this machine", the only place the server accepts it
+# without https. Only these ports are published, and only on 127.0.0.1.
+name: ledgermind-live
+
+x-server: &server
+  image: ${LIVE_RUNTIME_IMAGE:-ledgermind-live-runtime:trixie}
+  # The binaries are amd64: an Apple silicon Mac translates them (Rosetta).
+  platform: linux/amd64
+  pull_policy: never
+  network_mode: service:pod
+  env_file:
+    - ${LIVE_DIR:?run node scripts/live-stack/live.mjs}/core.env
+    - path: ${LIVE_DIR}/worker-principal.env
+      required: false
+  environment: &settings
+    GLOBAL_CATALOG_HOST: 127.0.0.1
+    GLOBAL_CATALOG_PORT: "5432"
+    GLOBAL_CATALOG_DB: global_catalog
+    GLOBAL_CATALOG_USER: postgres
+    TENANT_POOL_HOST: 127.0.0.1
+    TENANT_POOL_PORT: "5432"
+    TENANT_POOL_DB: tenant_pool
+    TENANT_POOL_USER: postgres
+    REDIS_URL: redis://127.0.0.1:6379/0
+    # Sign-in: scripts/live-stack/issuer.mjs, trusted by this stack only.
+    AUTH_SERVICE_ISSUER_URL: http://127.0.0.1:18442
+    AUTH_SERVICE_AUDIENCE: ledgermind-live
+    CORE_CORS_ORIGINS: http://localhost:18444,http://127.0.0.1:18444,http://localhost:18445,http://127.0.0.1:18445
+    # Customers' links open the web app of this stack.
+    PUBLIC_APP_URL: http://localhost:18444
+    MAIL_GATEWAY_URL: http://127.0.0.1:18443
+    MEDIA_STORAGE_BACKEND: local
+    MEDIA_STORAGE_ROOT: /var/lib/ledgermind/media
+    MEDIA_CONTAINER: media
+    # Never contacted: signing is done offline and files are kept locally.
+    AZURE_STORAGE_ACCOUNT_NAME: livevault
+    AZURE_STORAGE_ACCOUNT_URL: https://livevault.invalid
+    COPILOT_LM_PROVIDER: mock
+    COPILOT_WEB_TOOLS: "off"
+  volumes:
+    - ${LIVE_DIR}/bin:/opt/ledgermind:ro
+    - media:/var/lib/ledgermind/media
+  restart: unless-stopped
+
+x-stand-in: &stand-in
+  image: node:22-alpine
+  pull_policy: never
+  network_mode: service:pod
+  restart: unless-stopped
+
+services:
+  # Holds the shared network, so restarting a server never drops the others.
+  pod:
+    image: node:22-alpine
+    pull_policy: never
+    command: ["node", "-e", "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1e8)"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18441:8000" # the API
+      - "127.0.0.1:18442:18442" # sign-in
+      - "127.0.0.1:18443:18443" # recorded mail
+
+  db:
+    image: postgres:16-alpine
+    pull_policy: never
+    network_mode: service:pod
+    env_file: ["${LIVE_DIR}/db.env"]
+    # A new workspace takes more locks at once than the default allows.
+    command: ["postgres", "-c", "max_locks_per_transaction=2048", "-c", "max_connections=300"]
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ./databases.sql:/docker-entrypoint-initdb.d/databases.sql:ro
+    restart: unless-stopped
+    healthcheck:
+      # Over TCP: the image's first-run server listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "tenant_pool"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  redis:
+    image: redis:7.4-alpine
+    pull_policy: never
+    network_mode: service:pod
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+
+  issuer:
+    <<: *stand-in
+    command: ["node", "/app/issuer.mjs"]
+    volumes:
+      - .:/app:ro
+      - ${LIVE_DIR}/issuer:/state
+
+  mail:
+    <<: *stand-in
+    command: ["node", "/app/mail-gateway.mjs"]
+    env_file: ["${LIVE_DIR}/mail.env"]
+    volumes:
+      - .:/app:ro
+      - ${LIVE_DIR}/mail:/state
+
+  core:
+    <<: *server
+    entrypoint: ["/opt/ledgermind/core"]
+    depends_on:
+      db: { condition: service_healthy }
+
+  worker:
+    <<: *server
+    entrypoint: ["/opt/ledgermind/core-worker"]
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  db:
+  media:

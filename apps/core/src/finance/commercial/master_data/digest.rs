@@ -111,6 +111,15 @@ pub fn catalog_item_identity(entity_id: &Uuid, sku: &str) -> Uuid {
     )
 }
 
+/// `catalog_item_classifications.classification_id` — one row per (item,
+/// sequence), so a replay names the same row.
+pub fn classification_identity(catalog_item_id: &Uuid, seq: i32) -> Uuid {
+    derive_uuid(
+        "ledgermind/finance/commercial/catalog-classification/v1",
+        &format!("{catalog_item_id}:{seq}"),
+    )
+}
+
 /// `prices.price_id` — one row per (item, list, currency, valid_from).
 pub fn price_identity(
     catalog_item_id: &Uuid,

@@ -1,9 +1,10 @@
 //! The standard-layout reads (`.kiro/specs/standard-layout`, API contract
 //! B1, B2, B5 to B9). Money arrives as exact text and stays text.
 
-import type { CallOptions } from "@finops/api-client";
+import type { CallOptions, PaymentSuggestion, SortParams } from "@finops/api-client";
 
 import { workspaceKeys } from "../../lib/query";
+import type { RuleSuggestion } from "../banking/rules/api";
 import { read, readPage, type Page, type PartySummary } from "../suite/api";
 
 // --- B1, B2: banking ---------------------------------------------------------
@@ -52,13 +53,17 @@ export interface ReviewLine {
     accounting_date: string;
     label: string;
   } | null;
+  /** The bank rule that would categorise it (`.kiro/specs/bank-rules/`). */
+  rule_suggestion?: RuleSuggestion | null;
+  /** Exported payments it could be, best first. */
+  payment_suggestions?: PaymentSuggestion[];
 }
 
 export function reviewQueue(
-  params: { bank_account_id?: string; cursor?: string; limit?: number },
+  params: { bank_account_id?: string; cursor?: string; limit?: number } & SortParams,
   options: CallOptions = {},
 ): Promise<Page<ReviewLine>> {
-  return readPage<ReviewLine>("banking", "review_queue", params, options);
+  return readPage<ReviewLine>("banking", "review_queue", { ...params }, options);
 }
 
 // --- B5: documents with the status a person reads -----------------------------
@@ -104,10 +109,10 @@ export function listWithStatus(
     q?: string;
     cursor?: string;
     limit?: number;
-  },
+  } & SortParams,
   options: CallOptions = {},
 ): Promise<Page<DocumentRow>> {
-  return readPage<DocumentRow>("commercial", "list_with_status", params, options);
+  return readPage<DocumentRow>("commercial", "list_with_status", { ...params }, options);
 }
 
 export interface StatusTotal {

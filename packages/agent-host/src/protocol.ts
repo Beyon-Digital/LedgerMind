@@ -1,8 +1,9 @@
 // The line protocol between the desktop shell and the agent host.
 
 import type { Host } from "./host.ts";
+import { parseKey } from "./sealed.ts";
 
-export type Start = { dataDir: string; agentBrowser: string } & (
+export type Start = { dataDir: string; agentBrowser: string; sessionKey: Buffer | null } & (
   | { origin: string; launchSecret: string; server?: undefined }
   | { server: string }
 );
@@ -14,7 +15,7 @@ export function parseStart(line: string): Start {
   if (value.type !== "start" || !target || !dataDir || !agentBrowser) {
     throw new Error("The first line must start the agent.");
   }
-  return { ...target, dataDir, agentBrowser };
+  return { ...target, dataDir, agentBrowser, sessionKey: parseKey(value.sessionKey) };
 }
 
 type Params = Record<string, unknown>;

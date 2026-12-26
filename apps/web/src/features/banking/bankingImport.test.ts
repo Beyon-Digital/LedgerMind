@@ -10,6 +10,7 @@ import {
   defaultCsvSetup,
   detectDelimiter,
   firstLine,
+  formatFromHead,
   formatFromName,
   guessColumns,
   guessOfxVersion,
@@ -75,7 +76,19 @@ describe("file format", () => {
     expect(formatFromName("March.CSV")).toBe("CSV");
     expect(formatFromName("export.qfx")).toBe("QFX");
     expect(formatFromName("export.ofx")).toBe("OFX");
+    expect(formatFromName("a.940")).toBe("MT940");
+    expect(formatFromName("a.STA")).toBe("MT940");
+    expect(formatFromName("a.xml")).toBe("CAMT053");
     expect(formatFromName("statement.pdf")).toBeNull();
+  });
+
+  it("reads the format from the text before the name", () => {
+    expect(formatFromHead("{4:\r\n:20:A\r\n:60F:C240304EUR1,00")).toBe("MT940");
+    expect(
+      formatFromHead('<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">'),
+    ).toBe("CAMT053");
+    expect(formatFromHead('<?xml version="1.0"?><?OFX OFXHEADER="200"?>')).toBe("OFX");
+    expect(formatFromHead("Date,Memo,Amount")).toBeNull();
   });
 
   it("defaults the OFX version from the file head", () => {

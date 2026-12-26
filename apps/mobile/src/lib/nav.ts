@@ -60,7 +60,7 @@ export const MENU_SECTIONS: MenuSection[] = [
     label: "Purchases",
     items: [
       item("bills", "Bills", "money-out", "/money/bills"),
-      item("expenses", "Expenses", "expenses", "/tools/expense"),
+      item("expenses", "Expenses", "expenses", "/expenses"),
       item("purchase-orders", "Purchase orders", "procurement", "/procurement"),
       item("payments-made", "Payments made", "send", "/purchases/payments"),
       item("pay-bills", "Pay bills", "payments", "/payments"),
@@ -264,14 +264,17 @@ export const NEW_GROUPS: NewGroup[] = [
 /** Screens that name themselves but are in neither the bar nor the Menu. */
 const OTHER_SCREENS: MobileNavItem[] = [
   item("workspace", "Switch workspace", "arrow", "/workspace"),
-  item("history", "Chat history", "message", "/messages"),
   item("today", "Today", "success", "/today"),
   item("create", "New", "plus", "/create"),
   item("chats", "Chats", "message", "/chats"),
+  item("claim", "Expense claim", "expenses", "/tools/expense"),
   item("expense-new", "Expense", "expenses", "/purchases/expenses/new"),
   item("bill-new", "Bill", "money-out", "/purchases/bills/new"),
   item("turnaround", "Turnaround", "clock", "/inventory/turnaround"),
   item("join", "Join a workspace", "link", "/join"),
+  // Shown in Menu only to a person who belongs to an accounting firm.
+  item("firm-clients", "Clients", "customers", "/firm"),
+  item("firm-join", "Join a firm", "link", "/firm/join"),
   item("outcome", "Checking the outcome", "clock", "/recovery/unknown"),
   item(
     "period-blocked",
@@ -293,7 +296,7 @@ export function activeDestination(pathname: string): string {
   const under = (route: string) =>
     pathname === route || pathname.startsWith(`${route}/`);
   for (const d of DESTINATIONS) if (under(d.route)) return d.id;
-  if (under("/messages")) return "ask";
+  if (under("/chats")) return "ask";
   return MENU_SECTIONS.some((s) => s.items.some((i) => under(i.route)))
     ? "menu"
     : "";

@@ -54,6 +54,13 @@ pub struct ItcFacts<'a> {
     pub party_treatment: Option<&'a str>,
 }
 
+/// What tax becomes when a rule could block it and the line lacks the fact the
+/// rule needs. This is the one place that default lives: posting, the tax
+/// report, the returns and every preview read the outcome it gives.
+/// `Unreviewed` sends the tax to cost until a person says otherwise; `Eligible`
+/// would claim it. Either way [`ItcResult::unevaluated`] names the rules.
+pub const UNDECIDED: ItcEligibility = ItcEligibility::Unreviewed;
+
 /// The evaluation of one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItcResult {
@@ -98,6 +105,9 @@ impl ItcRule {
             (Some(prefixes), Some(code)) => {
                 if prefixes.iter().any(|p| code.starts_with(p.as_str())) {
                     Standing::Matches
+                } else if prefixes.iter().any(|p| p.starts_with(code)) {
+                    // 9963 may or may not be 99633: too short to tell.
+                    Standing::Undecided
                 } else {
                     Standing::Excluded
                 }
@@ -122,7 +132,7 @@ impl ItcRule {
 ///
 /// * `Ineligible` when a rule matches on the known facts; a blocking rule
 ///   is reported in preference to one that is not, then the smallest key;
-/// * else `Unreviewed` when a rule could match but names an unknown fact;
+/// * else [`UNDECIDED`] when a rule could match but names an unknown fact;
 /// * else `Eligible`.
 ///
 /// The result does not depend on the order of `rules`.
@@ -154,7 +164,7 @@ pub fn evaluate(rules: &[ItcRule], facts: &ItcFacts<'_>) -> ItcResult {
             unevaluated,
         },
         None if !unevaluated.is_empty() => ItcResult {
-            outcome: ItcEligibility::Unreviewed,
+            outcome: UNDECIDED,
             blocked: false,
             rule_key: None,
             reason: None,
@@ -456,11 +466,52 @@ mod tests {
             })
     }
 
+    #[test]
+    fn a_code_too_short_for_a_rule_leaves_it_undecided() {
+        let rules = [rule("catering", true, |w| {
+            w.hsn_prefix = Some(vec!["99633".into()])
+        })];
+        let of = |code| evaluate(&rules, &facts(None, Some(code), None));
+        assert_eq!(of("9963").outcome, UNDECIDED);
+        assert_eq!(of("9963").unevaluated, ["catering"]);
+        assert_eq!(of("996331").outcome, ItcEligibility::Ineligible);
+        assert_eq!(of("9964").outcome, ItcEligibility::Eligible);
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// An unknown fact never grants credit and learning a fact never
-        /// turns an ineligible line eligible; the result ignores rule order.
+        /// Property 2 (expense-credit): Short codes decide nothing. A prefix of
+        /// a code never gives credit the whole code does not, and never blocks
+        /// what the whole code would not.
+        /// Validates: Requirements 1.5.
+        #[test]
+        fn a_shorter_code_never_grants_credit(
+            rules in prop::collection::vec(arb_rule(), 0..5),
+            hsn in prop::sample::select(
+                vec!["87032391", "99633100", "99541100", "99931100", "99831400"]),
+            keep in prop::sample::select(vec![4usize, 6]),
+        ) {
+            let short = evaluate(&rules, &facts(None, Some(&hsn[..keep]), None));
+            let whole = evaluate(&rules, &facts(None, Some(hsn), None));
+            if short.outcome == ItcEligibility::Eligible {
+                prop_assert_eq!(whole.outcome, ItcEligibility::Eligible);
+            }
+            if short.outcome == ItcEligibility::Ineligible {
+                prop_assert_eq!(whole.outcome, ItcEligibility::Ineligible);
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Property 9: Unknown facts never grant credit. An unknown fact never
+        /// grants credit and learning a fact never turns an ineligible line
+        /// eligible; the result ignores rule order. What is posted and
+        /// reported for each outcome is the database case
+        /// `tax_that_is_not_a_credit_becomes_cost`.
+        /// Validates: Requirements 5.1, 5.2, 5.3, 5.7.
         #[test]
         fn unknown_facts_never_grant_credit(
             rules in prop::collection::vec(arb_rule(), 0..5),

@@ -10,6 +10,7 @@ import {
   ApiError,
   commandIdempotencyKey,
   formatAmount,
+  purchaseCredit,
   type JsonRecord,
   type MediaObject,
 } from "@finops/api-client";
@@ -42,7 +43,17 @@ import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { useTaxCodes } from "../banking/CategorizeDialog";
 import { EntryRefused } from "../banking/entryWords";
+import { GstToCostNotice } from "../india/GstToCostNotice";
+import {
+  NOTHING_SAID,
+  overrideError,
+  PurchaseCredit,
+  purchaseFacts,
+  type PurchaseChoice,
+} from "../india/PurchaseCredit";
+import { useIndia } from "../india/useIndia";
 import { registerEvidence } from "../money-out/api";
+import { startBillWith } from "../money-out/billHandoff";
 import {
   isCalendarDate,
   positiveDecimalError,
@@ -88,6 +99,8 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
   const [account, setAccount] = useState<PickerItem | null>(null);
   const [vendor, setVendor] = useState<PickerItem | null>(null);
   const [taxCode, setTaxCode] = useState(NO_TAX);
+  const [bought, setBought] = useState<PurchaseChoice>(NOTHING_SAID);
+  const india = useIndia();
   const [reference, setReference] = useState("");
   const [memo, setMemo] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -101,6 +114,10 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
   const media = useRef<MediaObject | null>(null);
   const evidence = useRef<string | null>(null);
   const codes = useTaxCodes(vendor != null);
+  const asBillInstead = () => {
+    startBillWith({ vendor, account, amount: amount.trim(), date, memo: memo.trim() });
+    navigate("/app/money/bills/new");
+  };
 
   const active = (bankAccounts.data ?? []).filter((a) => a.status === "ACTIVE");
   // Only the books' currency can be recorded here.
@@ -111,7 +128,10 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
     accounts.find((a) => a.bank_account_id === chosenBank) ??
     (accounts.length === 1 ? accounts[0] : undefined);
 
+  const taxed = taxCode !== NO_TAX;
+  const facts = india.gst && vendor ? purchaseFacts(bought, taxed) : {};
   const errors = {
+    credit: india.gst && vendor ? overrideError(bought, taxed) : null,
     bank: bank ? null : "Choose the account it was paid from.",
     date: isCalendarDate(date) ? null : "Enter a valid date.",
     amount: positiveDecimalError(amount, "amount"),
@@ -168,7 +188,8 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
         memo: memo.trim(),
       };
       if (vendor) payload.vendor_party_id = vendor.id;
-      if (vendor && taxCode !== NO_TAX) payload.tax_code = taxCode;
+      if (vendor && taxed) payload.tax_code = taxCode;
+      Object.assign(payload, facts);
       if (reference.trim()) payload.reference = reference.trim();
       if (evidence.current) payload.evidence_id = evidence.current;
       const result = await command(
@@ -245,6 +266,19 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
   }
 
   const show = (message: string | null) => (submitted ? message : null);
+  const taxField =
+    vendor && codes.length ? (
+      <Field label="Tax code">
+        {(control) => (
+          <Select
+            {...control}
+            value={taxCode}
+            onValueChange={setTaxCode}
+            options={[{ value: NO_TAX, label: "No tax" }, ...codes]}
+          />
+        )}
+      </Field>
+    ) : null;
   return (
     <form
       noValidate
@@ -327,7 +361,10 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
             value={vendor}
             onChange={(next) => {
               setVendor(next);
-              if (!next) setTaxCode(NO_TAX);
+              if (!next) {
+                setTaxCode(NO_TAX);
+                setBought(NOTHING_SAID);
+              }
             }}
             search={(q, signal) => searchVendors(q, { signal })}
             placeholder="Optional"
@@ -363,25 +400,46 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
             />
           )}
         </Field>
-        {vendor && codes.length ? (
-          <Field label="Tax code">
-            {(control) => (
-              <Select
-                {...control}
-                value={taxCode}
-                onValueChange={setTaxCode}
-                options={[{ value: NO_TAX, label: "No tax" }, ...codes]}
-              />
-            )}
-          </Field>
-        ) : null}
+        {india.gst ? null : taxField}
       </Disclosure>
+      {india.gst && vendor ? (
+        <>
+          {taxField}
+          <PurchaseCredit
+            choice={bought}
+            onChange={setBought}
+            taxed={taxed}
+            request={
+              errors.date || errors.amount || !bank
+                ? null
+                : {
+                    expense_date: date,
+                    currency: bank.currency,
+                    amount: amount.trim(),
+                    vendor_party_id: vendor.id,
+                    tax_code: taxCode,
+                    ...facts,
+                  }
+            }
+            ask={(request, signal) =>
+              purchaseCredit.previewExpense(
+                request as unknown as Parameters<typeof purchaseCredit.previewExpense>[0],
+                { signal },
+              )
+            }
+            touched={submitted}
+            disabled={busy}
+          />
+        </>
+      ) : (
+        <GstToCostNotice />
+      )}
       {error ? (
         <InlineError
           message={error}
           action={
             asBill ? (
-              <Button size="compact" onClick={() => navigate("/app/money/bills/new")}>
+              <Button size="compact" onClick={asBillInstead}>
                 Enter a bill
               </Button>
             ) : undefined

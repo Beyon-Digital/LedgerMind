@@ -110,7 +110,7 @@ describe("claims list", () => {
           ])
         : null;
     mount();
-    const rows = await screen.findAllByTestId("claim-row");
+    const rows = await screen.findAllByTestId("list-row");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]!).getByText("Asha Rao")).toBeVisible();
     expect(within(rows[0]!).getByText(/EXP-2026-1001/)).toBeVisible();
@@ -180,6 +180,78 @@ describe("claims list", () => {
   });
 });
 
+it("asks the server for the order chosen", async () => {
+  handler = (path) => (path.endsWith("/expenses/list_claims") ? listOf([claim()], "next-1") : null);
+  mount();
+  const heading = await screen.findByRole("columnheader", { name: "Amount" });
+  await userEvent.click(within(heading).getByRole("button"));
+  await waitFor(() =>
+    expect(calls.some((c) => c.url.searchParams.get("sort") === "amount")).toBe(true),
+  );
+  expect(heading).toHaveAttribute("aria-sort", "descending");
+  // The rest is not loaded to sort it here.
+  expect(calls.some((c) => c.url.searchParams.get("cursor"))).toBe(false);
+});
+
+describe("many claims at once", () => {
+  it("posts one command per claim at that step and says which was refused and why", async () => {
+    const user = userEvent.setup();
+    handler = (path, init) => {
+      if (path.endsWith("/expenses/list_claims"))
+        return listOf([
+          claim({ claim_id: "a", employee_name: "Asha Rao" }),
+          claim({ claim_id: "b", employee_name: "Dev Patel" }),
+          claim({ claim_id: "c", lifecycle: "POSTED" }),
+        ]);
+      if (path.endsWith("/commands/expenses.claim.submit")) {
+        const id = JSON.parse(String(init.body)).payload.claim_id;
+        return json(
+          id === "a"
+            ? receipt("SUCCEEDED")
+            : receipt("DENIED", { error_code: "POLICY_DENY", error_reason: "rule 7 blocked" }),
+        );
+      }
+      return null;
+    };
+    mount();
+    await user.click(await screen.findByRole("checkbox", { name: "Select all expense claims" }));
+    await user.click(screen.getByRole("button", { name: "Submit 2" }));
+    const confirm = within(screen.getByRole("dialog", { name: "Submit 2 claims?" }));
+    expect(confirm.getByText("2 of the 3 selected.")).toBeVisible();
+    await user.click(confirm.getByRole("button", { name: "Submit" }));
+    const dialog = await screen.findByRole("dialog", { name: "1 claim submitted, 1 not" });
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent(
+      "Dev Patel EXP-2026-1001Your approval rules didn't allow this claim to be submitted.",
+    );
+    const sent = commandCalls("expenses.claim.submit");
+    expect(sent.map((c) => c.body!.payload)).toMatchObject([{ claim_id: "a" }, { claim_id: "b" }]);
+    // Each is its own command: no two share a key.
+    expect(new Set(sent.map((c) => c.body!.idempotency_key)).size).toBe(2);
+  });
+
+  it("will not cancel without a reason", async () => {
+    const user = userEvent.setup();
+    handler = (path) => {
+      if (path.endsWith("/expenses/list_claims")) return listOf([claim()]);
+      if (path.endsWith("/commands/expenses.claim.cancel")) return json(receipt("SUCCEEDED"));
+      return null;
+    };
+    mount();
+    await user.click(await screen.findByRole("checkbox", { name: /^Select Asha Rao/ }));
+    await user.click(screen.getByRole("button", { name: "Cancel claim 1" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "Cancel claim" }));
+    expect(dialog.getByText("Say why.")).toBeVisible();
+    await user.type(dialog.getByLabelText(/Reason/), "Entered twice");
+    await user.click(dialog.getByRole("button", { name: "Cancel claim" }));
+    await waitFor(() => expect(commandCalls("expenses.claim.cancel")).toHaveLength(1));
+    expect(commandCalls("expenses.claim.cancel")[0]!.body!.payload).toEqual({
+      claim_id: "claim-1",
+      reason: "Entered twice",
+    });
+  });
+});
+
 describe("review actions", () => {
   it("offers only the actions that fit each lifecycle", async () => {
     handler = (path) =>
@@ -192,7 +264,7 @@ describe("review actions", () => {
           ])
         : null;
     mount();
-    const rows = await screen.findAllByTestId("claim-row");
+    const rows = await screen.findAllByTestId("list-row");
     const names = (row: HTMLElement) =>
       within(row)
         .queryAllByRole("button")

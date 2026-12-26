@@ -337,7 +337,7 @@ pub async fn stage_import(
     let source_sha256 = digest::sha256_bytes_hex(&spec.content);
     let content_bytes = spec.content.len() as i64;
     let import_id = digest::import_id(&ctx.entity_id(), &spec.bank_account_id, &source_sha256);
-    let echo = serde_json::json!({
+    let mut echo = serde_json::json!({
         "bank_account_id": spec.bank_account_id.to_string(),
         "source_kind": spec.source_kind.as_str(),
         "source_name": spec.source_name,
@@ -347,6 +347,10 @@ pub async fn stage_import(
         "parser_version": spec.parser_version,
         "mapping": spec.mapping,
     });
+    // Named only when asked for, so a request stored before it existed replays.
+    if spec.review {
+        echo["review"] = true.into();
+    }
     let env = envelope(
         ctx,
         OP_IMPORT_STAGE,
@@ -526,7 +530,7 @@ async fn run_commit(
         .as_ref()
         .and_then(|t| Uuid::parse_str(&t.resource_id).ok())
         .ok_or_else(|| BankingError::dependency("import_target_decode"))?;
-    uow::execute(registry, ctx, env, move |tx, inv| {
+    let execution = uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let (import, stats) = commit::commit(tx, &inv, import_id)
                 .await
@@ -577,7 +581,21 @@ async fn run_commit(
         })
     })
     .await
-    .map_err(BankingError::from)
+    .map_err(BankingError::from)?;
+    // Bank rules a person set to auto-apply (spec bank-rules 6.4). Only after a
+    // fresh commit that landed lines, outside its transaction: the import stands
+    // whatever happens to the entries.
+    if let Execution::Committed { receipt, .. } = &execution {
+        let landed = receipt
+            .result
+            .as_ref()
+            .and_then(|r| r["committed"].as_i64())
+            .unwrap_or(0);
+        if landed > 0 {
+            super::rules::auto_apply_import(registry, ctx, import_id).await;
+        }
+    }
+    Ok(execution)
 }
 
 // ---------------------------------------------------------------------------

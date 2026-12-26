@@ -6,7 +6,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   blankGstDraft,
   blankGstRecord,
-  commandIdempotencyKey,
   gstApi,
   gstReviewPackage,
   parseGstRecords,
@@ -26,7 +25,9 @@ import {
   FormField,
   NText,
   TextField,
+  Checkbox,
 } from "@finops/ui-native";
+import { DateField } from "../../components/date-field";
 import { pickDocument, uploadDocument } from "../../lib/documents";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { StatementReviewNative } from "./StatementReviewNative";
@@ -36,6 +37,7 @@ import {
   GstAdvanceNative,
   GstAdvanceSummaryNative,
 } from "./GstAdvanceNative";
+import { answered, attemptKey } from "../../lib/attempt-key";
 const STEPS = ["Add records", "Check questions", "Review totals", "Export"];
 const STEP_ICONS = ["plus", "search", "accounting", "send"] as const;
 const KIND_ICONS = {
@@ -132,16 +134,21 @@ function Editor({
   async function save() {
     pending.current ??= {
       input: JSON.parse(JSON.stringify(input)) as GstDraftInput,
-      key: commandIdempotencyKey(`gst-draft:${tenant}`, input),
+      key: attemptKey("gst-draft"),
     };
-    const result = await gstApi.save(
-      pending.current.input,
-      pending.current.key,
-    );
-    if (result.receipt.state !== "SUCCEEDED")
+    const result = await gstApi
+      .save(pending.current.input, pending.current.key)
+      .catch((error: unknown) => {
+        // A refusal is final for its key; a lost answer goes again with it.
+        if (answered(error)) pending.current = null;
+        throw error;
+      });
+    if (result.receipt.state !== "SUCCEEDED") {
+      pending.current = null;
       throw new Error(
         "Draft was not saved. Check access and reload the latest revision.",
       );
+    }
     const draft = await gstApi.draft(period);
     if (!draft)
       throw new Error(
@@ -375,7 +382,7 @@ function Editor({
                 [
                   ["currency", "Currency code (INR, USD, …)"],
                   ["invoice_number", "Invoice number"],
-                  ["document_date", "Invoice date (YYYY-MM-DD)"],
+                  ["document_date", "Invoice date"],
                   ["counterparty", "Supplier or customer"],
                   ["taxable_amount", "Taxable value (₹)"],
                   ["cgst", "CGST (₹)"],
@@ -387,23 +394,30 @@ function Editor({
                 ] as const
               ).map(([field, label]) => (
                 <FormField key={field} label={label}>
-                  <TextField
-                    accessibilityLabel={`${label} document ${i + 1}`}
-                    editable={!busy}
-                    value={r[field]}
-                    onChangeText={(value) => row(i, { [field]: value })}
-                  />
+                  {field === "document_date" ? (
+                    <DateField
+                      label={`${label} document ${i + 1}`}
+                      disabled={busy}
+                      required={false}
+                      value={r.document_date}
+                      onChange={(document_date) => row(i, { document_date })}
+                    />
+                  ) : (
+                    <TextField
+                      accessibilityLabel={`${label} document ${i + 1}`}
+                      editable={!busy}
+                      value={r[field]}
+                      onChangeText={(value) => row(i, { [field]: value })}
+                    />
+                  )}
                 </FormField>
               ))}
-              <Button
+              <Checkbox
                 disabled={busy}
-                variant="secondary"
-                onPress={() => row(i, { reverse_charge: !r.reverse_charge })}
-              >
-                {r.reverse_charge
-                  ? "✓ Reverse charge applies"
-                  : "○ Reverse charge applies"}
-              </Button>
+                checked={r.reverse_charge}
+                onCheckedChange={(reverse_charge) => row(i, { reverse_charge })}
+                label="Reverse charge applies"
+              />
               {r.source_ref.startsWith("media:") && (
                 <Button
                   variant="secondary"
@@ -468,23 +482,16 @@ function Editor({
                   {input.gstr2b.records.length} records imported. Compare every
                   relevant table against the original.
                 </NText>
-                <Button
-                  variant="secondary"
+                <Checkbox
                   disabled={
                     busy || (input.gstr2b.unsupported_tables?.length ?? 0) > 0
                   }
-                  onPress={() =>
-                    edit({
-                      gstr2b: {
-                        ...input.gstr2b!,
-                        complete: !input.gstr2b!.complete,
-                      },
-                    })
+                  checked={Boolean(input.gstr2b.complete)}
+                  onCheckedChange={(complete) =>
+                    edit({ gstr2b: { ...input.gstr2b!, complete } })
                   }
-                >
-                  {input.gstr2b.complete ? "✓" : "○"} All relevant statement
-                  records included
-                </Button>
+                  label="All relevant statement records included"
+                />
               </>
             )}
           </CardShell>
@@ -500,15 +507,13 @@ function Editor({
                 ["purchases_complete", "All purchases included"],
               ] as const
             ).map(([field, label]) => (
-              <Button
+              <Checkbox
                 key={field}
                 disabled={busy}
-                variant="secondary"
-                onPress={() => edit({ [field]: !input[field] })}
-              >
-                {input[field] ? "✓ " : "○ "}
-                {label}
-              </Button>
+                checked={Boolean(input[field])}
+                onCheckedChange={(checked) => edit({ [field]: checked })}
+                label={label}
+              />
             ))}
           </CardShell>
         </>

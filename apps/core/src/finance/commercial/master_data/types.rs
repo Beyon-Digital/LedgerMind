@@ -850,6 +850,20 @@ pub struct CatalogLinkSpec {
     pub expected_version: i64,
 }
 
+/// `commercial.catalog.classify` input: an item's HSN/SAC code and tax category
+/// together, bound to the version the caller saw. An empty string clears the
+/// value. `confidence` (decimal text, 0 to 1) and `rationale` come only from an
+/// approved model proposal.
+#[derive(Debug, Clone)]
+pub struct CatalogClassifySpec {
+    pub catalog_item_id: Uuid,
+    pub expected_version: i64,
+    pub hsn_sac: String,
+    pub tax_category: String,
+    pub confidence: Option<String>,
+    pub rationale: Option<String>,
+}
+
 /// A unit-of-measure ensure alongside a catalog upsert.
 #[derive(Debug, Clone)]
 pub struct UomInput {

@@ -8,6 +8,8 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ApiError } from "@finops/api-client";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { SectionCard } from "../money-in/shared";
+import { IssuedTax } from "../suite/IssuedTax";
+import { usePayBill } from "../paying/usePayBill";
 import { moneyOutReads } from "./api";
 
 /** screen.bill-approved — "Bill approved, not paid" (workspace layout).
@@ -21,6 +23,7 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
     staleTime: stale.feed,
   });
   const bill = detail.data?.bill ?? null;
+  const pay = usePayBill(bill);
   const schedule = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "money-out", "bill-schedule", bill?.header_id],
     enabled: !!bill,
@@ -55,13 +58,13 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
       <CompletionHero
         as="h1"
         title="Bill approved"
-        detail="Not paid yet"
+        detail={pay.paid ? "Paid" : "Not paid yet"}
         amount={
           <MoneyText amount={bill.declared_total} currency={bill.currency} variant="heading" />
         }
         primary={
-          <Button variant="primary" onClick={() => navigate("/app/money/payments")}>
-            Go to payments
+          <Button variant="primary" onClick={() => navigate(pay.href ?? "/app/money/payments")}>
+            {pay.href ? "Pay this bill" : "Go to payments"}
           </Button>
         }
         secondary={
@@ -97,6 +100,7 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
             ))}
           </div>
         </SectionCard>
+        <IssuedTax headerId={bill.header_id} currency={bill.currency} />
         <SectionCard icon="calendar" title="Payment schedule">
           {schedule.isLoading ? (
             <Skeleton className="h-10 w-full" />

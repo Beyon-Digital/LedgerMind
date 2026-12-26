@@ -6,7 +6,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { useColorScheme } from "react-native";
+import { AccessibilityInfo, Platform, useColorScheme } from "react-native";
 
 import {
   darkColors,
@@ -45,6 +45,39 @@ export type ThemePersister = {
   write: (mode: ThemeMode) => Promise<void>;
 };
 
+/** The phone's own "Increase contrast" (iOS) or "High contrast text" (Android). */
+function useStrongerContrast(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const ios = Platform.OS === "ios";
+    const ask = ios
+      ? AccessibilityInfo.isDarkerSystemColorsEnabled
+      : AccessibilityInfo.isHighTextContrastEnabled;
+    void Promise.resolve(ask?.call(AccessibilityInfo))
+      .then((now) => alive && setOn(now === true))
+      .catch(() => undefined);
+    const listening = AccessibilityInfo.addEventListener(
+      ios ? "darkerSystemColorsChanged" : "highTextContrastChanged",
+      setOn,
+    );
+    return () => {
+      alive = false;
+      listening?.remove?.();
+    };
+  }, []);
+  return on;
+}
+
+/** The same palette, one step stronger: every line that shapes a control is at
+ * least 3:1 and the quietest text takes the colour of the next. */
+export const strengthened = (colors: SemanticColors): SemanticColors => ({
+  ...colors,
+  borderDefault: colors.textTertiary,
+  borderStrong: colors.textSecondary,
+  textTertiary: colors.textSecondary,
+});
+
 export function ThemeProvider({
   persister,
   initialMode = "system",
@@ -72,12 +105,14 @@ export function ThemeProvider({
     },
     [persister],
   );
+  const stronger = useStrongerContrast();
   const value = useMemo<NativeTheme>(() => {
     const resolved = mode === "system" ? system : mode;
+    const colors = resolved === "dark" ? darkColors : lightColors;
     return {
       mode,
       resolved,
-      colors: resolved === "dark" ? darkColors : lightColors,
+      colors: stronger ? strengthened(colors) : colors,
       spacing,
       radius,
       motion,
@@ -85,7 +120,7 @@ export function ThemeProvider({
       typography,
       setMode,
     };
-  }, [mode, system, setMode]);
+  }, [mode, system, setMode, stronger]);
   return (
     <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
   );

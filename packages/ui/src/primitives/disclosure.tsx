@@ -31,7 +31,7 @@ export function Disclosure({
     >
       <Collapsible.Trigger
         data-slot="disclosure-trigger"
-        className="group/disclosure flex min-h-8 w-fit cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent p-0 text-sm font-medium text-text-2 hover:text-text pointer-coarse:min-h-11"
+        className="group/disclosure flex min-h-8 w-fit cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent p-0 text-left text-sm font-medium text-text-2 hover:text-text pointer-coarse:min-h-11"
       >
         <ChevronRight
           aria-hidden="true"

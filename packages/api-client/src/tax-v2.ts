@@ -1,6 +1,8 @@
 import { financeV2Api, unwrapV2Read } from "./finance-v2";
 import type { JsonRecord, JsonValue } from "./finance-v2";
 import { requestJson } from "./http";
+import type { DocumentGstRegistration } from "./gst-returns";
+import type { IndiaDraftTaxHeader, LineInputCredit } from "./india-tax";
 import type { CallOptions } from "./http";
 
 /** Taxpayer kind is independent of the signed-in user's access role. */
@@ -128,6 +130,11 @@ export interface TaxRegistration {
   enabled_at: string;
   disabled_at: string | null;
   upgraded_from_version: string | null;
+  /** What the names of this registration's tax codes end with, such as `-29`;
+   * empty for the first registration of a pack. */
+  code_suffix?: string;
+  /** The one a document uses when nothing on it says otherwise. */
+  is_default?: boolean;
   /** A newer active pack version exists; `upgrade` moves the registration to it. */
   update_available: boolean;
 }
@@ -279,7 +286,7 @@ export interface DraftLineTax {
 }
 
 /** The draft's own tax state. */
-export interface DraftTaxHeader {
+export interface DraftTaxHeader extends Partial<IndiaDraftTaxHeader> {
   /** The workspace has a determining registration. */
   engaged: boolean;
   /** The date determination runs for, `YYYY-MM-DD`. */
@@ -290,6 +297,8 @@ export interface DraftTaxHeader {
     reason: string;
     set_by: string;
   } | null;
+  /** Which of the workspace's GSTINs it belongs to; only when it has several. */
+  registration?: DocumentGstRegistration | null;
 }
 
 /** One calculated draft line with its tax settlement. Money is exact text. */
@@ -300,8 +309,17 @@ export interface DraftTaxPreviewLine extends DraftLineTax {
   doc_discount_share: string;
   tax_base: string;
   net: string;
+  /** Tax the supplier charges. `0.0000` on a reverse-charge line. */
   tax: string;
   gross: string;
+  /** `REVERSE_CHARGE`: the components are tax the business assesses on itself
+   * (`self_assessed`), owed to the tax authority and in neither `tax` nor
+   * `gross`. Absent from a server that predates reverse charge. */
+  charge_basis?: "SUPPLIER" | "REVERSE_CHARGE";
+  self_assessed?: string;
+  /** Whether this purchase line's tax can be claimed. `null` or absent when
+   * nothing decides it: a sale, or a registration without credit rules. */
+  input_credit?: LineInputCredit | null;
   tax_code: string | null;
   components: {
     name: string;
@@ -322,6 +340,9 @@ export interface DraftTaxPreview {
   net_total: string;
   tax_total: string;
   gross_total: string;
+  /** Reverse-charge tax across the lines: outside `tax_total` and
+   * `gross_total`. */
+  self_assessed_total?: string;
   residual_net: string;
 }
 

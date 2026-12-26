@@ -20,6 +20,7 @@ use super::{
     auth::AdminPrincipal,
     error::AdminError,
     page::{self, Keyed},
+    reason::{self, noted},
     registry, sql,
     sql::SqlBuilder,
     AdminJson, AdminQuery,
@@ -144,6 +145,9 @@ pub struct PutSubscription {
     status: String,
     #[serde(default)]
     trial_ends_at: Option<String>,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// Statuses a PUT may assign (cancellation has its own endpoint).
@@ -200,6 +204,7 @@ pub async fn put_for_tenant(
     let plan_id = sql::parse_uuid(&body.plan_id, "plan_id")?;
     let price_id = sql::parse_uuid(&body.price_id, "price_id")?;
     let status = validate_put_status(body.status.trim())?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let now = Utc::now();
     let trial_ends_at = parse_trial_end(status, body.trial_ends_at.as_deref(), now)?;
 
@@ -325,15 +330,18 @@ pub async fn put_for_tenant(
         "subscription.set",
         "tenant",
         &tenant_id.to_string(),
-        json!({
-            "subscription_id": subscription_id.to_string(),
-            "plan_id": plan_id.to_string(),
-            "price_id": price_id.to_string(),
-            "status": status,
-            "trial_ends_at": trial_param,
-            "replaced": replaced,
-            "previous": previous,
-        }),
+        noted(
+            json!({
+                "subscription_id": subscription_id.to_string(),
+                "plan_id": plan_id.to_string(),
+                "price_id": price_id.to_string(),
+                "status": status,
+                "trial_ends_at": trial_param,
+                "replaced": replaced,
+                "previous": previous,
+            }),
+            &reason,
+        ),
     )
     .await?;
     tx.commit().await?;
@@ -344,6 +352,9 @@ pub async fn put_for_tenant(
 #[serde(deny_unknown_fields)]
 pub struct CancelBody {
     at_period_end: bool,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `POST /tenants/{id}/subscription/cancel`
@@ -355,6 +366,7 @@ pub async fn cancel_for_tenant(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let tenant_id = sql::parse_uuid(&id, "tenant id")?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let tx = registry.catalog.begin().await?;
     let live = tx
         .query_one(sql::stmt(
@@ -385,11 +397,14 @@ pub async fn cancel_for_tenant(
         "subscription.cancel",
         "tenant",
         &tenant_id.to_string(),
-        json!({
-            "subscription_id": subscription_id.to_string(),
-            "at_period_end": body.at_period_end,
-            "previous_status": previous_status,
-        }),
+        noted(
+            json!({
+                "subscription_id": subscription_id.to_string(),
+                "at_period_end": body.at_period_end,
+                "previous_status": previous_status,
+            }),
+            &reason,
+        ),
     )
     .await?;
     tx.commit().await?;

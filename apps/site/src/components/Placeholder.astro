@@ -1,0 +1,44 @@
+---
+/**
+ * A legal page that has no text yet. It is marked noindex and left out of the
+ * sitemap (indexable: false in src/data/pages.ts) until the owner supplies the
+ * text; replace this component's use with the real content then.
+ */
+import { CONTACT_EMAIL } from "../config";
+
+interface Props {
+  title: string;
+  what: string;
+}
+
+const { title, what } = Astro.props;
+---
+
+<section class="page-head">
+  <div class="wrap">
+    <p class="eyebrow">Legal</p>
+    <h1 class="display page-title" style="margin-top:1.25rem">{title}</h1>
+    <div class="notice" role="note">
+      <p class="h3">Placeholder</p>
+      <p>
+        The text has not been published yet. This page will carry the {what} before launch. Until then,
+        write to <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a> with any question.
+      </p>
+    </div>
+  </div>
+</section>
+
+<style>
+  .notice {
+    max-width: 40rem;
+    margin-top: 2.5rem;
+    padding: 1.5rem;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-card);
+  }
+
+  .notice p + p {
+    margin-top: 0.5rem;
+    color: var(--text-2);
+  }
+</style>

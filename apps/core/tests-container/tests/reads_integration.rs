@@ -98,7 +98,7 @@ async fn reads_render_exact_money_and_pages() {
         match a.account_number.as_str() {
             "1000" => assert_eq!(a.balance, "1200.5000"),
             "2000" => assert_eq!(a.balance, "-318204.1000"),
-            other => panic!("unexpected account {other}"),
+            _ => panic!("an account the fixture does not have"),
         }
     }
 

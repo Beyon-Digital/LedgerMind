@@ -12,8 +12,9 @@ use uuid::Uuid;
 
 use super::error::MasterDataError;
 use super::types::{
-    AccountRoleSpec, BeneficiaryRevisionSpec, BeneficiarySpec, CatalogItemSpec, CatalogLinkSpec,
-    ContactMapSpec, ImportSpec, PartyCreateSpec, PartyMergeSpec, PartyUpdateSpec, TermsSpec,
+    AccountRoleSpec, BeneficiaryRevisionSpec, BeneficiarySpec, CatalogClassifySpec,
+    CatalogItemSpec, CatalogLinkSpec, ContactMapSpec, ImportSpec, PartyCreateSpec, PartyMergeSpec,
+    PartyUpdateSpec, TermsSpec,
 };
 use crate::db::DbRegistry;
 use crate::finance::authorization::{capability, ResolvedExecutionContext};
@@ -34,6 +35,7 @@ pub const OP_CONTACT_MAP: &str = "commercial.contact.map";
 pub const OP_CONTACTS_IMPORT: &str = "commercial.contacts.import";
 pub const OP_TERMS_UPSERT: &str = "commercial.terms.upsert";
 pub const OP_CATALOG_UPSERT: &str = "commercial.catalog.upsert";
+pub const OP_CATALOG_CLASSIFY: &str = "commercial.catalog.classify";
 pub const OP_CATALOG_LINK_STOCK: &str = "commercial.catalog.link_stock";
 pub const OP_ACCOUNT_ROLE_MAP: &str = "commercial.account_role.map";
 
@@ -45,6 +47,7 @@ const EFFECT_BENEFICIARY_REVISION: &str = "BENEFICIARY_REVISION";
 const EFFECT_CONTACT_MAP: &str = "CONTACT_MAP";
 const EFFECT_TERMS: &str = "PAYMENT_TERMS";
 const EFFECT_CATALOG_ITEM: &str = "CATALOG_ITEM";
+const EFFECT_CATALOG_CLASSIFICATION: &str = "CATALOG_CLASSIFICATION";
 const EFFECT_ACCOUNT_ROLE_MAP: &str = "ACCOUNT_ROLE_MAPPING";
 const EFFECT_WORK_ITEM: &str = "WORK_ITEM";
 
@@ -705,6 +708,62 @@ pub async fn link_catalog_stock(
                 vec![effect(
                     EFFECT_CATALOG_ITEM,
                     format!("catalog-item:{}", item.catalog_item_id),
+                    None,
+                    Some(item.catalog_item_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+    .map_err(MasterDataError::from)
+}
+
+/// `commercial.catalog.classify` — set an item's HSN/SAC code and tax category
+/// together and keep who chose them (`india-tax-depth` requirement 2.4).
+pub async fn classify_catalog_item(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: CatalogClassifySpec,
+) -> Result<Execution, MasterDataError> {
+    require_party_write(ctx)?;
+    let target = CommandTarget {
+        resource_kind: "catalog_items".to_string(),
+        resource_id: spec.catalog_item_id.to_string(),
+        expected_version: Some(spec.expected_version),
+    };
+    let echo = serde_json::json!({
+        "catalog_item_id": spec.catalog_item_id.to_string(),
+        "expected_version": spec.expected_version,
+        "hsn_sac": spec.hsn_sac,
+        "tax_category": spec.tax_category,
+        "confidence": spec.confidence,
+        "rationale": spec.rationale,
+    });
+    let env = envelope(
+        ctx,
+        OP_CATALOG_CLASSIFY,
+        idempotency_key,
+        echo,
+        Some(target),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let item = super::classification::classify(tx, &inv, &spec)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            let result = serde_json::json!({
+                "catalog_item_id": item.catalog_item_id.to_string(),
+                "hsn_sac": item.hsn_sac,
+                "tax_category": item.tax_category,
+                "row_version": item.row_version,
+            });
+            Ok(uow::succeeded(
+                result,
+                vec![bid("catalog_items", item.catalog_item_id)],
+                vec![effect(
+                    EFFECT_CATALOG_CLASSIFICATION,
+                    format!("catalog-classification:{}", item.catalog_item_id),
                     None,
                     Some(item.catalog_item_id.to_string()),
                 )],

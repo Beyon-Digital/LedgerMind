@@ -126,6 +126,8 @@ export const workspaceKeys = {
     [...workspaceKeys.copilotConversations(t), conversationId] as const,
   copilotRun: (runId: string, t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
+  copilotCredits: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "copilot", "credits"] as const,
   copilotCatalogs: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
   /** Payments + approvals — book-scoped where the wire needs a book; the
@@ -217,7 +219,7 @@ declare module "@tanstack/react-query" {
 
 /** A command that came back refused or still pending is not a success to
  * announce: the screen shows the refusal inline instead. */
-function isUnsettledReceipt(data: unknown): boolean {
+export function isUnsettledReceipt(data: unknown): boolean {
   if (!data || typeof data !== "object") return false;
   const receipt = (data as { receipt?: { state?: unknown } | null }).receipt;
   return !!receipt && receipt.state !== "SUCCEEDED";
@@ -257,7 +259,12 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
     // First-ever resolve fires with switched=false — nothing to wipe, and
     // cancelling here would kill the tenants fetch that triggered it.
     if (!switched && !sessionEnded) return;
-    void client.cancelQueries();
+    // A switch cancels the tenant's queries only. The membership list is
+    // session-scoped and may be the very fetch that found the switch (a
+    // restored choice that is no longer a membership): it must land.
+    void client.cancelQueries(
+      sessionEnded ? undefined : { queryKey: workspaceKeys.all() },
+    );
     if (sessionEnded) {
       client.clear();
       toast.clear();

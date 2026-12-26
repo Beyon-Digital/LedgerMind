@@ -22,7 +22,10 @@
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
-use crate::finance::authorization::{roles::capability, Principal, ResolvedExecutionContext};
+use crate::finance::authorization::{
+    roles::{self as access, capability},
+    Principal, ResolvedExecutionContext,
+};
 use crate::finance::commands::Invocation;
 use crate::finance::evidence::types as ev;
 use crate::finance::evidence::{links, objects};
@@ -319,6 +322,14 @@ pub async fn request(
     // same nonce.
     if let Some(existing) = get_for_update(tx, &approval_id).await? {
         if existing.state.is_terminal() || existing.consumed_command_id.is_some() {
+            return Err(WorkflowError::idempotency_conflict(
+                "approvals",
+                approval_id,
+            ));
+        }
+        // Whoever asked first set who may decide. A request with other rules is
+        // not the same request, so it never takes that one over.
+        if existing.approver_spec != input.approver_spec {
             return Err(WorkflowError::idempotency_conflict(
                 "approvals",
                 approval_id,
@@ -910,7 +921,8 @@ pub struct EntityMember {
     pub membership_id: Uuid,
     /// `None` for service-principal memberships.
     pub user_id: Option<Uuid>,
-    pub role: String,
+    /// The built-in role, or the role the workspace defined.
+    pub access: access::Source,
     pub granted_scopes: Vec<String>,
 }
 
@@ -937,12 +949,10 @@ pub fn eligible_user_ids(spec: &serde_json::Value, members: &[EntityMember]) -> 
                 .get("capability")
                 .and_then(|c| c.as_str())
                 .map(|cap| {
-                    crate::finance::authorization::roles::capabilities_for(
-                        &m.role,
-                        &m.granted_scopes,
-                    )
-                    .iter()
-                    .any(|c| c == cap)
+                    m.access
+                        .capabilities(&m.granted_scopes)
+                        .iter()
+                        .any(|c| c == cap)
                 })
                 .unwrap_or(false),
             "any_member" => true,
@@ -964,13 +974,17 @@ pub async fn load_entity_members(
 ) -> Result<Vec<EntityMember>, WorkflowError> {
     let rows = catalog
         .query_all(stmt(
-            "SELECT m.id::text AS membership_id, m.user_id::text AS user_id, \
-                    m.role::text AS role, m.granted_scopes AS granted_scopes \
-             FROM global_catalog.entity_memberships m \
-             WHERE m.entity_id = $1::uuid AND m.status = 'ACTIVE' \
-               AND (m.user_id IS NULL OR COALESCE( \
-                    (SELECT u.is_active FROM global_catalog.users u WHERE u.id = m.user_id), \
-                    TRUE))",
+            &format!(
+                "SELECT m.id::text AS membership_id, m.user_id::text AS user_id, \
+                        m.granted_scopes AS granted_scopes, {} \
+                 FROM global_catalog.entity_memberships m {} \
+                 WHERE m.entity_id = $1::uuid AND m.status = 'ACTIVE' \
+                   AND (m.user_id IS NULL OR COALESCE( \
+                        (SELECT u.is_active FROM global_catalog.users u WHERE u.id = m.user_id), \
+                        TRUE))",
+                access::SOURCE_COLUMNS,
+                access::SOURCE_JOINS,
+            ),
             vec![entity_id.to_string().into()],
         ))
         .await
@@ -980,7 +994,7 @@ pub async fn load_entity_members(
             Ok(EntityMember {
                 membership_id: req_uuid(opt_str(row, "membership_id")?, "membership_id")?,
                 user_id: opt_uuid(opt_str(row, "user_id")?, "user_id")?,
-                role: req_str(row, "role")?,
+                access: access::Source::from_row(row).map_err(WorkflowError::storage)?,
                 granted_scopes: row
                     .try_get::<Vec<String>>("", "granted_scopes")
                     .map_err(WorkflowError::storage)?,
@@ -1051,6 +1065,32 @@ fn sod_of(spec: &serde_json::Value) -> &str {
     spec.get("sod").and_then(|s| s.as_str()).unwrap_or("none")
 }
 
+/// Set to `false` on an approval whose requester chose who may decide it, so
+/// that naming only oneself is not being the only person who could.
+const SOLE_APPROVER_WAIVER: &str = "sole_approver_waiver";
+
+/// The approver rules of a request that came from outside the server. The
+/// requester may say how many must approve and narrow who, but not that they may
+/// approve it themselves: a second person decides, unless anybody may and the
+/// workspace has one member.
+pub fn caller_spec(spec: serde_json::Value) -> serde_json::Value {
+    let mut rules = match spec {
+        serde_json::Value::Object(rules) => rules,
+        _ => serde_json::Map::new(),
+    };
+    // Only the policy engine records itself as the one that decides.
+    rules.remove("decider");
+    rules.remove(SOLE_APPROVER_WAIVER);
+    rules.insert("sod".into(), SOD_REQUESTER_NEQ_APPROVER.into());
+    let anybody = rules
+        .get("kind")
+        .is_none_or(|kind| kind.as_str() == Some("any_member"));
+    if !anybody {
+        rules.insert(SOLE_APPROVER_WAIVER.into(), false.into());
+    }
+    serde_json::Value::Object(rules)
+}
+
 /// [`waiver_needs_members`] with the waiver switch passed in.
 pub fn waiver_needs_members_with(
     ctx: &ResolvedExecutionContext,
@@ -1061,6 +1101,7 @@ pub fn waiver_needs_members_with(
     sod_of(spec) == SOD_REQUESTER_NEQ_APPROVER
         && requester_of(approval) == Some(ctx.principal().id())
         && waiver_enabled
+        && spec.get(SOLE_APPROVER_WAIVER) != Some(&serde_json::Value::Bool(false))
         && matches!(ctx.principal(), Principal::User(_))
         && quorum_of(spec) <= 1
 }
@@ -1518,7 +1559,7 @@ mod sod_tests {
         EntityMember {
             membership_id: id(n),
             user_id: user.map(id),
-            role: role.to_string(),
+            access: access::Source::BuiltIn(role.to_string()),
             granted_scopes: scopes.iter().map(|s| s.to_string()).collect(),
         }
     }

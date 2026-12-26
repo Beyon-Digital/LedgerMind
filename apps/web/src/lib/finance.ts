@@ -7,7 +7,6 @@
 
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import {
-  commandIdempotencyKey,
   financeV2,
   financeV2Api,
   formatScaled,
@@ -273,14 +272,15 @@ export interface JournalPostLineInput {
   credit: string;
 }
 
-/** Post a manual journal through `journal.post` with the content-derived
+/** Post a manual journal through `journal.post` with the form's own
  * idempotency key and `commandWithRecovery`: a transport failure retries the
  * SAME key once, then resolves the recorded outcome instead of risking a
  * double post. Returns the execution result (receipt + effects). */
 export async function postJournalEntry(
-  tenantId: string,
   bookId: string,
   input: { description: string; accounting_date: string; lines: JournalPostLineInput[] },
+  /** From the form's own `Attempt`: two identical entries are two entries. */
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload = {
@@ -293,7 +293,6 @@ export async function postJournalEntry(
       credit: line.credit,
     })),
   };
-  const key = commandIdempotencyKey(`journal.post:${tenantId}`, payload);
   // The command claim binds the book through the `x-book-id` header
   // (RequestSelection) — the payload field alone is not the scope.
   return financeV2Api.commandWithRecovery("journal.post", payload, key, {

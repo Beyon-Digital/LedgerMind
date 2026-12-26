@@ -1,0 +1,194 @@
+---
+import Coming from "../components/Coming.astro";
+import CtaBand from "../components/CtaBand.astro";
+import { MOBILE_IN_STORES } from "../data/coming";
+import { pages } from "../data/pages";
+import Base from "../layouts/Base.astro";
+
+const page = pages.mobile;
+const tabs = ["Home", "Inbox", "New", "Copilot", "Menu"];
+const facts = [
+  {
+    title: "Approve or reject",
+    text: "What the Copilot proposes waits in the Inbox. Decide from wherever you are.",
+  },
+  { title: "Ask the Copilot", text: "Chat with the Copilot about the books you are in." },
+  {
+    title: "Record as you go",
+    text: "Create an invoice, a bill or an expense, and upload the file behind it.",
+  },
+  { title: "Read the reports", text: "Profit and loss, balance sheet and trial balance." },
+];
+---
+
+<Base page={page}>
+  <section class="page-head">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">Mobile app</p>
+        <h1 class="display page-title" style="margin-top:1.25rem">The books, in your pocket.</h1>
+        <p class="lede">For iPhone and Android.</p>
+        {
+          !MOBILE_IN_STORES && (
+            <p class="status">
+              <Coming label="Coming soon" />
+              <span class="muted">Not in the App Store or Google Play yet.</span>
+            </p>
+          )
+        }
+      </div>
+
+      <figure
+        class="phone"
+        role="img"
+        aria-label="Sample: the mobile Inbox with one Copilot proposal waiting, and the tab bar: Home, Inbox, New, Copilot, Menu."
+      >
+        <div class="screen" aria-hidden="true">
+          <p class="screen-title">Inbox</p>
+          <div class="need">
+            <p class="need-what">Record bill from Sunrise Stationers</p>
+            <p class="need-amount num">INR 21,712.0000</p>
+            <div class="need-actions">
+              <span class="fake fake--primary">Approve</span>
+              <span class="fake">Reject</span>
+            </div>
+          </div>
+          <ul class="tabs">
+            {
+              tabs.map((tab) => (
+                <li class:list={{ current: tab === "Inbox" }}>
+                  <span class="dot" />
+                  {tab}
+                </li>
+              ))
+            }
+          </ul>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section section--ruled">
+    <div class="wrap">
+      <dl class="rows">
+        {
+          facts.map((fact) => (
+            <div>
+              <dt class="h3">{fact.title}</dt>
+              <dd>{fact.text}</dd>
+            </div>
+          ))
+        }
+      </dl>
+    </div>
+  </section>
+
+  <CtaBand title="Start on the web today." />
+</Base>
+
+<style>
+  .status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    margin-top: 1.75rem;
+  }
+
+  .phone {
+    width: 100%;
+    max-width: 19rem;
+    margin-inline: auto;
+  }
+
+  .screen {
+    display: flex;
+    flex-direction: column;
+    min-height: 31rem;
+    padding: 1.5rem 1rem 0.75rem;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 40px;
+  }
+
+  .screen-title {
+    padding-inline: 0.5rem;
+    font-size: 1.75rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .need {
+    margin-top: 1.25rem;
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+  }
+
+  .need-what {
+    font-weight: 500;
+    line-height: 1.35;
+  }
+
+  .need-amount {
+    margin-top: 0.25rem;
+    color: var(--text-2);
+  }
+
+  .need-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+
+  .fake {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.5rem;
+    padding: 0 1rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+
+  .fake--primary {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    margin-top: auto;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    color: var(--text-2);
+    text-align: center;
+  }
+
+  .tabs li {
+    display: grid;
+    justify-items: center;
+    gap: 0.25rem;
+  }
+
+  .dot {
+    width: 1.25rem;
+    height: 0.25rem;
+    border-radius: var(--radius-pill);
+    background: var(--border-strong);
+  }
+
+  .tabs .current {
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .tabs .current .dot {
+    background: var(--accent);
+  }
+</style>

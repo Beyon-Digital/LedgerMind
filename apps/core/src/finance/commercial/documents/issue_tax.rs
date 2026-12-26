@@ -31,13 +31,17 @@ use uuid::Uuid;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow;
 use crate::finance::context::AccountingDate;
+use crate::tax::scheme::{self, Scheme};
 
+use super::calc::CalculatedDocument;
 use super::draft_tax::{
     ensure_code_usable, load_document_facts, stored_token, Engine, HeaderTax, TaxDoc,
 };
 use super::error::DocumentError;
 use super::rows;
 use super::rowutil as ru;
+use super::stamp::LineTaxStamp;
+use super::tax_registration;
 use super::types::*;
 
 /// The records of the lines that were determined again at issue.
@@ -135,6 +139,70 @@ async fn check_original(
     }
 }
 
+/// Hold the entity's GST registrations as they are until the issue commits, so
+/// the scheme the document is judged by cannot change under it
+/// (`india-tax-depth` requirement 6.1). A document determination never touched
+/// locks nothing.
+pub async fn hold_registrations(
+    tx: &DatabaseTransaction,
+    header: &DocumentHeader,
+    lines: &[DocumentLine],
+) -> Result<(), DocumentError> {
+    let touched = lines
+        .iter()
+        .any(|l| !matches!(l.tax_source, None | Some(TaxSource::NotDetermined)));
+    if header.kind.posts() && touched {
+        scheme::lock_for_issue(tx).await?;
+    }
+    Ok(())
+}
+
+/// The scheme a posting document issues under: the one of the India GST
+/// registration it names, on its accounting date. Regular when it names none.
+pub async fn scheme_of(
+    tx: &DatabaseTransaction,
+    header: &DocumentHeader,
+    lines: &[DocumentLine],
+    stamps: &[LineTaxStamp],
+    accounting_date: &AccountingDate,
+) -> Result<Scheme, DocumentError> {
+    if !header.kind.posts() {
+        return Ok(Scheme::Regular);
+    }
+    match super::gst_facts::registration_of(lines, stamps) {
+        Some(registration) => Ok(scheme::scheme_on(
+            tx,
+            &registration.to_string(),
+            &accounting_date.to_db_string(),
+        )
+        .await?),
+        None => Ok(Scheme::Regular),
+    }
+}
+
+/// A composition taxpayer charges its customers no GST and sells only within
+/// its own state (requirement 6.2). Anything else is refused by name.
+pub fn refuse_composition_breach(
+    header: &DocumentHeader,
+    scheme: Scheme,
+    calc: &CalculatedDocument,
+    stamps: &[LineTaxStamp],
+) -> Result<(), DocumentError> {
+    if !scheme.is_composition() || header.kind.side() != DocumentSide::Receivable {
+        return Ok(());
+    }
+    if calc.lines.iter().any(|l| !l.tax.is_zero()) {
+        return Err(DocumentError::forbidden("composition_tax_charged"));
+    }
+    if stamps
+        .iter()
+        .any(|s| matches!(s.supply.as_deref(), Some("inter_state" | "export")))
+    {
+        return Err(DocumentError::forbidden("composition_inter_state"));
+    }
+    Ok(())
+}
+
 /// Check the tax of every line of a draft about to issue on `issue_date`
 /// (requirements 4.1 to 4.5). Reads only. Lines with no tax source (legacy)
 /// and `NOT_DETERMINED` lines are skipped, so a tenant without a determining
@@ -173,10 +241,16 @@ pub async fn verify_for_issue(
             kind: header.kind,
             party_id: header.party_id,
             original_header_id: header.original_header_id,
+            series_id: header.series_id,
             tax: &header_tax,
         };
         let entity_id = ctx.entity_id();
         let resolver = Engine::load_resolver(tx, entity_id).await?;
+        let settled = tax_registration::of_lines(lines);
+        let codes = tax_registration::codes_of(lines, &settled);
+        let chosen =
+            tax_registration::choose_for(tx, &entity_id, resolver, &doc, &codes, settled, true)
+                .await?;
         let items: Vec<Uuid> = again
             .iter()
             .filter_map(|l| l.catalog_item_id)
@@ -184,7 +258,7 @@ pub async fn verify_for_issue(
             .into_iter()
             .collect();
         let facts = load_document_facts(tx, &entity_id, header.party_id, &items).await?;
-        let engine = Engine::new(resolver, &doc, facts);
+        let engine = Engine::new(chosen, &doc, facts).with_scheme(tx).await?;
         for line in again {
             let now = engine.determine(line.catalog_item_id)?;
             let before = line

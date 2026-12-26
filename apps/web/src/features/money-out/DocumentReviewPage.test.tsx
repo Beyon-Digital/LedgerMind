@@ -121,6 +121,10 @@ beforeEach(() => {
       const path = new URL(String(input)).pathname;
       requests.push({ path, init });
       if (path.endsWith("/context/active_primary_book")) return read("book-1");
+      if (path === "/api/v1/preferences")
+        return json({ base_currency: "INR", country: "IN", fiscal_year_start_month: 4 });
+      if (path.endsWith("/tax/registrations"))
+        return read({ registrations: [], can_configure: true });
       if (path.endsWith("/context/get_entity_profile"))
         return profileResponse ?? read({ functional_currency: "INR" });
       if (path.endsWith("/evidence/get_object")) return read(object);

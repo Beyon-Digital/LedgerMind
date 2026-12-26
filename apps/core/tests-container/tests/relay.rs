@@ -4,7 +4,8 @@
 //! The relay is the one place AI inference crosses to our servers for both
 //! kinds of workspace. It checks the token, the balance, the model allowlist,
 //! the token ceiling and per-account limits, forwards the call, settles the
-//! credits and keeps no prompt or response text.
+//! credits, and records the request and the answer sealed under the account.
+//! No text reaches the credit ledger.
 //!
 //! One test function: it sets process environment (dev auth, relay limits).
 
@@ -88,7 +89,7 @@ fn chat(model: &str, text: &str) -> Value {
 }
 
 #[tokio::test]
-async fn relay_meters_limits_and_keeps_no_text() {
+async fn relay_meters_limits_and_records_sealed() {
     if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
@@ -104,6 +105,7 @@ async fn relay_meters_limits_and_keeps_no_text() {
     std::env::set_var("RELAY_RATE_PER_MIN", "6");
     std::env::set_var("RELAY_CONCURRENCY", "2");
     std::env::set_var("RELAY_PROVIDER_CODE", "relay-test");
+    std::env::set_var("ADMIN_SECRETS_KEY", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=");
 
     let name = "relay";
     let (_container, base_url, host, port_raw) = start_postgres().await;
@@ -162,7 +164,38 @@ async fn relay_meters_limits_and_keeps_no_text() {
     assert_eq!(rows[0].try_get::<String>("", "purpose").unwrap(), "relay");
     assert_eq!(rows[0].try_get::<i64>("", "prompt_tokens").unwrap(), 1000);
 
-    // stores_no_prompt_or_response_text: the marker is in no ledger row.
+    // records_the_call_sealed: one finished record, and the text is readable
+    // only with the account's key.
+    use core_lib::ai_records::{keys, store, Place};
+    let place = Place::Account(alice);
+    let filter = store::Filter { user_id: Some(alice), ..Default::default() };
+    let mut records = store::at(&registry, place, move |tx| {
+        Box::pin(async move { store::list_sealed(tx, place, &filter, 10, None).await })
+    })
+    .await
+    .unwrap();
+    assert_eq!(records.len(), 1, "a refused model name is not a call");
+    let record = records.remove(0);
+    assert_eq!((record.entry.status.as_str(), record.entry.prompt_tokens), ("ANSWERED", 1000));
+    let key = keys::data_key(&registry, place, false).await.unwrap().unwrap();
+    let opened = store::unseal(&key, place, record).unwrap();
+    assert!(opened.request.to_string().contains(MARKER));
+    assert_eq!(opened.answer.unwrap()["choices"][0]["message"]["content"], "hello");
+    let in_the_clear = registry
+        .catalog
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT count(*)::bigint AS n FROM global_catalog.relay_call_records r \
+                 WHERE position(convert_to('{MARKER}', 'UTF8') IN r.request_sealed) > 0"
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(in_the_clear.try_get::<i64>("", "n").unwrap(), 0);
+
+    // no_text_in_the_credit_ledger: the marker is in no ledger row.
     let leaks = registry
         .catalog
         .query_one(sea_orm::Statement::from_string(
@@ -252,6 +285,32 @@ async fn relay_meters_limits_and_keeps_no_text() {
     let (status, body) = relay(&router, Some(&token(bob)), chat("ledgermind-copilot", "hi")).await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(seen.lock().unwrap().len(), before);
+
+    // refuses_a_deactivated_account: an operator's deactivation stops the relay
+    // at once, with credits in hand and a token that has not expired.
+    let erin = Uuid::new_v4();
+    registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id, email, password_hash, first_name, last_name, \
+             is_active) VALUES ('{erin}', '{erin}@external.invalid', '!external-auth', '', '', FALSE)"
+        ))
+        .await
+        .unwrap();
+    metering::ensure_account(&registry, erin).await.unwrap();
+    let before = seen.lock().unwrap().len();
+    let (status, body) = relay(&router, Some(&token(erin)), chat("ledgermind-copilot", "hi")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(seen.lock().unwrap().len(), before, "nothing reached the upstream");
+    registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.users SET is_active = TRUE WHERE id = '{erin}'"
+        ))
+        .await
+        .unwrap();
+    let (status, body) = relay(&router, Some(&token(erin)), chat("ledgermind-copilot", "hi")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // parallel_calls_over_the_concurrency_limit_get_429: 3 slow calls at once, limit 2.
     let carol = Uuid::new_v4();

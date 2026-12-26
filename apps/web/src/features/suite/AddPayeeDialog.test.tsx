@@ -213,6 +213,34 @@ describe("AddPayeeDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("records the mask exactly as storing returned it, never one of its own making", async () => {
+    // Too short to show any digit, and written as only the server would.
+    storeReply = () =>
+      receipt("SUCCEEDED", { result: { secret_ref: "bds_s", account_display: " **** " } });
+    const user = userEvent.setup();
+    const { onAdded } = mount();
+    await user.type(screen.getByLabelText(/Account number/), "123456");
+    await user.click(screen.getByRole("button", { name: "Save payee" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(ops("commercial.beneficiary.register")[0]!.body.payload).toMatchObject({
+      account_display: " **** ",
+      secret_ref: "bds_s",
+    });
+  });
+
+  it("asks for the number again when the server says the stored account is another", async () => {
+    registerReply = () =>
+      receipt("DENIED", { error_code: "FORBIDDEN", error_reason: "payee_account_mismatch" });
+    const user = userEvent.setup();
+    mount();
+    await user.type(screen.getByLabelText(/Account number/), NUMBER);
+    await user.click(screen.getByRole("button", { name: "Save payee" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The stored account doesn’t match this payee. Enter the account number again.",
+    );
+    expect(screen.getByLabelText(/Account number/)).toHaveValue("");
+  });
+
   it("keeps the dialog open with an inline error when the store is denied, and registers nothing", async () => {
     storeReply = () =>
       receipt("DENIED", {

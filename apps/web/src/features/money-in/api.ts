@@ -8,8 +8,6 @@
 //! document/read responses.
 
 import {
-  commandIdempotencyKey,
-  sha256Hex,
   financeV2,
   financeV2Api,
   requestJson,
@@ -18,6 +16,7 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
+  type ReceiptWithholdingInput,
 } from "@finops/api-client";
 
 // ---------------------------------------------------------------------------
@@ -433,20 +432,6 @@ export async function arAging(
   return unwrapV2Read<AgingReport>(await financeV2.reads.readReportingArAging({ spec }, options));
 }
 
-/** `commandIdempotencyKey` emits `${scope}-${64-hex}` — which overflows the
- * backend's `idempotency_key` length cap (1..=128) once the scope is
- * `commercial.document.<long-op>:<tenant-uuid>` (129+). When the canonical
- * key fits it is used verbatim; when it doesn't, the full key is folded
- * into ONE digest while the operation name stays verbatim — still
- * deterministic per (scope, payload), still crash-persistent, and always
- * ≤128 chars. api-client's helper itself can't be changed from this lane. */
-function laneKey(scope: string, payload: unknown): string {
-  const full = commandIdempotencyKey(scope, payload);
-  if (full.length <= 128) return full;
-  const op = scope.split(":")[0] ?? "command";
-  return `${op}-${sha256Hex(full)}`;
-}
-
 // ---------------------------------------------------------------------------
 // Commands — all go through commandWithRecovery (same-key retry + recorded
 // outcome lookup on transport failure; never a fresh key on a retry).
@@ -469,7 +454,6 @@ function resultString(result: JsonValue | null | undefined, key: string): string
  * `temporary_ref` / `row_version`. Throws on a failed receipt — callers
  * never show success on a non-SUCCEEDED state. */
 export async function draftInvoice(
-  tenantId: string,
   bookId: string,
   input: {
     /** Invoices unless said otherwise; quotes use the same form. */
@@ -487,10 +471,8 @@ export async function draftInvoice(
       uom_code?: string | null;
     }[];
   },
+  key: string,
   options: CallOptions = {},
-  /** One per open form (and per recorded refusal): a retry replays, while a
-   * later, identical document is a new one. */
-  form = "",
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
     kind: input.kind ?? "INVOICE",
@@ -520,7 +502,6 @@ export async function draftInvoice(
       source_line_ref: null,
     })),
   };
-  const key = laneKey(`commercial.document.draft:${tenantId}${form ? `#${form}` : ""}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.draft",
     payload,
@@ -531,7 +512,6 @@ export async function draftInvoice(
 
 /** `commercial.document.update` — edits a draft under expected_version. */
 export async function updateInvoiceDraft(
-  tenantId: string,
   input: {
     header_id: string;
     expected_version: number;
@@ -552,6 +532,7 @@ export async function updateInvoiceDraft(
     }[];
   },
   bookId: string | null,
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
@@ -580,7 +561,6 @@ export async function updateInvoiceDraft(
       ...line.carried,
     })),
   };
-  const key = laneKey(`commercial.document.update:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.update",
     payload,
@@ -592,17 +572,16 @@ export async function updateInvoiceDraft(
 /** `commercial.document.discard` — drops a draft (design: discard on
  * abandon, drafts stay scoped to their entity/book). */
 export async function discardInvoiceDraft(
-  tenantId: string,
   headerId: string,
   expectedVersion: number,
   bookId: string | null,
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
     header_id: headerId,
     expected_version: expectedVersion,
   };
-  const key = laneKey(`commercial.document.discard:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.discard",
     payload,
@@ -614,7 +593,6 @@ export async function discardInvoiceDraft(
 /** `commercial.document.issue` — DRAFT → ISSUED; for invoices this also
  * materializes the receivable open item server-side. */
 export async function issueInvoice(
-  tenantId: string,
   input: {
     header_id: string;
     expected_version: number;
@@ -622,9 +600,8 @@ export async function issueInvoice(
     accounting_date: string;
     issue_date?: string | null;
   },
+  key: string,
   options: CallOptions = {},
-  /** Moves only after a recorded refusal, so a retry is judged afresh. */
-  attempt = 0,
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
     header_id: input.header_id,
@@ -636,10 +613,6 @@ export async function issueInvoice(
     approval_id: null,
     rate_version_id: null,
   };
-  const key = laneKey(
-    `commercial.document.issue:${tenantId}${attempt ? `#${attempt}` : ""}`,
-    payload,
-  );
   return financeV2Api.commandWithRecovery(
     "commercial.document.issue",
     payload,
@@ -652,7 +625,6 @@ export async function issueInvoice(
  * given open items in one command (`targets` = [{open_item_id, amount}]).
  * `funding_account_id` is the chart account the money lands in. */
 export async function recordReceipt(
-  tenantId: string,
   input: {
     source_ref: string;
     amount: string;
@@ -662,10 +634,14 @@ export async function recordReceipt(
     funding_account_id: string;
     accounting_date: string;
     targets: { open_item_id: string; amount: string }[];
+    /** Tax the customer kept back, on top of the cash. */
+    withholding?: ReceiptWithholdingInput;
   },
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
+    ...(input.withholding ? { withholding: { ...input.withholding } } : {}),
     source_ref: input.source_ref,
     amount: input.amount,
     currency: input.currency,
@@ -679,7 +655,6 @@ export async function recordReceipt(
     beneficiary_id: null,
     targets: input.targets.map((t) => ({ open_item_id: t.open_item_id, amount: t.amount })),
   };
-  const key = laneKey(`payments.receipt.record:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "payments.receipt.record",
     payload,
@@ -690,8 +665,8 @@ export async function recordReceipt(
 
 /** `commercial.party.create` — a minimal customer (name + optional email). */
 export async function createCustomerParty(
-  tenantId: string,
   input: { display_name: string; email?: string | null; notes?: string },
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
@@ -713,7 +688,6 @@ export async function createCustomerParty(
       : [],
     tax_identities: [],
   };
-  const key = laneKey(`commercial.party.create:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery("commercial.party.create", payload, key, options);
 }
 

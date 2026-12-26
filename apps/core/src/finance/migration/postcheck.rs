@@ -466,7 +466,7 @@ pub async fn latest_report(
                seq::text AS seq, state, checks::text AS checks, \
                evidence_id::text AS evidence_id, command_id::text AS command_id \
              FROM migration_postcheck_reports WHERE operation_id = $1::uuid \
-             ORDER BY seq DESC LIMIT 1",
+             ORDER BY migration_postcheck_reports.seq DESC LIMIT 1",
             vec![op.to_string().into()],
         ))
         .await

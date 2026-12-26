@@ -964,7 +964,7 @@ mod tests {
             // (b) over the bundled India version.
             let india = provider("in-gst").unwrap();
             let pack = india.descriptor();
-            prop_assert_eq!(pack.version.as_str(), "2026.3.0");
+            prop_assert_eq!(pack.version.as_str(), "2026.4.0");
             let direction = if sale { TaxDirection::Output } else { TaxDirection::Input };
             let (country, region) = match kind {
                 0 => ("IN", Some("27")),

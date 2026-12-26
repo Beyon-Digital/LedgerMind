@@ -46,6 +46,8 @@ EXTRA_SOURCES = [
         "tax",
     )
 ]
+# Hand-written reads kept in their own file under `suite/`.
+EXTRA_SOURCES.append(("suite_onboarding", V2 / "suite" / "onboarding.rs"))
 OUT = REPO / "apps/core/src/copilot/read_registry_generated.rs"
 
 READ_ROUTE = re.compile(

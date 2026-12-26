@@ -4,7 +4,7 @@
  * prefs (theme, last workspace) only.
  */
 
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import * as AuthSession from "expo-auth-session";
 import * as WebBrowser from "expo-web-browser";
@@ -23,6 +23,11 @@ const TOKEN_KEY = "ledgermind.access_token";
 const RENEWAL_KEY = "ledgermind.renewal";
 /** Renew this long before the access token runs out. */
 const RENEW_EARLY_MS = 60_000;
+/** A renewal with no answer after this long counts as unanswered. */
+const RENEW_TIMEOUT_MS = 20_000;
+/** How soon an unanswered renewal is tried again, doubling up to the second. */
+const RETRY_FIRST_MS = 5_000;
+const RETRY_MOST_MS = 60_000;
 
 /** What keeps a session going. Native only: the web export is a preview. */
 export interface Renewal {
@@ -60,7 +65,10 @@ const RETURN_URL_SCHEME = "ledgermind";
 
 let cachedToken: string | null = null;
 let cachedRenewal: Renewal | null = null;
-let renewing: Promise<string | null> | null = null;
+/** The renewal under way, and the token it sent. */
+let renewing: { token: string; promise: Promise<string | null> } | null = null;
+let retry: ReturnType<typeof setTimeout> | null = null;
+let retryMs = RETRY_FIRST_MS;
 let sessionVersion = 0;
 let restoreAllowed = true;
 let writes: Promise<void> = Promise.resolve();
@@ -198,64 +206,163 @@ export async function acceptToken(
   clearWorkspace();
   setLocalServerUrl(null);
   restoreAllowed = true;
+  stopRetrying();
   cachedToken = token;
   cachedRenewal = renewal;
   emit();
 }
 
-/** The access token to send, renewed first when it is about to run out. */
-export async function freshAccessToken(): Promise<string | null> {
-  if (renewing) await renewing;
+/** The session has run out and the server cannot be asked for a new one. The
+ * person is still signed in; nothing can be sent until there is an answer. A
+ * `TypeError`, like any request that got no answer. */
+class NoAnswer extends TypeError {
+  constructor() {
+    super("Can’t reach the server.");
+    this.name = "NoAnswer";
+  }
+}
+
+function runsOut(within = 0): boolean {
   const expiresAt = cachedRenewal?.expiresAt;
-  if (expiresAt != null && Date.now() >= expiresAt - RENEW_EARLY_MS)
-    await renewSession();
+  return expiresAt != null && Date.now() >= expiresAt - within;
+}
+
+/** The access token to send, renewed first when it is about to run out. One
+ * that has run out is never returned: with no connection this rejects. */
+export async function freshAccessToken(): Promise<string | null> {
+  const underWay =
+    renewing !== null && renewing.token === cachedRenewal?.refreshToken;
+  if (underWay || runsOut(RENEW_EARLY_MS))
+    try {
+      await renewSession();
+    } catch (error) {
+      if (runsOut()) throw error;
+    }
   return cachedToken;
 }
 
 /** Trade the refresh token for a new session; everyone asking at once shares
- * one trade. Null when it cannot be done. */
+ * one trade. Null when the server refused or there is nothing to trade.
+ * Rejects when there was no answer: the session is kept and tried again. */
 export function renewSession(): Promise<string | null> {
-  renewing ??= renew().finally(() => {
-    renewing = null;
-  });
-  return renewing;
+  const renewal = cachedRenewal;
+  if (!renewal) return Promise.resolve(null);
+  if (renewing?.token === renewal.refreshToken) return renewing.promise;
+  const flight = {
+    token: renewal.refreshToken,
+    promise: renew(renewal).finally(() => {
+      if (renewing === flight) renewing = null;
+    }),
+  };
+  renewing = flight;
+  return flight.promise;
 }
 
-/** A refresh token works once, so it is dropped before it is sent and never sent
- * again after an unclear answer (as on web). */
-async function renew(): Promise<string | null> {
-  const renewal = cachedRenewal;
-  if (!renewal) return null;
-  const version = sessionVersion;
-  cachedRenewal = null;
+/** The app is in front again: renew now if that is due or was left undone. */
+export async function resumeSession(): Promise<void> {
+  if (retry === null && !runsOut(RENEW_EARLY_MS)) return;
+  retryMs = RETRY_FIRST_MS;
+  await renewSession().catch(() => null);
+}
+
+function stopRetrying(): void {
+  if (retry !== null) clearTimeout(retry);
+  retry = null;
+  retryMs = RETRY_FIRST_MS;
+}
+
+/** Nothing tells the app that the connection is back, so it asks. In the
+ * background it waits for `resumeSession`. */
+function retryLater(): void {
+  if (retry !== null) clearTimeout(retry);
+  retry = setTimeout(() => {
+    if (AppState.currentState === "background") return;
+    void renewSession().catch(() => null);
+  }, retryMs);
+  retryMs = Math.min(retryMs * 2, RETRY_MOST_MS);
+}
+
+/** What the server said to a refresh token: a session, `null` when it refused,
+ * or `NoAnswer` when it is not known whether it even arrived. */
+async function trade(
+  refreshToken: string,
+): Promise<{ token: string; renewal: Renewal } | null> {
+  const config = runtimeConfig();
+  const gaveUp = new AbortController();
+  const timer = setTimeout(() => gaveUp.abort(), RENEW_TIMEOUT_MS);
   try {
-    await queue(() => saveRenewal(null));
-    const config = runtimeConfig();
-    const next = await AuthSession.refreshAsync(
-      {
-        clientId: config.authClientId!,
-        refreshToken: renewal.refreshToken,
-        extraParams: config.authAudience
-          ? { resource: config.authAudience }
-          : {},
+    const response = await fetch(discovery().tokenEndpoint!, {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/x-www-form-urlencoded",
       },
-      discovery(),
-    );
-    const replacement = renewalFrom(next);
-    if (!next.accessToken || !replacement) return null;
-    if (version !== sessionVersion) {
-      revoke(replacement.refreshToken);
-      return null;
-    }
-    await writeSession(next.accessToken, replacement);
-    if (version !== sessionVersion) return null;
-    cachedToken = next.accessToken;
-    cachedRenewal = replacement;
-    emit();
-    return cachedToken;
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: config.authClientId ?? "",
+        refresh_token: refreshToken,
+        ...(config.authAudience ? { resource: config.authAudience } : {}),
+      }).toString(),
+      signal: gaveUp.signal,
+    });
+    if ([400, 401, 403].includes(response.status)) return null;
+    if (!response.ok) throw new NoAnswer();
+    const body = (await response.json()) as {
+      access_token?: unknown;
+      refresh_token?: unknown;
+      expires_in?: unknown;
+    } | null;
+    const renewal = renewalFrom({
+      refreshToken:
+        typeof body?.refresh_token === "string"
+          ? body.refresh_token
+          : undefined,
+      expiresIn:
+        typeof body?.expires_in === "number" ? body.expires_in : undefined,
+    });
+    return typeof body?.access_token === "string" && renewal
+      ? { token: body.access_token, renewal }
+      : null;
   } catch {
+    throw new NoAnswer();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A refresh token works once. It is kept until the server answers: when an
+ * answer is lost it may already be used, and then the next try is refused. */
+async function renew(renewal: Renewal): Promise<string | null> {
+  const version = sessionVersion;
+  let next: Awaited<ReturnType<typeof trade>>;
+  try {
+    next = await trade(renewal.refreshToken);
+  } catch (error) {
+    if (version !== sessionVersion) return null;
+    retryLater();
+    throw error;
+  }
+  if (version !== sessionVersion) {
+    if (next) revoke(next.renewal.refreshToken);
     return null;
   }
+  stopRetrying();
+  if (!next) {
+    const over = runsOut();
+    cachedRenewal = null;
+    await queue(() => saveRenewal(null)).catch(() => undefined);
+    // With time left the server decides, at the next request.
+    if (over && version === sessionVersion) await signOut();
+    return null;
+  }
+  // The old token is used up, so the new session holds even if it could not be
+  // stored; then only a restart asks for a sign-in.
+  await writeSession(next.token, next.renewal).catch(() => undefined);
+  if (version !== sessionVersion) return null;
+  cachedToken = next.token;
+  cachedRenewal = next.renewal;
+  emit();
+  return cachedToken;
 }
 
 /** Best effort: an unreachable server must not keep someone signed in. */
@@ -293,6 +400,7 @@ export async function acceptLocalPairingSession(
   clearWorkspace();
   setLocalServerUrl(endpoint);
   restoreAllowed = true;
+  stopRetrying();
   cachedRenewal = null;
   cachedToken = session.token;
   emit();
@@ -301,6 +409,7 @@ export async function acceptLocalPairingSession(
 export async function signOut(): Promise<void> {
   sessionVersion += 1;
   restoreAllowed = false;
+  stopRetrying();
   const renewal = cachedRenewal;
   cachedToken = null;
   cachedRenewal = null;

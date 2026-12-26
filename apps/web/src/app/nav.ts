@@ -13,6 +13,7 @@ export interface PageEntry {
 }
 
 export type SectionId =
+  | "clients"
   | "home"
   | "sales"
   | "purchases"
@@ -35,6 +36,14 @@ export interface Section {
   pages: PageEntry[];
 }
 
+/** A firm's clients (ADR-0018): above Home, in the menu of firm members only. */
+export const CLIENTS: Section = {
+  id: "clients",
+  label: "Clients",
+  icon: "group",
+  href: "/app/firm",
+  pages: [],
+};
 export const HOME: Section = {
   id: "home",
   label: "Home",
@@ -75,10 +84,12 @@ export const SECTIONS: Section[] = [
   HOME,
   section("sales", "Sales", "money-in", [
     { label: "Invoices", href: "/app/money/incoming" },
+    { label: "Recurring invoices", href: "/app/sales/recurring" },
     { label: "Quotes", href: "/app/sales/quotes" },
     { label: "Sales orders", href: "/app/tools/sales" },
     { label: "Payments received", href: "/app/sales/payments" },
     { label: "Credit notes", href: "/app/sales/credit-notes" },
+    { label: "Reminders", href: "/app/sales/reminders", search: "Payment reminders" },
     { label: "Projects", href: "/app/tools/projects" },
   ]),
   section("purchases", "Purchases", "money-out", [
@@ -87,12 +98,14 @@ export const SECTIONS: Section[] = [
     { label: "Purchase orders", href: "/app/tools/purchases" },
     { label: "Payments made", href: "/app/purchases/payments" },
     { label: "Pay bills", href: "/app/money/payments" },
+    { label: "Payment runs", href: "/app/money/payments/runs", search: "Payment runs" },
     { label: "Vendor credits", href: "/app/purchases/vendor-credits" },
     { label: "Documents", href: "/app/money/evidence" },
   ]),
   section("banking", "Banking", "bank", [
     { label: "Accounts", href: "/app/money/bank", search: "Bank accounts" },
     { label: "To review", href: "/app/money/bank/review", search: "Bank lines to review" },
+    { label: "Rules", href: "/app/money/bank/rules", search: "Bank rules" },
     { label: "Reconcile", href: RECONCILE_HREF },
   ]),
   section("items", "Items", "package", [
@@ -102,6 +115,7 @@ export const SECTIONS: Section[] = [
   ]),
   section("reports", "Reports", "reports", [
     { label: "Reports", href: "/app/tools/reports" },
+    { label: "Budgets", href: "/app/tools/reports/budgets" },
     { label: "Cash flow forecast", href: "/app/tools/treasury" },
     { label: "Group reporting", href: "/app/tools/group" },
   ]),
@@ -110,6 +124,7 @@ export const SECTIONS: Section[] = [
     { label: "Journal entries", href: "/app/tools/journal" },
     { label: "Close books", href: "/app/tools/close" },
     { label: "Fixed assets", href: "/app/tools/assets" },
+    { label: "Setup", href: "/app/setup" },
   ]),
   // Returns and tax setup share one screen, which has its own tabs.
   { id: "tax", label: "Tax", icon: "tax", href: "/app/tools/tax", pages: [] },
@@ -120,14 +135,26 @@ export const SECTIONS: Section[] = [
   ]),
 ];
 
-/** The sections for a workspace: the tax section is "GST" in India. */
-export function sectionsFor(country: string | null | undefined): Section[] {
-  if (country !== "IN") return SECTIONS;
-  return SECTIONS.map((entry) => (entry.id === "tax" ? { ...entry, label: "GST" } : entry));
+/** The sections for a workspace: the tax section is "GST" in India, and a firm
+ * member has Clients above Home. */
+export function sectionsFor(country: string | null | undefined, firmMember = false): Section[] {
+  const sections =
+    country !== "IN"
+      ? SECTIONS
+      : SECTIONS.map((entry) => (entry.id === "tax" ? { ...entry, label: "GST" } : entry));
+  return firmMember ? [CLIENTS, ...sections] : sections;
 }
 
-export type SettingsTab = "business" | "team" | "tax" | "ai" | "email" | "appearance" | "audit";
-export type AiView = "settings" | "activity" | "automations";
+export type SettingsTab =
+  | "business"
+  | "team"
+  | "tax"
+  | "ai"
+  | "email"
+  | "data"
+  | "appearance"
+  | "audit";
+export type AiView = "settings" | "activity" | "requests" | "automations";
 
 export const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "business", label: "Business" },
@@ -135,6 +162,7 @@ export const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "tax", label: "Tax" },
   { id: "ai", label: "AI" },
   { id: "email", label: "Email-in" },
+  { id: "data", label: "Data and API" },
   { id: "appearance", label: "Appearance" },
   { id: "audit", label: "Audit log" },
 ];
@@ -197,7 +225,8 @@ const under = (path: string, href: string): boolean => path === href || path.sta
 
 /** Where an address belongs in the menu. */
 export function placeOf(path: string, search = "", sections = SECTIONS): Place | null {
-  const all = [...sections, COPILOT, INBOX, SETTINGS];
+  // The firm screens belong to Clients whether or not the menu lists it.
+  const all = [CLIENTS, ...sections.filter((item) => item !== CLIENTS), COPILOT, INBOX, SETTINGS];
   const entry = (href: string, exact: boolean): Place | null => {
     for (const item of all) {
       const page = item.pages.find((candidate) => candidate.href === href);
@@ -225,7 +254,7 @@ export function placeOf(path: string, search = "", sections = SECTIONS): Place |
 
 /** Every address the menu links straight to, without its query. */
 export const MENU_PATHS: ReadonlySet<string> = new Set(
-  [...SECTIONS, COPILOT, INBOX, SETTINGS].flatMap((item) =>
+  [CLIENTS, ...SECTIONS, COPILOT, INBOX, SETTINGS].flatMap((item) =>
     [item.href, ...item.pages.map((page) => page.href)].map((href) => href.split("?")[0]!),
   ),
 );
@@ -254,14 +283,18 @@ export function searchablePages(sections = SECTIONS): SearchEntry[] {
     { label: SETTINGS.label, href: SETTINGS.href, icon: SETTINGS.icon, keywords: "Business" },
     ...(
       [
-        ["Team", settingsHref("team"), "people roles invite"],
+        ["Team", settingsHref("team"), "people roles invite permissions duty conflicts"],
         ["Tax setup", settingsHref("tax"), "GST registration"],
         ["AI settings", settingsHref("ai"), "Copilot model autonomy"],
         ["AI activity", settingsHref("ai", "activity"), "Copilot log"],
+        ["AI requests", settingsHref("ai", "requests"), "Copilot prompts answers records export"],
         ["Automations", settingsHref("ai", "automations"), "rules reminders"],
+        ["Sender details", "/app/settings/sender", "logo address bank UPI invoice"],
         ["Email-in", settingsHref("email"), "mailbox"],
+        ["Data and API", settingsHref("data"), "export backup API keys webhooks"],
         ["Appearance", settingsHref("appearance"), "theme dark light"],
         ["Audit log", settingsHref("audit"), "trail approvals"],
+        ["Import books", "/app/setup/import", "Tally Zoho Books QuickBooks migrate move opening"],
       ] as const
     ).map(([label, href, keywords]) => ({
       label,

@@ -6,6 +6,7 @@ import { subscribeSession } from "../lib/auth-session";
 import { replace, usePathname } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
 import { AppShell } from "./AppShell";
+import { WorkspaceGate } from "../features/workspace/WorkspaceGate";
 import {
   AuthCallback,
   Marketing,
@@ -15,6 +16,7 @@ import {
   VerifyCodePage,
   WelcomePage,
 } from "./AuthScreens";
+import { PageBoundary } from "./ErrorBoundary";
 import { RoutePage } from "./routes";
 
 function Redirect({ to }: { to: string }): null {
@@ -39,6 +41,8 @@ export function App(): React.JSX.Element {
     if (path === "/app/verify-code") return <VerifyCodePage />;
     return <SignInGate />;
   }
+  // The public site's buttons all point at sign-in, whoever presses them.
+  if (path === "/app/sign-in") return <Redirect to="/app/choose-workspace" />;
   if (path === "/app/choose-workspace") {
     return isLocalRuntime() ? <Redirect to="/app/home" /> : <ChooseWorkspacePage />;
   }
@@ -48,9 +52,13 @@ export function App(): React.JSX.Element {
     return isLocalRuntime() ? <Redirect to="/app/home" /> : <Onboarding />;
   }
   if (path === "/app/welcome") return <WelcomePage />;
-  return (
+  const shell = (
     <AppShell>
-      <RoutePage path={path} />
+      <PageBoundary>
+        <RoutePage path={path} />
+      </PageBoundary>
     </AppShell>
   );
+  // The local runtime has one workspace and never names it.
+  return isLocalRuntime() ? shell : <WorkspaceGate>{shell}</WorkspaceGate>;
 }

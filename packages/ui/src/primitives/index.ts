@@ -5,6 +5,14 @@
  * switches to them when it is rebuilt. Web only.
  */
 export { Button, buttonVariants, type ButtonProps } from "./button";
+export { Checkbox, type CheckboxProps } from "./checkbox";
+export { Combobox, type ComboboxOption, type ComboboxProps } from "./combobox";
+export {
+  DatePicker,
+  type DateEntryError,
+  type DatePickerLabels,
+  type DatePickerProps,
+} from "./date-picker";
 export {
   Dialog,
   DialogClose,
@@ -61,6 +69,43 @@ export {
   PopoverTrigger,
   type PopoverContentProps,
 } from "./popover";
+export {
+  Pagination,
+  PaginationLoadMore,
+  type PaginationLoadMoreProps,
+  type PaginationProps,
+} from "./pagination";
+export { Progress, type ProgressProps } from "./progress";
 export { RadioGroup, RadioOption, type RadioOptionProps } from "./radio-group";
 export { Select, type SelectOption, type SelectProps } from "./select";
+export { Switch, type SwitchProps } from "./switch";
+export {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableSelectCell,
+  TableSelectHead,
+  useRowSelection,
+  type RowSelection,
+  type RowSelectionOptions,
+  type TableCellProps,
+  type TableHeadProps,
+  type TableProps,
+  type TableRowProps,
+  type TableSelectCellProps,
+  type TableSelectHeadProps,
+  type TableSort,
+} from "./table";
 export { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";
+export {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+  type TooltipContentProps,
+  type TooltipProps,
+  type TooltipProviderProps,
+} from "./tooltip";

@@ -166,8 +166,8 @@ describe("a new customer", () => {
 describe("All contacts", () => {
   it("says what each owes and is owed, per currency, and opens the record", async () => {
     mountScreen(<AllContactsScreen />);
-    await screen.findByText("Owes you ₹500.00");
-    expect(screen.getByText("You owe ₹20.00")).toBeTruthy();
+    // One each way, too, goes under the name.
+    await screen.findByText(/Owes you ₹500\.00 · You owe ₹20\.00$/);
     // Two currencies one way wrap under the name, with the status in words.
     expect(
       screen.getByText("Inactive · Vendor · You owe ₹10.00 · You owe $3.50"),

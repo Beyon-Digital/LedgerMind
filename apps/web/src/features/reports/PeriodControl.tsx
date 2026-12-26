@@ -22,7 +22,7 @@ export function PeriodControl({
     value.preset === "custom" ? rangeProblem(value.customStart, value.customEnd) : null;
   return (
     <>
-      <Field label="Period" className="w-full sm:w-48">
+      <Field label="Period">
         {(control) => (
           <Select
             {...control}
@@ -34,7 +34,7 @@ export function PeriodControl({
       </Field>
       {value.preset === "custom" ? (
         <>
-          <Field label="From" className="w-full sm:w-48">
+          <Field label="From">
             {(control) => (
               <Input
                 {...control}
@@ -44,7 +44,7 @@ export function PeriodControl({
               />
             )}
           </Field>
-          <Field label="To" error={problem} className="w-full sm:w-48">
+          <Field label="To" error={problem}>
             {(control) => (
               <Input
                 {...control}
@@ -68,11 +68,7 @@ export function AsAtControl({
   onChange: (next: string) => void;
 }): React.JSX.Element {
   return (
-    <Field
-      label="As at"
-      error={isValidIsoDate(value) ? null : "Enter a date."}
-      className="w-full sm:w-48"
-    >
+    <Field label="As at" error={isValidIsoDate(value) ? null : "Enter a date."}>
       {(control) => (
         <Input {...control} type="date" value={value} onChange={(e) => onChange(e.target.value)} />
       )}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { activeTenantId, onWorkspaceChange } from "./active-workspace";
+import { formatDate } from "./dates";
 
 export const DAY_MS = 86_400_000;
 
@@ -18,21 +19,15 @@ export function queryError(error: unknown): string {
 
 export function shortDate(iso: string | undefined): string {
   if (!iso) return "—";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return formatDate(iso, { month: "short", day: "numeric" }) ?? iso;
 }
 
 export function todayLabel(): string {
-  return new Date().toLocaleDateString("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
+  return formatDate(new Date(), { weekday: "long", month: "long", day: "numeric" }) ?? "";
 }
 
 export function monthLabel(): string {
-  return new Date().toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  return formatDate(new Date(), { month: "long", year: "numeric" }) ?? "";
 }
 
 export function daypart(): string {

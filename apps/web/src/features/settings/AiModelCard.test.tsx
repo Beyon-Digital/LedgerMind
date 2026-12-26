@@ -12,10 +12,11 @@ vi.mock("../../lib/auth", () => ({
   beginCloudConnect: vi.fn(),
   connectModel: vi.fn(),
   disconnectCloud: vi.fn(),
+  signsInWithBrowser: vi.fn(() => false),
   localStatus: vi.fn(async () => ({ cloud: { connected: false } })),
 }));
 
-import { beginCloudConnect, localStatus } from "../../lib/auth";
+import { beginCloudConnect, localStatus, signsInWithBrowser } from "../../lib/auth";
 import { AiModelCard } from "./AiModelCard";
 
 afterEach(cleanup);
@@ -37,6 +38,7 @@ describe("the AI model card on this computer", () => {
     expect(notice).toHaveTextContent(/what you ask Copilot/i);
     expect(notice).toHaveTextContent(/parts of your books it reads to answer you/i);
     expect(notice).toHaveTextContent(/sent to our servers/i);
+    expect(notice).toHaveTextContent(/keep an encrypted record of each question and answer/i);
   });
 
   it("asks the person to sign in again when the sign-in lapsed and could not be renewed", async () => {
@@ -45,5 +47,15 @@ describe("the AI model card on this computer", () => {
     expect(await screen.findByText(/your sign-in expired/i)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(beginCloudConnect).toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says when the sign-in goes on in the browser, and can be started again", async () => {
+    vi.mocked(signsInWithBrowser).mockReturnValueOnce(true);
+    mount();
+    const button = await screen.findByRole("button", { name: "Sign in for LedgerMind AI" });
+    await userEvent.click(button);
+    expect(await screen.findByRole("status")).toHaveTextContent("Continue in your browser.");
+    expect(button).toBeEnabled();
   });
 });

@@ -28,6 +28,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::ai_records;
 use crate::auth::TenantContext;
 use crate::copilot::capabilities;
 use crate::copilot::conversations::attachments;
@@ -42,7 +43,10 @@ use crate::copilot::devices::{self, calls::ClientCall, DeviceError};
 use crate::copilot::errors::CopilotStoreError;
 use crate::copilot::{lm, machine, metering, tools};
 use crate::db::DbRegistry;
+use crate::finance::copilot::act_gate;
+use crate::finance::copilot::enterprise::PROFILE_TAX_PREPARER;
 use crate::finance::copilot::reach::{self, ReachBinding, ReachTool};
+use crate::finance::workflow::types::PolicyEffect;
 use crate::media::MediaBackend;
 
 /// Messages replayed into the model context (rolling-summary window).
@@ -514,9 +518,23 @@ impl RunnerEngine {
                 .iter()
                 .any(|m| m == model_id)
             {
-                return Err(StartError::Invalid(
-                    "model_id is not in the configured model catalog".into(),
-                ));
+                // Say why: a model the catalogue hides or the vendor retired is
+                // a different answer from one nobody has heard of.
+                let why = crate::admin::models::why_not_offered(
+                    &self.registry,
+                    &lm::provider_label(&settings),
+                    model_id,
+                )
+                .await;
+                return Err(match why {
+                    crate::admin::models::NotOffered::Unknown => {
+                        StartError::Invalid(why.message().into())
+                    }
+                    _ => StartError::ModelNotOffered {
+                        code: why.code(),
+                        message: why.message(),
+                    },
+                });
             }
         }
 
@@ -525,8 +543,13 @@ impl RunnerEngine {
         // Credits: a priced run is refused before anything is created when the
         // person is out of AI credits. A replay of a start whose idempotency key
         // already holds a run creates nothing, so it is not checked again.
-        self.preflight_credits(ctx, conversation_id, request.idempotency_key.as_deref())
-            .await?;
+        self.preflight_credits(
+            ctx,
+            conversation_id,
+            request.idempotency_key.as_deref(),
+            request.model_id.as_deref(),
+        )
+        .await?;
 
         // Run + initiating message share one commit point: the message only
         // lands when the run insert wins its idempotency key, so a retry can
@@ -623,6 +646,7 @@ impl RunnerEngine {
         ctx: &TenantContext,
         conversation_id: Uuid,
         idempotency_key: Option<&str>,
+        model_id: Option<&str>,
     ) -> Result<(), StartError> {
         if self.lm_override.is_some() {
             return Ok(());
@@ -630,10 +654,17 @@ impl RunnerEngine {
         let Ok(user_id) = Uuid::parse_str(&ctx.user_id) else {
             return Ok(());
         };
-        let Some(provider) = (self.lm_settings)().map(|settings| lm::provider_label(&settings))
-        else {
+        let Some(settings) = (self.lm_settings)() else {
             return Ok(());
         };
+        let provider = lm::provider_label(&settings);
+        // The model the run will be charged for: the one it names, else the
+        // provider's default (a model may carry its own price).
+        let model = model_id
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .or_else(|| lm::default_model_id(&settings));
         if let Some(key) = idempotency_key {
             if matches!(
                 store::run_id_for_idempotency_key(&self.registry, ctx, conversation_id, key).await,
@@ -642,7 +673,15 @@ impl RunnerEngine {
                 return Ok(());
             }
         }
-        match metering::preflight(&self.registry, user_id, Some(&provider)).await {
+        match metering::preflight(
+            &self.registry,
+            user_id,
+            Uuid::parse_str(&ctx.tenant_id).ok(),
+            Some(&provider),
+            model.as_deref(),
+        )
+        .await
+        {
             Ok(()) => Ok(()),
             Err(_) => Err(StartError::InsufficientCredits),
         }
@@ -1116,7 +1155,7 @@ impl RunnerEngine {
                             && reach::gate::check(b, *t).is_ok()
                             && ctx.scopes.iter().any(|s| s == t.required_scope())
                             && trigger_kind
-                                .is_none_or(|kind| dispatch::trigger_reach_permits(kind, *t))
+                                .is_none_or(|kind| dispatch::trigger_model_permits(kind, *t))
                     })
                 });
                 let reach_stage = match (&binding, reach_tool) {
@@ -1131,7 +1170,7 @@ impl RunnerEngine {
                     // A write the workspace policy would refuse never spends a
                     // person's click; the model sees a reason class only.
                     (Some(Ok(staged)), Some(b)) => {
-                        match crate::finance::copilot::act_gate::staged_write_denied(
+                        match act_gate::staged_write_denied(
                             registry,
                             ctx,
                             staged,
@@ -1273,18 +1312,7 @@ impl RunnerEngine {
                                 },
                                 assistant_message: assistant_tool_call,
                                 target: Some(match &reach_stage {
-                                    Some(Ok(staged)) => json!({
-                                        "effect": format!("{effect:?}"),
-                                        "tool": name,
-                                        "op": staged.op(),
-                                        "bound_digest": staged.bound_digest(),
-                                        "facts_hash": staged.facts_hash(),
-                                        "preview": staged.readable(),
-                                        "staged_at": Utc::now().to_rfc3339(),
-                                        "source": staged.facts().source.as_ref().map(|s| json!({
-                                            "kind": s.kind, "id": s.id, "version": s.version,
-                                        })),
-                                    }),
+                                    Some(Ok(staged)) => reach_target(effect, staged),
                                     _ => {
                                         let mut target = json!({"effect": format!("{effect:?}")});
                                         if let Some(preview) = journal_preview {
@@ -1293,7 +1321,7 @@ impl RunnerEngine {
                                         target
                                     }
                                 }),
-                                expires_at: Utc::now() + chrono::Duration::hours(24),
+                                expires_at: Utc::now() + PROPOSAL_TTL,
                                 skipped,
                             },
                         )
@@ -1621,6 +1649,260 @@ impl RunnerEngine {
             .await
     }
 
+    /// Make the one write a triggered run's own code decides on, before any model
+    /// turn. It takes the path of a write a model stages: the reach gate under
+    /// the binding of the run row, the workspace's policy, and the governed
+    /// command. An ALLOW executes it here; a REQUIRE_APPROVAL parks the run with
+    /// the proposal, as a model's would, and the person's decision resumes it; a
+    /// DENY, or a write that cannot be staged, is recorded and not made.
+    ///
+    /// `ctx` is the run owner's context the model turns use, `write_ctx` the same
+    /// person with the scopes of this write alone (`dispatch::own_write_scopes`).
+    pub async fn own_write(
+        &self,
+        ctx: &TenantContext,
+        write_ctx: &TenantContext,
+        run_id: Uuid,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<OwnWrite, RunError> {
+        let (registry, fanout) = (&self.registry, &self.fanout);
+        let internal = |e: String| RunError::new(error_code::INTERNAL, e);
+        let started = store::transition_run(
+            registry,
+            ctx,
+            run_id,
+            &[RunStatus::Queued],
+            RunStatus::Running,
+            None,
+        )
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+        let Some(run) = started else {
+            return Ok(OwnWrite::Lost);
+        };
+        emit(
+            registry,
+            ctx,
+            fanout,
+            run_id,
+            event::RUN_STARTED,
+            json!({"mode": run.mode.as_str(), "model_id": run.model_id}),
+        )
+        .await?;
+        let binding = ReachBinding::from_run(run.profile.as_deref(), run.mode)
+            .ok_or_else(|| internal("the run has no reach binding".into()))?;
+        let tool = self
+            .reach_tools
+            .iter()
+            .copied()
+            .find(|t| t.name() == tool_name)
+            .filter(|t| {
+                run.origin == RunOrigin::Trigger
+                    && run.trigger_kind.is_some_and(|kind| {
+                        !dispatch::own_write_scopes(kind).is_empty()
+                            && dispatch::trigger_reach_permits(kind, *t)
+                    })
+            })
+            .ok_or_else(|| internal(format!("a run of this kind may not make {tool_name}")))?;
+
+        let provider_call_id = format!("own-{}", Uuid::new_v4().simple());
+        let row = store::create_tool_call(
+            registry,
+            ctx,
+            run_id,
+            tool_name,
+            Some(provider_call_id.clone()),
+            arguments.clone(),
+        )
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+        emit(
+            registry,
+            ctx,
+            fanout,
+            run_id,
+            event::TOOL_STARTED,
+            json!({"tool_call_id": row.id, "name": tool_name}),
+        )
+        .await?;
+        let call_message = store::NewMessage {
+            run_id: Some(run_id),
+            role: "assistant",
+            content: json!({
+                "type": "tool_call",
+                "tool_call_id": row.id,
+                "provider_call_id": provider_call_id,
+                "name": tool_name,
+                "arguments": arguments,
+            }),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        };
+
+        let origin = dispatch::stage_origin(run.origin);
+        let staged = reach::stage::stage(registry, write_ctx, &binding, tool, &arguments).await;
+        let judged = match &staged {
+            Err(e) => Err(e.to_string()),
+            Ok(staged) => {
+                match act_gate::staged_write_outcome(registry, write_ctx, staged, &binding, origin)
+                    .await
+                    .map_err(|e| internal(e.to_string()))?
+                {
+                    Some(PolicyEffect::Deny) => Err("refused by workspace policy".to_string()),
+                    Some(PolicyEffect::Allow) => Ok((staged, true)),
+                    // What cannot be judged is for a person.
+                    Some(PolicyEffect::RequireApproval) | None => Ok((staged, false)),
+                }
+            }
+        };
+        let (status, result, refused) = match judged {
+            Err(why) => ("denied", json!({"error": why.clone()}), Some(why)),
+            Ok((staged, false)) => {
+                let parked = store::park_run_with_proposal(
+                    registry,
+                    ctx,
+                    run_id,
+                    run.conversation_id,
+                    store::StageProposal {
+                        tool_call_id: row.id,
+                        tool: tool_name.to_string(),
+                        payload: staged.payload().clone(),
+                        assistant_message: call_message,
+                        target: Some(reach_target(ToolEffect::Mutation, staged)),
+                        expires_at: Utc::now() + PROPOSAL_TTL,
+                        skipped: Vec::new(),
+                    },
+                )
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+                let Some(parked) = parked else {
+                    return Ok(OwnWrite::Lost);
+                };
+                for event in &parked.events {
+                    fanout.publish(event);
+                }
+                return Ok(OwnWrite::Held);
+            }
+            Ok((staged, true)) => {
+                let bound = tools::ParkedBinding {
+                    bound_digest: staged.bound_digest().to_string(),
+                    facts_hash: staged.facts_hash().to_string(),
+                };
+                let outcome = tools::invoke_reach(
+                    registry,
+                    write_ctx,
+                    tool,
+                    &binding,
+                    staged.payload().clone(),
+                    Some(&bound),
+                    row.id,
+                    origin,
+                )
+                .await;
+                let done = matches!(
+                    &outcome,
+                    Ok(made) if made.outcome() == tools::EffectOutcome::Succeeded
+                );
+                let result = tool_result_payload(&outcome);
+                match done {
+                    true => ("completed", result, None),
+                    false => {
+                        let why = result
+                            .pointer("/status/error_details")
+                            .and_then(Value::as_str)
+                            .unwrap_or("it could not be made")
+                            .to_string();
+                        ("failed", result, Some(why))
+                    }
+                }
+            }
+        };
+        store::append_message(registry, ctx, run.conversation_id, call_message)
+            .await
+            .map_err(|e| internal(e.to_string()))?;
+        store::finish_tool_call(
+            registry,
+            ctx,
+            row.id,
+            status,
+            Some(result.clone()),
+            refused.as_ref().map(|_| error_code::TOOL_DENIED),
+            None,
+        )
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+        emit(
+            registry,
+            ctx,
+            fanout,
+            run_id,
+            event::TOOL_COMPLETED,
+            tool_completed_data(row.id, tool_name, status, &result),
+        )
+        .await?;
+        store::append_message(
+            registry,
+            ctx,
+            run.conversation_id,
+            store::NewMessage {
+                run_id: Some(run_id),
+                role: "tool",
+                content: json!({
+                    "type": "tool_result",
+                    "tool_call_id": row.id,
+                    "provider_call_id": provider_call_id,
+                    "name": tool_name,
+                    "result": result,
+                }),
+                context_refs: json!([]),
+                attachment_ids: json!([]),
+                model_id: None,
+            },
+        )
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+        Ok(match refused {
+            Some(why) => OwnWrite::Refused(why),
+            None => OwnWrite::Done,
+        })
+    }
+
+    /// End a run with a fixed sentence and no model turn.
+    pub async fn finish_with_text(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+        text: &str,
+    ) -> Result<(), RunError> {
+        let internal = |e: String| RunError::new(error_code::INTERNAL, e);
+        let run = store::get_run(&self.registry, ctx, run_id)
+            .await
+            .map_err(|e| internal(e.to_string()))?;
+        let finished = store::complete_run_with_message_and_events(
+            &self.registry,
+            ctx,
+            run_id,
+            run.conversation_id,
+            store::NewMessage {
+                run_id: Some(run_id),
+                role: "assistant",
+                content: json!({"type": "text", "text": text}),
+                context_refs: json!([]),
+                attachment_ids: json!([]),
+                model_id: None,
+            },
+        )
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+        if let Some((_, _, message_event, completed_event)) = finished {
+            self.fanout.publish(&message_event);
+            self.fanout.publish(&completed_event);
+        }
+        Ok(())
+    }
+
     /// Resolve a pending write proposal — approve claims execution
     /// atomically (proposal `approved → executing` + run `awaiting_approval
     /// → executing` + the durable `ai_executions` receipt in ONE commit),
@@ -1800,6 +2082,39 @@ impl RunnerEngine {
         }
         Ok(ResolveOutcome { run_id: won.run_id })
     }
+}
+
+/// How long a proposed write waits for a person.
+const PROPOSAL_TTL: chrono::Duration = chrono::Duration::hours(24);
+
+/// What a parked reach write is bound to: the digest and the facts a person's
+/// click authorises, and the change they read.
+fn reach_target(effect: ToolEffect, staged: &reach::StagedWrite) -> Value {
+    json!({
+        "effect": format!("{effect:?}"),
+        "tool": staged.tool().name(),
+        "op": staged.op(),
+        "bound_digest": staged.bound_digest(),
+        "facts_hash": staged.facts_hash(),
+        "preview": staged.readable(),
+        "staged_at": Utc::now().to_rfc3339(),
+        "source": staged.facts().source.as_ref().map(|s| json!({
+            "kind": s.kind, "id": s.id, "version": s.version,
+        })),
+    })
+}
+
+/// What became of the write a run's own code makes ([`RunnerEngine::own_write`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnWrite {
+    /// The policy allowed it and it is done; the run goes on.
+    Done,
+    /// It waits for a person; the run is parked.
+    Held,
+    /// It was not made, for this reason. The run is still `running`.
+    Refused(String),
+    /// The run is no longer this worker's to run.
+    Lost,
 }
 
 /// Dispatch an approved proposal. A reach write runs through the governed gate
@@ -2230,6 +2545,9 @@ fn tool_result_cap(tool: &str) -> usize {
     } else if tool.starts_with("machine_") {
         // A read page is 24,000 bytes of text, which escaped is a little more.
         40_000
+    } else if crate::tax::returns::copilot::is_tool(tool) {
+        // A page of 50 exceptions or statement rows.
+        16 * 1024
     } else if tool == "app_read" || tool == "build_report" {
         24_000
     } else {
@@ -2424,7 +2742,7 @@ async fn settle_run_credits(registry: &DbRegistry, ctx: &TenantContext, run: &Ru
     } else {
         metering::PURPOSE_CHAT
     };
-    metering::settle_run_logged(
+    metering::settle_run_priced_logged(
         registry,
         &metering::RunUsage {
             run_id: run.id,
@@ -2436,6 +2754,12 @@ async fn settle_run_credits(registry: &DbRegistry, ctx: &TenantContext, run: &Ru
             model: run.effective_model_id.clone(),
             prompt_tokens,
             completion_tokens,
+        },
+        // The price in force when the run started. The model client reports no
+        // cached-token count, so cached input is charged as input here.
+        &metering::Pricing {
+            at: Some(run.started_at),
+            ..metering::Pricing::default()
         },
     )
     .await;
@@ -2512,7 +2836,8 @@ async fn fail_run(
 pub struct RunShape {
     pub mode: RunMode,
     /// A profile binds reach tools: it must be a declared profile with a reach
-    /// grant, in act mode. Anything else is refused, never ignored.
+    /// grant, in act mode. Anything else is refused, never ignored. So is the
+    /// GST return operator's, which only a run the platform started has.
     pub profile: Option<String>,
 }
 
@@ -2527,7 +2852,9 @@ pub fn run_shape(request: &StartRunRequest) -> Result<RunShape, StartError> {
     {
         None => None,
         Some(p) => match ReachBinding::from_run(Some(p), mode) {
-            Some(binding) if mode == RunMode::Act => Some(binding.profile_id.to_string()),
+            Some(binding) if mode == RunMode::Act && binding.profile_id != PROFILE_TAX_PREPARER => {
+                Some(binding.profile_id.to_string())
+            }
             _ => {
                 return Err(StartError::Invalid(
                     "profile must be a declared agent profile with write access, in act mode"
@@ -3356,12 +3683,18 @@ impl Spawned {
                 .as_ref()
                 .filter(|r| r.origin == RunOrigin::Trigger && r.status == RunStatus::Queued)
             {
-                if let Some(provider) =
-                    (self.lm_settings)().map(|settings| lm::provider_label(&settings))
-                {
-                    if metering::preflight(&self.registry, run.proposed_by_user_id, Some(&provider))
-                        .await
-                        .is_err()
+                if let Some(settings) = (self.lm_settings)() {
+                    let provider = lm::provider_label(&settings);
+                    let model = model_id.clone().or_else(|| lm::default_model_id(&settings));
+                    if metering::preflight(
+                        &self.registry,
+                        run.proposed_by_user_id,
+                        Uuid::parse_str(&self.ctx.tenant_id).ok(),
+                        Some(&provider),
+                        model.as_deref(),
+                    )
+                    .await
+                    .is_err()
                     {
                         let _ = fail_run(
                             &self.registry,
@@ -3377,20 +3710,51 @@ impl Spawned {
                 }
             }
         }
+        // The run's model may carry its own capability flags in the catalogue.
         let provider_caps = (self.lm_settings)()
-            .map(|settings| settings.capabilities())
+            .map(|settings| {
+                let model = model_id.clone().or_else(|| lm::default_model_id(&settings));
+                settings.for_model(model.as_deref()).capabilities()
+            })
             .unwrap_or_default();
-        let result = RunnerEngine::execute_inner(
-            &self.registry,
-            self.media_backend.as_ref(),
-            &self.fanout,
-            &lm,
-            &provider_caps,
-            &self.ctx,
-            run_id,
-            &self.reach_tools,
+        // Every model turn of this segment, the summary fold included, is
+        // recorded for the person the run acts as.
+        let caller = first_read.as_ref().and_then(|run| {
+            let purpose = match run.origin {
+                RunOrigin::Chat => metering::PURPOSE_CHAT,
+                RunOrigin::Trigger => metering::PURPOSE_TRIGGER,
+            };
+            Some(
+                ai_records::Caller::new(
+                    Uuid::parse_str(&self.ctx.tenant_id).ok()?,
+                    Some(run.proposed_by_user_id),
+                    purpose,
+                )
+                .of_run(run.id, run.conversation_id),
+            )
+        });
+        let mut result = ai_records::attributed_opt(
+            caller.clone(),
+            RunnerEngine::execute_inner(
+                &self.registry,
+                self.media_backend.as_ref(),
+                &self.fanout,
+                &lm,
+                &provider_caps,
+                &self.ctx,
+                run_id,
+                &self.reach_tools,
+            ),
         )
         .await;
+        // The model client reports a refused call as a provider failure: say
+        // what it really was.
+        if let (Err(err), Some(refusal)) = (
+            result.as_mut(),
+            caller.as_ref().and_then(|caller| caller.refused()),
+        ) {
+            *err = RunError::new(refusal.code(), refusal.message());
+        }
         if let Err(err) = result {
             // Budget/deadline paths already failed atomically inside
             // fail_run — their CAS consumed the transition, so this call is
@@ -3492,6 +3856,12 @@ pub enum StartError {
     /// The person is out of AI credits and the provider is priced: HTTP 402
     /// `INSUFFICIENT_CREDITS` (see [`metering::INSUFFICIENT_MESSAGE`]).
     InsufficientCredits,
+    /// The run names a model the catalogue hides or the vendor retired: HTTP
+    /// 400 with the code (`MODEL_NOT_PUBLISHED`, `MODEL_RETIRED`).
+    ModelNotOffered {
+        code: &'static str,
+        message: &'static str,
+    },
     Store(CopilotStoreError),
 }
 
@@ -3553,6 +3923,8 @@ mod tests {
             ("analyze", "agent.copilot"),
             ("act", "agent.nope"),
             ("act", "agent.controller_reviewer"),
+            // Its tool says an automation prepared the return.
+            ("act", "agent.tax_preparer"),
         ] {
             assert!(
                 shape(serde_json::json!({"message": "hi", "mode": mode, "profile": profile}))

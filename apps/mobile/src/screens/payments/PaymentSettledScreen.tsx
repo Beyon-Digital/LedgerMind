@@ -1,36 +1,40 @@
-//! screen.payment-settled (native) — the settled payment's record: payment,
-//! provider dispatch, and the allocations it covered.
+//! screen.payment-settled (native) — a payment the books hold, and the bills it
+//! settled.
 
 import React from "react";
 import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
+import { formatAmount } from "@finops/api-client";
 import {
-  Badge,
   Button,
   CardShell,
   CompletionHero,
   EmptyState,
+  ErrorState,
   Kv,
   ListRow,
-  MoneyText,
-  NText,
   RowSkeleton,
-  useTheme,
-  SectionTitle,
 } from "@finops/ui-native";
 
-import { stale, workspaceKeys } from "../../lib/query";
-import { useActiveTenant } from "../../lib/ui-hooks";
+import { ScreenShell } from "../../components/shell";
+import {
+  WIRE_WAY,
+  givenReference,
+  methodWords,
+  payeeShown,
+  referenceLabel,
+} from "../../lib/payment-words";
 import {
   getPaymentIntent,
   getPaymentRecord,
   listSettlementAllocations,
 } from "../../lib/payments";
-import { ScreenShell } from "../../components/shell";
+import { stale, workspaceKeys } from "../../lib/query";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { useBillNumbers, usePaymentApproval } from "../paying/parts";
 
 export function PaymentSettledScreen(): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const { intent: intentId, payment: paymentId } = useLocalSearchParams<{
     intent?: string;
@@ -44,141 +48,134 @@ export function PaymentSettledScreen(): React.JSX.Element {
     enabled: !!intentId,
     staleTime: stale.feed,
   });
-  const resolvedPaymentId = paymentId ?? (intentQ.data?.payment_id as string | null | undefined) ?? null;
+  const approvalQ = usePaymentApproval(intentQ.data);
+  const resolvedPaymentId = paymentId ?? intentQ.data?.payment_id ?? null;
   const paymentQ = useQuery({
     queryKey: workspaceKeys.paymentRecord(resolvedPaymentId ?? "none", tenant),
     queryFn: ({ signal }) => getPaymentRecord(resolvedPaymentId!, { signal }),
     enabled: !!resolvedPaymentId,
     staleTime: stale.feed,
   });
+  const payment = paymentQ.data;
+  const settlementId = payment?.settlement_id ?? null;
   const allocationsQ = useQuery({
     queryKey: [
       ...workspaceKeys.paymentRecord(resolvedPaymentId ?? "none", tenant),
       "allocations",
     ],
     queryFn: ({ signal }) =>
-      listSettlementAllocations(paymentQ.data!.settlement_id!, { signal }),
-    enabled: !!paymentQ.data?.settlement_id,
+      listSettlementAllocations(settlementId!, { signal }),
+    enabled: !!settlementId,
     staleTime: stale.feed,
   });
-
-  const payment = paymentQ.data;
   const allocations = allocationsQ.data?.items ?? [];
+  const numbers = useBillNumbers(
+    [...new Set(allocations.map((each) => each.open_item_id))],
+    intentQ.data?.book_id ?? payment?.book_id ?? null,
+  );
 
   if (!intentId && !paymentId) {
     return (
-      <ScreenShell route="/payments" title="Settled payment">
-        <CardShell>
-          <EmptyState
-            icon="payments"
-            title="No payment selected"
-            body="Settled payments open here from the queue."
-          />
-        </CardShell>
+      <ScreenShell route="/payments" title="Payment">
+        <EmptyState icon="payments" title="No payment selected" />
       </ScreenShell>
     );
   }
 
+  const error = intentQ.error ?? paymentQ.error;
+  const amount = payment?.amount
+    ? formatAmount(payment.amount, payment.currency)
+    : undefined;
+  const vendor = payeeShown(approvalQ.data).vendor;
+  // A payment made by hand has a reference the server made up, not the bank's.
+  const bankReference =
+    payment?.channel === WIRE_WAY.self ? null : (payment?.provider_ref ?? null);
+  const how = methodWords(payment?.method);
+  const reference = givenReference(payment?.reference);
   return (
-    <ScreenShell route="/payments" title="Settled payment">
-      {paymentQ.isLoading || intentQ.isLoading ? <RowSkeleton /> : null}
-      {payment ? (
+    <ScreenShell route="/payments" title="Payment">
+      {intentQ.isLoading || paymentQ.isLoading ? (
+        <RowSkeleton />
+      ) : !payment ? (
+        <ErrorState
+          title={error ? "Couldn’t load the payment" : "Not recorded yet"}
+          body={error ? queryError(error) : undefined}
+          onRetry={
+            error
+              ? () => {
+                  void intentQ.refetch();
+                  void paymentQ.refetch();
+                }
+              : undefined
+          }
+        />
+      ) : (
         <View style={{ gap: 14 }}>
-          <CompletionHero
-            title="Payment settled"
-            detail="The books are updated."
-            primaryAction={
-              <Button block onPress={() => router.push("/payments" as never)}>
-                Back to payments
-              </Button>
-            }
-          >
-            {payment.amount ? (
-              <MoneyText
-                amount={payment.amount}
-                currency={payment.currency ?? null}
-                variant="money"
-              />
-            ) : null}
-          </CompletionHero>
-          <CardShell>
-            <SectionTitle
-              icon="payments"
-              title="Payment record"
-              aside={
-                <Badge tone="success">{payment.status ?? "SETTLED"}</Badge>
+          {payment.lifecycle === "REVERSED" ? (
+            <CardShell
+              icon="refresh"
+              title="Payment reversed"
+              subtitle={amount}
+            >
+              {null}
+            </CardShell>
+          ) : (
+            <CompletionHero
+              title="Payment recorded"
+              detail={amount}
+              primaryAction={
+                <Button block onPress={() => router.push("/payments" as never)}>
+                  Open payments
+                </Button>
               }
             />
-            <View style={{ marginTop: 10 }}>
-              {payment.amount ? (
-                <Kv
-                  label="Amount"
-                  value={
-                    <MoneyText
-                      amount={payment.amount}
-                      currency={payment.currency ?? null}
-                      variant="strong"
-                    />
-                  }
-                />
-              ) : null}
-              <Kv label="Payment" value={payment.payment_id} />
-              {payment.settlement_id ? (
-                <Kv label="Settlement" value={payment.settlement_id} />
-              ) : null}
-              {payment.provider_ref ? (
-                <Kv label="Provider ref" value={payment.provider_ref} />
-              ) : null}
-              {payment.accounting_date ? (
-                <Kv label="Accounting date" value={payment.accounting_date} />
-              ) : null}
-              {payment.journal_id ? (
-                <Kv label="Journal" value={payment.journal_id} />
-              ) : null}
-              {payment.unapplied_amount != null ? (
-                <Kv
-                  label="Unapplied"
-                  value={
-                    <MoneyText
-                      amount={payment.unapplied_amount}
-                      currency={payment.currency ?? null}
-                      variant="small"
-                    />
-                  }
-                />
-              ) : null}
-            </View>
-          </CardShell>
-
-          <CardShell icon="money-out" title="Where the money went">
-            {allocations.map((a) => (
+          )}
+          <CardShell icon="payments" title="Payment">
+            {vendor ? <Kv label="Vendor" value={vendor} /> : null}
+            {payment.accounting_date ? (
+              <Kv label="Date" value={shortDate(payment.accounting_date)} />
+            ) : null}
+            {how ? <Kv label="How it was paid" value={how} /> : null}
+            {reference ? (
+              <Kv label={referenceLabel(payment.method)} value={reference} />
+            ) : null}
+            {bankReference && bankReference !== reference ? (
+              <Kv label="Bank reference" value={bankReference} />
+            ) : null}
+            {payment.unapplied_amount != null ? (
+              <Kv
+                label="Unapplied"
+                value={formatAmount(payment.unapplied_amount, payment.currency)}
+              />
+            ) : null}
+            {payment.journal_id ? (
               <ListRow
-                key={a.allocation_id}
-                icon="receipt"
-                title={`Open item ${a.open_item_id.slice(0, 8)}…`}
-                subtitle={`${a.kind} · ${a.accounting_date}`}
-                trailingTop={
-                  <MoneyText
-                    amount={a.amount}
-                    currency={a.currency ?? null}
-                    variant="small"
-                  />
+                icon="book"
+                title="Journal entry"
+                onPress={() =>
+                  router.push(`/journal/${payment.journal_id}` as never)
                 }
               />
-            ))}
-            {allocationsQ.isLoading ? <RowSkeleton /> : null}
-            {!allocationsQ.isLoading && allocations.length === 0 ? (
-              <NText variant="small" color={colors.textTertiary}>
-                No allocations on the settlement record.
-              </NText>
             ) : null}
           </CardShell>
+          {allocations.length > 0 ? (
+            <CardShell icon="receipt" title="What it settled">
+              {allocations.map((each) => (
+                <Kv
+                  key={each.allocation_id}
+                  label={[
+                    numbers.get(each.open_item_id) ?? "Bill",
+                    /revers/i.test(each.kind) ? "Reversed" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  value={formatAmount(each.amount, each.currency)}
+                />
+              ))}
+            </CardShell>
+          ) : null}
         </View>
-      ) : intentQ.error || paymentQ.error ? (
-        <NText variant="small" color={colors.dangerDefault}>
-          {(intentQ.error ?? paymentQ.error)?.message}
-        </NText>
-      ) : null}
+      )}
     </ScreenShell>
   );
 }

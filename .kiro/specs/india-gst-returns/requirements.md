@@ -158,7 +158,7 @@ Constraints that bind every requirement:
 
 7.5 WHEN a GSTR-3B is marked filed and no GSTR-1 filing record exists for the same period THEN the command SHALL require the explicit flag `gstr1_filed_elsewhere: true` and SHALL store it. (Owner decision 11.)
 
-7.6 A filed return's prepared versions, statement and review revisions SHALL stay readable unchanged. Later preparation for that period SHALL be refused with `period_filed`; corrections SHALL flow into later periods (requirements 2.3a and 2.4).
+7.6 A filed return's prepared versions, statement and review revisions SHALL stay readable unchanged. Later preparation for that period SHALL be refused with `period_filed`; corrections SHALL flow into later periods (requirements 2.3a and 2.4). A GSTR-2B statement MAY still be imported for a filed period: it changes nothing that was filed, and later returns read it (`several-gstins-and-late-credit.md` part B).
 
 ## 8. Settlement journal (C5: a settlement journal when tax is paid)
 

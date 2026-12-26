@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { AppState } from "react-native";
 import {
   DarkTheme,
   DefaultTheme,
@@ -18,8 +19,10 @@ import {
 } from "@finops/ui-native";
 import { StatusBar } from "expo-status-bar";
 
+import { AppLock } from "../components/app-lock";
 import { configureApiClient } from "../lib/api";
-import { restoreSession } from "../lib/auth";
+import { hydrateAppLock } from "../lib/app-lock";
+import { restoreSession, resumeSession } from "../lib/auth";
 import { hydrateWorkspace } from "../lib/workspace";
 import { bindWorkspaceCache, createAppQueryClient } from "../lib/query";
 
@@ -84,8 +87,17 @@ export default function RootLayout(): React.JSX.Element {
   useEffect(() => {
     void (async () => {
       await Promise.all([restoreSession(), hydrateWorkspace()]);
+      // After the session: only a signed-in app has anything to lock.
+      await hydrateAppLock();
       setReady(true);
     })();
+  }, []);
+
+  useEffect(() => {
+    const following = AppState.addEventListener("change", (next) => {
+      if (next === "active") void resumeSession();
+    });
+    return () => following.remove();
   }, []);
 
   if (!ready) {
@@ -98,12 +110,14 @@ export default function RootLayout(): React.JSX.Element {
         <ThemeProvider persister={themePersister}>
           <ThemedStatusBar />
           <QueryClientProvider client={client}>
-            <ThemedNavigation>
-              <Stack
-                screenOptions={{ headerShown: false, animation: "fade" }}
-              />
-            </ThemedNavigation>
-            <ToastHost />
+            <AppLock>
+              <ThemedNavigation>
+                <Stack
+                  screenOptions={{ headerShown: false, animation: "fade" }}
+                />
+              </ThemedNavigation>
+              <ToastHost />
+            </AppLock>
           </QueryClientProvider>
         </ThemeProvider>
       </SafeAreaProvider>

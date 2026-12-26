@@ -12,7 +12,22 @@ tauri-build = { version = "=2.7.3", features = [] }
 [dependencies]
 tauri = { version = "=2.12.4", features = [] }
 tauri-plugin-dialog = "=2.8.4"
+# The registered `ledgermind://` link the browser returns to after sign-in.
+tauri-plugin-deep-link = "=2.6.3"
+# One running app; on Windows and Linux it also hands that link to it.
+tauri-plugin-single-instance = { version = "=2.5.5", features = ["deep-link"] }
+tauri-plugin-updater = "=2.14.1"
+# The operating system's keychain. On Linux the Secret Service, spoken to in Rust
+# alone, so the build needs no extra system library.
+keyring = { version = "=3.6.3", default-features = false, features = [
+    "apple-native",
+    "windows-native",
+    "async-secret-service",
+    "async-io",
+    "crypto-rust",
+] }
 getrandom = "=0.3.4"
+base64 = "=0.22.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

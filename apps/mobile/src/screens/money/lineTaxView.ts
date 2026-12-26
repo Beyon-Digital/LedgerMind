@@ -22,6 +22,12 @@ import {
 import type { IconName } from "@finops/icons";
 
 import type { DocumentLine } from "./api";
+import {
+  creditView,
+  draftCharges,
+  type CreditView,
+  type TaxCharge,
+} from "../../lib/india-tax";
 
 /** The glyphs the shared icon set has for each source; the label beside it
  * says the same in words, so the icon is never the only signal. */
@@ -49,7 +55,8 @@ export interface LineTaxRow {
   /** The code, or "No tax code" / "No tax code yet" when the line carries none. */
   heading: string;
   rates: string;
-  /** The line's tax as the server's text. */
+  /** The line's tax as the server's text: what the supplier charges, or on a
+   * reverse-charge line what the business assesses on itself. */
   tax: string;
   source: { label: string; icon: IconName } | null;
   /** The reason a person gave for changing the books' answer. */
@@ -61,10 +68,14 @@ export interface LineTaxRow {
   /** What a person may pick for an unresolved line: the candidates, or the
    * active codes when determination offered none. Empty for other lines. */
   choices: CodeChoice[];
+  /** What becomes of a purchase line's GST, when the books say. */
+  credit?: CreditView;
 }
 
 export interface TaxView {
   rows: LineTaxRow[];
+  /** Reverse charge, TDS and TCS, where they apply. */
+  charges?: TaxCharge[];
   /** The place of supply in words with where it came from, India workspaces. */
   place: string | null;
   /** `Tax worked out for 19 Nov 2026`, when the workspace determines. */
@@ -116,6 +127,7 @@ function headingFor(tax: DraftTaxPreviewLine): string {
 export function taxView(
   lines: readonly DocumentLine[],
   preview: DraftTaxPreview,
+  currency = "",
 ): TaxView {
   const byLine = new Map(preview.lines.map((l) => [l.line_key, l]));
   const codeWords = codeWordsOf(preview);
@@ -126,13 +138,18 @@ export function taxView(
     if (!preview.tax.engaged && !tax.tax_code) continue;
     const source = taxSourceView(tax.tax_source);
     const unresolved = tax.tax_source === "UNRESOLVED";
+    const reverseCharge = tax.charge_basis === "REVERSE_CHARGE";
+    const credit = creditView(tax);
+    const rates = ratesInWords(tax.components);
     rows.push({
       lineId: line.line_id,
       ordinal: line.ordinal,
       description: line.description,
       heading: headingFor(tax),
-      rates: ratesInWords(tax.components),
-      tax: tax.tax,
+      rates: reverseCharge
+        ? [rates, "Reverse charge"].filter(Boolean).join(" · ")
+        : rates,
+      tax: reverseCharge ? (tax.self_assessed ?? tax.tax) : tax.tax,
       source: source
         ? { label: source.label, icon: SOURCE_ICONS[source.icon] }
         : null,
@@ -140,6 +157,7 @@ export function taxView(
       notes: notesFor(tax, codeWords),
       unresolved,
       choices: unresolved ? choicesFor(tax) : [],
+      ...(credit ? { credit } : {}),
     });
   }
   let place: string | null = null;
@@ -149,8 +167,10 @@ export function taxView(
       ? `Place of supply: ${where.words}, ${where.source}.`
       : `Place of supply: ${where.words}.`;
   }
+  const charges = draftCharges(preview, currency);
   return {
     rows,
+    ...(charges.length > 0 ? { charges } : {}),
     place,
     taxDate: preview.tax.engaged
       ? `Tax worked out for ${taxDateLabel(preview.tax.tax_date)}.`

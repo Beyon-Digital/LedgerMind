@@ -22,11 +22,15 @@ use crate::finance::workflow::types::ObservedFacts;
 use super::calc::{self, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
 use super::digest as digests;
 use super::error::DocumentError;
+use super::gst_facts;
+use super::input_credit;
 use super::issue_tax;
 use super::posting;
 use super::rows;
 use super::stamp::{self, LineTaxStamp};
+use super::tax_registration;
 use super::types::*;
+use super::withholding;
 use crate::tax::types::TaxCode;
 
 /// Everything the issue transition committed, for the receipt result.
@@ -121,7 +125,7 @@ fn snapshot_document(
         .zip(calc.lines.iter())
         .zip(stamps.iter())
         .map(|((l, c), s)| {
-            serde_json::json!({
+            let mut line = serde_json::json!({
                 "line_id": l.line_id.to_string(),
                 "ordinal": l.ordinal,
                 "description": l.description,
@@ -160,7 +164,27 @@ fn snapshot_document(
                     "account_number": t.account_number,
                     "tax_amount": t.tax_amount.to_string(),
                 })).collect::<Vec<_>>(),
-            })
+            });
+            // Reverse charge adds its facts; a supplier-charged line's
+            // snapshot is exactly what it always was.
+            if c.charge_basis == super::calc::ChargeBasis::ReverseCharge {
+                line["charge_basis"] = c.charge_basis.as_str().into();
+                line["self_assessed_amount"] = c.self_assessed.to_string().into();
+                for (component, calculated) in line["tax_components"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .zip(&c.components)
+                {
+                    component["offset_account_number"] =
+                        calculated.offset_account_number.clone().into();
+                }
+            }
+            // Likewise a purchase line whose credit was decided.
+            if let Some(credit) = &s.credit {
+                line["input_credit"] = credit.to_json();
+            }
+            line
         })
         .collect();
     serde_json::json!({
@@ -330,6 +354,7 @@ pub async fn issue_document(
     //     before a number is allocated, so a refused issue leaves only its
     //     failed receipt. Lines determined again freeze the issue-time facts.
     let issue_date = spec.issue_date.unwrap_or(spec.accounting_date);
+    issue_tax::hold_registrations(tx, &header, &lines).await?;
     let tax_check = issue_tax::verify_for_issue(tx, ctx, &header, &lines, &issue_date).await?;
     tax_check.apply(&mut lines);
 
@@ -388,6 +413,8 @@ pub async fn issue_document(
 
     // 4. Series — explicit spec id wins, then a pinned draft choice,
     //    then the single active series for (entity, kind).
+    //    A document of one GST registration never takes another's numbers.
+    let registration = tax_registration::issuing(tx, &header, &lines).await?;
     let series = match spec.series_id.or(header.series_id) {
         Some(id) => {
             let s = rows::get_series(tx, &entity_id, &id)
@@ -401,8 +428,9 @@ pub async fn issue_document(
             }
             s
         }
-        None => rows::resolve_active_series(tx, &entity_id, header.kind).await?,
+        None => rows::resolve_active_series(tx, &entity_id, header.kind, registration).await?,
     };
+    tax_registration::check_series(tx, header.kind, &series, registration).await?;
 
     // 5. Approval gate — bound digest is the intent with `approval_id`
     //    cleared (workflow::digest convention).
@@ -435,6 +463,11 @@ pub async fn issue_document(
     // 7. Recompute — the one calculator — then restate every line's
     //    computed columns while the parent is still DRAFT (guard).
     let (calc, codes) = recalculate(tx, &lines, &header).await?;
+    // Owner decision 19 (india-tax-depth): a supplier charges tax or the
+    // recipient self-assesses it, never both on one document.
+    if calc.mixes_charge_bases() {
+        return Err(DocumentError::forbidden("reverse_charge_mixed"));
+    }
     // The functional-currency conversion is pure, so it is computed once,
     // here: its component amounts are the book amounts stamped on the tax
     // rows and the very figures the journal posts. Its journal id is the
@@ -457,7 +490,7 @@ pub async fn issue_document(
         None => (header.currency.as_str(), &calc),
     };
     let item_facts = stamp::load_item_tax_facts(tx, &entity_id, &lines).await?;
-    let stamps: Vec<LineTaxStamp> = lines
+    let mut stamps: Vec<LineTaxStamp> = lines
         .iter()
         .zip(codes.iter())
         .map(|(line, code)| {
@@ -468,6 +501,15 @@ pub async fn issue_document(
             )
         })
         .collect();
+    let scheme = issue_tax::scheme_of(tx, &header, &lines, &stamps, &spec.accounting_date).await?;
+    issue_tax::refuse_composition_breach(&header, scheme, &calc, &stamps)?;
+    let credits =
+        input_credit::for_document(tx, &entity_id, &header, &lines, &stamps, scheme).await?;
+    input_credit::refuse_unusable_overrides(&lines, &credits)?;
+    input_credit::record_issue_audit(&header.header_id, &lines, &credits);
+    for (stamp, credit) in stamps.iter_mut().zip(credits) {
+        stamp.credit = credit;
+    }
     for (((line, cl), book_line), line_stamp) in lines
         .iter()
         .zip(calc.lines.iter())
@@ -518,6 +560,7 @@ pub async fn issue_document(
                 line_stamp,
                 &book_comp.tax_amount,
                 book_currency,
+                cl.charge_basis,
             )
             .await?;
         }
@@ -667,6 +710,21 @@ pub async fn issue_document(
 
     // 11. Post-issue artifacts: settlement schedule + fulfillment row +
     //     correction linkage. All same-transaction.
+    //     An invoice that collects income tax is owed with it.
+    let collected = withholding::assess_collection(
+        tx,
+        &entity_id,
+        &header,
+        calc.net_total,
+        calc.gross_total,
+        &spec.accounting_date,
+        true,
+    )
+    .await?;
+    let due = calc.gross_total
+        + collected
+            .as_ref()
+            .map_or(Decimal::ZERO, |c| c.determination.amount);
     if header.kind.posts() {
         let (due_date, early_pct, early_before) = resolve_terms(tx, &header, &issue_date).await?;
         rows::insert_schedule(
@@ -675,7 +733,7 @@ pub async fn issue_document(
             &header.header_id,
             1,
             &due_date,
-            &calc.gross_total,
+            &due,
             early_pct.as_ref(),
             early_before.as_ref(),
         )
@@ -720,6 +778,9 @@ pub async fn issue_document(
             spec,
         )
         .await?;
+        if let Some(collected) = &collected {
+            withholding::on_invoice_issued(tx, inv, &refreshed, collected).await?;
+        }
     }
 
     // 13. AP materialization — payable open item (BILL) / debit-note
@@ -741,6 +802,48 @@ pub async fn issue_document(
             spec,
         )
         .await?;
+        // 13a. The income tax the bill withholds settles part of that item.
+        if header.kind == DocumentKind::Bill {
+            withholding::on_bill_issued(tx, ctx, inv, &refreshed).await?;
+        }
+    }
+
+    // 13b. What a GST return or export will need to know about it.
+    gst_facts::write_at_issue(
+        tx,
+        &entity_id,
+        &inv.command_id,
+        &header,
+        &lines,
+        &stamps,
+        &calc,
+        scheme,
+    )
+    .await?;
+
+    // 14. Who the document is from and to, frozen beside the snapshot.
+    if crate::finance::documents_out::presentation::KINDS.contains(&header.kind.as_str()) {
+        crate::finance::documents_out::presentation::capture_at_issue(
+            tx,
+            &entity_id,
+            &header.header_id,
+            &inv.command_id,
+        )
+        .await
+        .map_err(DocumentError::storage)?;
+        // A customer must never be asked for less, or more, than is due.
+        if collected
+            .as_ref()
+            .is_some_and(|c| !c.determination.amount.is_zero())
+        {
+            crate::finance::documents_out::load::require_shown_due(
+                tx,
+                &entity_id,
+                &header.header_id,
+                &due,
+            )
+            .await?;
+        }
     }
 
     issue_tax::record_issue_audit(&header.header_id, &lines, ctx.principal().kind_str());

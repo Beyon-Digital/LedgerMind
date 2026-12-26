@@ -13,18 +13,21 @@
 
 import {
   ApiError,
-  commandIdempotencyKey,
   financeV2Api,
+  loadPayingAccounts,
   requestJson,
   unwrapV2Read,
   type CallOptions,
   type CommandReceipt,
   type JsonRecord,
   type JsonValue,
+  type OwnBankAccount,
+  type PaidBy,
 } from "@finops/api-client";
 
-import { activeTenantId } from "../../lib/active-workspace";
+import type { Attempt } from "../../lib/attempt";
 import { routeCommandError } from "../common/RecoveryPages";
+import { WIRE_WAY } from "../paying/paymentWords";
 
 // ---------------------------------------------------------------------------
 // Wire row types (mirroring api/v2/rows.rs RowJson shapes)
@@ -40,7 +43,8 @@ export interface PaymentIntent {
   party_id: string;
   book_id: string;
   currency: string;
-  beneficiary_id: string;
+  /** Null only for a payment made by hand. */
+  beneficiary_id: string | null;
   beneficiary_revision: number | null;
   funding_account_id: string;
   value_date: string;
@@ -52,6 +56,9 @@ export interface PaymentIntent {
   effect_id: string | null;
   payment_id: string | null;
   lifecycle: string;
+  /** By hand only: how it was paid, and the person's own reference. */
+  paid_by?: string | null;
+  paid_reference?: string | null;
   event_seq: number;
   row_version: number;
 }
@@ -68,6 +75,9 @@ export interface PaymentRecord {
   funding_account_id: string | null;
   source_ref: string | null;
   channel: string;
+  /** How it moved and the person's own reference, never our own codes or ids. */
+  method?: string | null;
+  reference?: string | null;
   provider_ref: string | null;
   provider_status: string | null;
   settlement_side: string | null;
@@ -304,6 +314,19 @@ export function listOpenItems(
   );
 }
 
+/** `payables/get_open_item` — one bill's payable, for its number. */
+export function getOpenItem(
+  openItemId: string,
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<OpenItem | null> {
+  return readFound<OpenItem>(
+    "/api/v2/finance/reads/payables/get_open_item",
+    { open_item_id: openItemId },
+    bookId ? { ...options, headers: { "x-book-id": bookId, ...options.headers } } : options,
+  );
+}
+
 /** `commercial/list_contacts` — kind "VENDOR"|"CUSTOMER" — vendor picklist
  * for payment-prepare. */
 export function listContacts(
@@ -334,18 +357,24 @@ export function listSettlementAllocations(
 /** `treasury/list_cash_accounts` — ledger↔bank mappings for the active book
  * (funding_account_id candidates for payments.prepare; bank_account_id for
  * recon sessions). Book scope binds through `x-book-id` — the read 403s
- * `book_required` without it. Requires `audit:read` — a principal without it
- * gets an honest capability error, not a fabricated list. */
+ * `book_required` without it. The workspace's own bank accounts are listed
+ * too: most workspaces declare none. */
 export async function listCashAccounts(
   bookId: string | null = null,
   options: CallOptions = {},
 ): Promise<CashAccountRow[]> {
-  const res = await readPath<{ cash_accounts?: CashAccountRow[] }>(
-    "/api/v2/finance/reads/treasury/list_cash_accounts",
-    {},
-    bookId ? { ...options, headers: { "x-book-id": bookId, ...options.headers } } : options,
+  return loadPayingAccounts<CashAccountRow>(
+    readPath<{ cash_accounts?: CashAccountRow[] }>(
+      "/api/v2/finance/reads/treasury/list_cash_accounts",
+      {},
+      bookId ? { ...options, headers: { "x-book-id": bookId, ...options.headers } } : options,
+    ),
+    readPath<{ items?: OwnBankAccount[] }>(
+      "/api/v2/finance/reads/banking/list_accounts",
+      {},
+      options,
+    ),
   );
-  return res.cash_accounts ?? [];
 }
 
 // ---------------------------------------------------------------------------
@@ -370,16 +399,26 @@ export interface RunCommandOpts extends CallOptions {
   back?: string;
 }
 
-/** Run one v2 command with the content-derived idempotency key and
+/** Run one v2 command under the screen's own idempotency key, with
  * disconnect recovery. PERIOD_CLOSED/OUTCOME_UNKNOWN route to the shared
  * recovery screens; every other failure rethrows for the caller to render
  * verbatim. */
 export async function runV2Command(
   operation: string,
   payload: JsonRecord,
+  /** The screen's own `Attempt`: the same payment prepared twice is two. */
+  attempt: Attempt,
   opts: RunCommandOpts = {},
 ): Promise<CommandOutcome> {
-  const key = commandIdempotencyKey(`${operation}:${activeTenantId() ?? "default"}`, payload);
+  return attempt.hold({ operation, payload }, (key) => sendUnder(operation, payload, key, opts));
+}
+
+async function sendUnder(
+  operation: string,
+  payload: JsonRecord,
+  key: string,
+  opts: RunCommandOpts,
+): Promise<CommandOutcome> {
   const headers = opts.bookId ? { "x-book-id": opts.bookId } : undefined;
   try {
     const res = await financeV2Api.commandWithRecovery(operation, payload, key, {
@@ -402,20 +441,28 @@ export function preparePayload(input: {
   party_id: string;
   book_id: string;
   targets: PaymentTarget[];
-  beneficiary_id: string;
   funding_account_id: string;
   value_date: string;
-  connector: "SANDBOX" | "LIVE";
+  /** Who a bank file pays, or how it is paid by hand: never both. */
+  pay:
+    | { way: "file"; beneficiary_id: string }
+    | { way: "self"; paid_by: PaidBy; paid_reference: string | null };
   ttl_secs?: number | null;
 }): JsonRecord {
+  const { pay } = input;
   return {
     party_id: input.party_id,
     book_id: input.book_id,
     targets: input.targets.map((t) => ({ open_item_id: t.open_item_id, amount: t.amount })),
-    beneficiary_id: input.beneficiary_id,
     funding_account_id: input.funding_account_id,
     value_date: input.value_date,
-    connector: input.connector,
+    connector: WIRE_WAY[pay.way],
+    ...(pay.way === "file"
+      ? { beneficiary_id: pay.beneficiary_id }
+      : {
+          paid_by: pay.paid_by,
+          ...(pay.paid_reference ? { paid_reference: pay.paid_reference } : {}),
+        }),
     ttl_secs: input.ttl_secs ?? null,
   };
 }
@@ -432,12 +479,19 @@ export function releasePayload(
   intentId: string,
   bookId: string,
   accountingDate: string,
+  /** Given once, for a payment that has none yet. */
+  reference: string | null = null,
 ): JsonRecord {
-  return { intent_id: intentId, book_id: bookId, accounting_date: accountingDate };
+  return {
+    intent_id: intentId,
+    book_id: bookId,
+    accounting_date: accountingDate,
+    ...(reference ? { paid_reference: reference } : {}),
+  };
 }
 
 /** Intent lifecycle → where the record sits in the three-role flow. */
-export type IntentStage = "prepared" | "approved" | "released" | "parked" | "closed";
+export type IntentStage = "prepared" | "approved" | "filed" | "released" | "parked" | "closed";
 
 export function intentStage(lifecycle: string | null | undefined): IntentStage {
   switch (lifecycle) {
@@ -445,32 +499,15 @@ export function intentStage(lifecycle: string | null | undefined): IntentStage {
       return "prepared";
     case "APPROVED":
       return "approved";
+    case "RELEASED_TO_FILE":
+      return "filed";
     case "RELEASED_SANDBOX":
+    case "PAID":
       return "released";
     case "RELEASE_DISABLED":
       return "parked";
     default:
-      return "closed"; // REJECTED / CANCELLED / unknown
-  }
-}
-
-/** Human label for the intent lifecycle — workspace badges. */
-export function lifecycleLabel(lifecycle: string | null | undefined): string {
-  switch (lifecycle) {
-    case "PREPARED":
-      return "Awaiting approval";
-    case "APPROVED":
-      return "Approved — ready to release";
-    case "RELEASED_SANDBOX":
-      return "Released";
-    case "RELEASE_DISABLED":
-      return "Release unavailable";
-    case "REJECTED":
-      return "Rejected";
-    case "CANCELLED":
-      return "Cancelled";
-    default:
-      return lifecycle ?? "Unknown";
+      return "closed"; // REJECTED / CANCELLED / FILE_RETURNED / unknown
   }
 }
 

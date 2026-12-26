@@ -8,6 +8,7 @@ import {
   FormField,
   NText,
   TextField,
+  Checkbox,
 } from "@finops/ui-native";
 import {
   parseStatement,
@@ -317,16 +318,15 @@ export function StatementReviewNative({
                 </>
               )}
               {format === "TEXT" && (
-                <Button
-                  variant="secondary"
+                <Checkbox
                   disabled={busy}
-                  onPress={() => {
-                    setTextTable(!textTable);
+                  checked={textTable}
+                  onCheckedChange={(checked) => {
+                    setTextTable(checked);
                     reset();
                   }}
-                >
-                  {textTable ? "✓ " : ""}Text has a table heading row
-                </Button>
+                  label="Text has a table heading row"
+                />
               )}
               {!spreadsheet && (format === "CSV" || textTable) && (
                 <>

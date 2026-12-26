@@ -1,4 +1,5 @@
-import { runtimeConfig } from "./runtime-config";
+import { desktop } from "./desktop";
+import { isLocalRuntime, runtimeConfig } from "./runtime-config";
 import { navigate } from "./router";
 import { validateOAuthCallback } from "./oauth-token-contract";
 import { protect, unprotect } from "./session-vault";
@@ -81,6 +82,23 @@ function encode(bytes: ArrayBuffer): string {
     .replaceAll("=", "");
 }
 
+/** The desktop app's own link when the sign-in goes through the person's
+ * browser. On this computer it always does: the page's address changes with the
+ * port, so the sign-in service could never know it. */
+function browserLink(): string | null {
+  const link = desktop.info()?.signIn;
+  return link && (isLocalRuntime() || runtimeConfig().desktopSignIn) ? link : null;
+}
+
+/** Whether a sign-in leaves this page where it is and goes on in the browser. */
+export function signsInWithBrowser(): boolean {
+  return browserLink() !== null;
+}
+
+function redirectUri(): string {
+  return browserLink() ?? `${window.location.origin}/auth/callback`;
+}
+
 async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
   const config = runtimeConfig();
   if (!authConfigured())
@@ -103,7 +121,7 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
   const params = new URLSearchParams({
     response_type: "code",
     client_id: config.authClientId,
-    redirect_uri: `${window.location.origin}/auth/callback`,
+    redirect_uri: redirectUri(),
     scope:
       "openid profile email ledger:read ledger:write tax:read tax:write media:read media:write workspace:read workspace:write invoice:approve copilot:write",
     code_challenge: challenge,
@@ -222,7 +240,7 @@ async function exchangeToken(code: string, verifier: string): Promise<OAuthToken
     client_id: config.authClientId,
     code,
     code_verifier: verifier,
-    redirect_uri: `${window.location.origin}/auth/callback`,
+    redirect_uri: redirectUri(),
     resource: config.authAudience,
   });
   const controller = new AbortController();
@@ -258,20 +276,19 @@ async function exchangeToken(code: string, verifier: string): Promise<OAuthToken
   }
 }
 
-/** Exchange the callback code and register the token with the local core
- * (`POST /api/v1/local/cloud/connect`). The API bearer token is untouched —
- * it stays the local session token. */
+/** Hand the callback's code to the local runtime, which exchanges it, keeps the
+ * tokens and renews them (`POST /api/v1/local/cloud/sign-in`): they never reach
+ * this page. The API bearer token is untouched; it stays the local session's. */
 export async function completeCloudConnect(code: string, verifier: string): Promise<void> {
-  const { access_token: token, refresh_token, expires_in } = await exchangeToken(code, verifier);
+  const redirect_uri = redirectUri();
   clearAuthorization();
-  const response = await fetch("/api/v1/local/cloud/connect", {
+  const response = await fetch("/api/v1/local/cloud/sign-in", {
     method: "POST",
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${readAccessToken() ?? ""}`,
     },
-    // The local runtime renews the sign-in itself, so it needs both.
-    body: JSON.stringify({ token, refresh_token, expires_in }),
+    body: JSON.stringify({ code, code_verifier: verifier, redirect_uri }),
   });
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };

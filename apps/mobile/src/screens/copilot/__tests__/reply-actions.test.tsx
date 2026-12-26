@@ -190,7 +190,7 @@ it("streams a retry in place of the answer it replaces", async () => {
   const view = mount();
   fireEvent.press(await screen.findByRole("button", { name: "Retry" }));
   await waitFor(() =>
-    expect(screen.queryByText("Three bills are due.")).toBeNull(),
+    expect(screen.queryByText("Three bills are due.") === null).toBe(true),
   );
   expect(mockApi.retryRun).toHaveBeenCalledWith("run-1");
   expect(screen.getByText("Stop")).toBeTruthy();

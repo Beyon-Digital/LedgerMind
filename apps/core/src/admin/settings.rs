@@ -23,21 +23,38 @@ use super::{
     auth::AdminPrincipal,
     crypto::{self, SecretBox, SecretString},
     error::AdminError,
-    providers, registry, sql, validate, AdminJson,
+    providers,
+    reason::{self, noted, OptionalReason},
+    registry, sql, validate, AdminJson,
 };
-use crate::{db::DbRegistry, AppState};
+use crate::{ai_records, copilot::metering, db::DbRegistry, AppState};
 
 pub const RELAY: &str = "relay";
 pub const BILLING_SERVICE: &str = "billing_service";
 pub const WEB_SEARCH: &str = "web_search";
 pub const MAIL_GATEWAY: &str = "mail_gateway";
+/// AI credit settings: `signup_grant` and `min_reserve` (decimal strings) and
+/// `enforce` (true or false). Each field set here wins over its environment
+/// variable (`AI_CREDITS_SIGNUP_GRANT`, `AI_CREDITS_MIN_RESERVE`,
+/// `AI_CREDITS_ENFORCE`); a field left out keeps the environment's value.
+pub const CREDITS: &str = "credits";
+
+/// Whether AI calls are recorded and for how long: `mode` (`required`,
+/// `when_possible` or `off`), `retention_days` and `min_retention_days`, the
+/// shortest period a workspace may choose. See [`crate::ai_records`].
+pub const AI_RECORDS: &str = "ai_records";
+/// Content checks of AI calls. It has routes of its own
+/// ([`super::moderation`]) and is not in the list below.
+pub const MODERATION: &str = "moderation";
 
 /// Every setting there is, and whether it takes a secret.
-const KNOWN: [(&str, bool); 4] = [
+const KNOWN: [(&str, bool); 6] = [
     (RELAY, false),
     (BILLING_SERVICE, true),
     (WEB_SEARCH, true),
     (MAIL_GATEWAY, true),
+    (CREDITS, false),
+    (AI_RECORDS, false),
 ];
 
 /// A stored setting, its secret opened.
@@ -92,6 +109,33 @@ fn check(key: &str, value: &Map<String, JsonValue>) -> Result<(), AdminError> {
                     ));
                 }
             }
+            (RELAY, "model_map") => check_model_map(content)?,
+            (CREDITS, "signup_grant" | "min_reserve") => {
+                // A decimal string only: a JSON number could carry a float.
+                let raw = content.as_str().ok_or_else(|| {
+                    AdminError::invalid(format!("{field} must be a decimal string such as \"100\""))
+                })?;
+                metering::parse_credit_amount(field, raw).map_err(AdminError::invalid)?;
+            }
+            (AI_RECORDS, "mode") => {
+                if content.as_str().and_then(ai_records::Mode::parse).is_none() {
+                    return Err(AdminError::invalid(
+                        "mode must be required, when_possible or off",
+                    ));
+                }
+            }
+            (AI_RECORDS, "retention_days" | "min_retention_days") => {
+                whole(
+                    field,
+                    content,
+                    ai_records::MAX_RETENTION_DAYS.unsigned_abs(),
+                )?;
+            }
+            (CREDITS, "enforce") => {
+                if !content.is_boolean() {
+                    return Err(AdminError::invalid("enforce must be true or false"));
+                }
+            }
             (BILLING_SERVICE | MAIL_GATEWAY, "url") => {
                 providers::validate_endpoint(content.as_str().unwrap_or_default())?;
             }
@@ -103,10 +147,47 @@ fn check(key: &str, value: &Map<String, JsonValue>) -> Result<(), AdminError> {
             _ => return Err(AdminError::invalid(format!("unknown field {field}"))),
         }
     }
+    if key == AI_RECORDS {
+        let days = |field: &str, default: i64| {
+            value
+                .get(field)
+                .and_then(JsonValue::as_i64)
+                .unwrap_or(default)
+        };
+        let kept = days("retention_days", ai_records::DEFAULT_RETENTION_DAYS);
+        let least = days("min_retention_days", ai_records::DEFAULT_MIN_RETENTION_DAYS);
+        if kept < least {
+            return Err(AdminError::invalid(format!(
+                "retention_days ({kept}) must not be below min_retention_days ({least})"
+            )));
+        }
+    }
     if matches!(key, BILLING_SERVICE | MAIL_GATEWAY) && !value.contains_key("url") {
         return Err(AdminError::invalid("url is required"));
     }
     Ok(())
+}
+
+/// The relay's `model_map`: allowed name to the upstream model it runs on.
+fn check_model_map(content: &JsonValue) -> Result<(), AdminError> {
+    let usable = |text: &str| {
+        !text.is_empty()
+            && text.chars().count() <= 127
+            && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+    };
+    let ok = content.as_object().is_some_and(|map| {
+        map.len() <= 20
+            && map
+                .iter()
+                .all(|(name, model)| usable(name) && model.as_str().is_some_and(usable))
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(AdminError::invalid(
+            "model_map must map at most 20 model names to upstream model ids",
+        ))
+    }
 }
 
 fn open(key: &str, row: &sea_orm::QueryResult) -> Result<Setting, AdminError> {
@@ -161,7 +242,7 @@ pub fn cached(key: &str) -> Option<Arc<Setting>> {
 /// Re-read every setting; a failed read keeps what was held.
 pub async fn refresh_cache(registry: &DbRegistry) {
     let mut fresh = HashMap::new();
-    for (key, _) in KNOWN {
+    for key in KNOWN.iter().map(|(key, _)| *key).chain([MODERATION]) {
         match load(registry, key).await {
             Ok(Some(setting)) => {
                 fresh.insert(key.to_string(), Arc::new(setting));
@@ -229,19 +310,80 @@ async fn view<C: ConnectionTrait>(conn: &C, key: &str) -> Result<JsonValue, Admi
         .await?;
     let takes = takes_secret(key)?;
     let Some(row) = row else {
-        return Ok(json!({"key": key, "value": null, "takes_secret": takes,
-                         "has_secret": false, "secret_hint": null, "updated_at": null}));
+        let mut view = json!({"key": key, "value": null, "takes_secret": takes,
+                              "has_secret": false, "secret_hint": null, "updated_at": null,
+                              "environment_set": in_environment(key)});
+        add_effective(key, &mut view);
+        return Ok(view);
     };
     let raw: String = sql::get(&row, "value")?;
     let updated: DateTime<Utc> = sql::get(&row, "updated_at")?;
-    Ok(json!({
+    let mut view = json!({
         "key": key,
         "value": serde_json::from_str::<JsonValue>(&raw).unwrap_or(JsonValue::Null),
         "takes_secret": takes,
         "has_secret": sql::get::<bool>(&row, "has_secret")?,
         "secret_hint": sql::get::<Option<String>>(&row, "secret_hint")?,
         "updated_at": crate::render::format_utc_isoformat(updated),
-    }))
+        "environment_set": in_environment(key),
+    });
+    add_effective(key, &mut view);
+    Ok(view)
+}
+
+/// Whether this process's environment supplies anything for the setting: what
+/// applies while nothing is stored. A yes or no, never the value.
+fn in_environment(key: &str) -> bool {
+    let names: &[&str] = match key {
+        RELAY => &[
+            "RELAY_PROVIDER_CODE",
+            "RELAY_MODEL_ALLOWLIST",
+            "RELAY_UPSTREAM_BASE_URL",
+            "RELAY_UPSTREAM_API_KEY",
+            "RELAY_UPSTREAM_MODEL",
+            "RELAY_MAX_TOKENS",
+            "RELAY_RATE_PER_MIN",
+            "RELAY_CONCURRENCY",
+        ],
+        BILLING_SERVICE => &["BILLING_SERVICE_URL"],
+        WEB_SEARCH => &["WEB_SEARCH_PROVIDER", "BRAVE_SEARCH_API_KEY"],
+        MAIL_GATEWAY => &["MAIL_GATEWAY_URL"],
+        CREDITS => &[
+            metering::SIGNUP_GRANT_ENV,
+            metering::ENFORCE_ENV,
+            metering::MIN_RESERVE_ENV,
+        ],
+        _ => &[],
+    };
+    names
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+}
+
+/// The credit settings as they apply (stored value, else environment, else
+/// default), so a console can show what is in force when a field is not set.
+fn add_effective(key: &str, view: &mut JsonValue) {
+    let stored = view.get("value").filter(|value| value.is_object()).cloned();
+    if key == AI_RECORDS {
+        let choice = ai_records::choice_from(stored.as_ref());
+        let policy = ai_records::policy(choice.mode, ai_records::key_state());
+        view["effective"] = json!({
+            "recording": policy.as_str(),
+            "retention_days": choice.retention_days,
+            "min_retention_days": choice.min_retention_days,
+        });
+        return;
+    }
+    if key != CREDITS {
+        return;
+    }
+    let effective =
+        metering::resolve_credit_settings(stored.as_ref(), &metering::CreditEnv::read());
+    view["effective"] = json!({
+        "signup_grant": metering::format_credits(&effective.signup_grant),
+        "enforce": effective.enforce,
+        "min_reserve": metering::format_credits(&effective.min_reserve),
+    });
 }
 
 /// `GET /settings`
@@ -254,7 +396,12 @@ pub async fn list(
     for (key, _) in KNOWN {
         items.push(view(&registry.catalog, key).await?);
     }
-    Ok(Json(json!({ "items": items })))
+    // Without a usable key no secret can be stored or read.
+    let secrets_key = json!({
+        "set": std::env::var(crypto::SECRETS_KEY_ENV).is_ok_and(|v| !v.trim().is_empty()),
+        "usable": SecretBox::from_env().is_ok(),
+    });
+    Ok(Json(json!({ "items": items, "secrets_key": secrets_key })))
 }
 
 #[derive(Deserialize)]
@@ -266,6 +413,9 @@ pub struct Change {
     secret: Option<String>,
     #[serde(default)]
     clear_secret: bool,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `PUT /settings/{key}`
@@ -277,6 +427,7 @@ pub async fn put(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let takes = takes_secret(&key)?;
+    let reason = reason::clean(body.reason.as_deref())?;
     check(&key, &body.value)?;
     let secret = body.secret.as_deref().map(str::trim);
     if (secret.is_some() || body.clear_secret) && !takes {
@@ -331,7 +482,10 @@ pub async fn put(
         "setting.update",
         "setting",
         &key,
-        json!({ "value": value, "credential_changed": replace }),
+        noted(
+            json!({ "value": value, "credential_changed": replace }),
+            &reason,
+        ),
     )
     .await?;
     tx.commit().await?;
@@ -344,6 +498,7 @@ pub async fn remove(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(key): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     takes_secret(&key)?;
@@ -353,8 +508,62 @@ pub async fn remove(
         vec![Value::from(key.clone())],
     ))
     .await?;
-    audit::record(&tx, &admin, "setting.delete", "setting", &key, json!({})).await?;
+    audit::record(
+        &tx,
+        &admin,
+        "setting.delete",
+        "setting",
+        &key,
+        noted(json!({}), &reason),
+    )
+    .await?;
     tx.commit().await?;
     refresh_cache(registry).await;
     Ok(Json(view(&registry.catalog, &key).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verdict(key: &str, value: JsonValue) -> bool {
+        check(key, value.as_object().unwrap()).is_ok()
+    }
+
+    #[test]
+    fn credit_settings_take_decimal_strings_and_a_real_boolean() {
+        assert!(verdict(
+            CREDITS,
+            json!({"signup_grant": "250.5", "min_reserve": "0", "enforce": false})
+        ));
+        assert!(verdict(CREDITS, json!({})));
+        for bad in [
+            json!({"signup_grant": 100}),
+            json!({"signup_grant": "-1"}),
+            json!({"signup_grant": "1e3"}),
+            json!({"min_reserve": "0.0000001"}),
+            json!({"min_reserve": "999999999999999"}),
+            json!({"enforce": "off"}),
+            json!({"unknown": 1}),
+        ] {
+            assert!(!verdict(CREDITS, bad.clone()), "{bad}");
+        }
+        assert!(matches!(takes_secret(CREDITS), Ok(false)));
+    }
+
+    #[test]
+    fn the_relay_model_map_names_models() {
+        assert!(verdict(
+            RELAY,
+            json!({"model_map": {"ledgermind-copilot": "gpt-5"}})
+        ));
+        for bad in [
+            json!({"model_map": ["a"]}),
+            json!({"model_map": {"a": 1}}),
+            json!({"model_map": {"a": "has space"}}),
+            json!({"model_map": {"": "b"}}),
+        ] {
+            assert!(!verdict(RELAY, bad.clone()), "{bad}");
+        }
+    }
 }

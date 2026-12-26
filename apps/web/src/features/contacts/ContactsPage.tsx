@@ -16,6 +16,7 @@ import {
 } from "@finops/ui";
 import { Disclosure } from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
+import { useAttempt } from "../../lib/attempt";
 import { activeTenantId } from "../../lib/active-workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { accountingApi, type Contact } from "../../lib/accounting-api";
@@ -62,8 +63,14 @@ function ContactEditor({
       ),
   });
   const queryClient = useQueryClient();
+  const attempt = useAttempt("commercial.party.create");
   const save = useMutation({
-    mutationFn: () => accountingApi.createContact({ kind, name, email, phone, notes }),
+    mutationFn: () => {
+      const spec = { kind, name, email, phone, notes };
+      return attempt.run<{ party_id?: string } | null>(spec, (key) =>
+        accountingApi.createContact(spec, key),
+      );
+    },
     onSuccess: () =>
       queryClient.invalidateQueries({
         queryKey: workspaceKeys.contacts(activeTenantId() ?? "default"),
@@ -74,8 +81,7 @@ function ContactEditor({
     setError("");
     try {
       const result = await save.mutateAsync();
-      const created = (result.receipt?.result as { party_id?: string } | null | undefined)
-        ?.party_id;
+      const created = result?.party_id;
       onClose();
       if (created) navigate(recordHref(kind, created));
     } catch (reason) {
@@ -178,12 +184,19 @@ export function ContactsPage({
     staleTime: stale.accounts,
     queryFn: ({ signal }) => accountingApi.contacts({ kind, signal }),
   });
+  const status = useAttempt("commercial.party.update");
   const deactivate = useMutation({
-    mutationFn: (contact: Contact) => accountingApi.deactivateContact(contact),
+    mutationFn: (contact: Contact) =>
+      status.run([contact.party_id, contact.row_version, false], (key) =>
+        accountingApi.deactivateContact(contact, key),
+      ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: workspaceKeys.contacts(tenant) }),
   });
   const reactivate = useMutation({
-    mutationFn: (contact: Contact) => accountingApi.updateContact(contact, { is_active: true }),
+    mutationFn: (contact: Contact) =>
+      status.run([contact.party_id, contact.row_version, true], (key) =>
+        accountingApi.updateContact(contact, { is_active: true }, key),
+      ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: workspaceKeys.contacts(tenant) }),
   });
   const contacts = (contactsQuery.data?.contacts ?? []).filter(

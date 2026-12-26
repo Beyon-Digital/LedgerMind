@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   Badge,
@@ -22,11 +22,14 @@ import {
   type DocumentLine,
 } from "@finops/api-client";
 import { PayeePicker } from "../suite/PayeePicker";
+import { DraftTaxPanel, draftNeedsTaxReview } from "../suite/DraftTaxPanel";
+import { describeTaxRefusal } from "../suite/lineTax";
 import { useDocumentExtraction } from "./useDocumentExtraction";
 import { DocumentSource } from "./DocumentSource";
 import { StatementReview } from "./StatementReview";
 import { SectionCard } from "../money-in/shared";
 import { documentTypeIcon } from "./rowIcons";
+import { useViewport } from "../../app/viewport";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
@@ -184,6 +187,7 @@ function DocumentReviewBody({
   evidenceId: string;
   tenant: string;
 }): React.JSX.Element {
+  const { compact } = useViewport();
   const book = usePrimaryBook();
   const object = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "money-out", "evidence", evidenceId],
@@ -225,6 +229,10 @@ function DocumentReviewBody({
   const [busy, setBusy] = useState(false);
   const [assistWithAi, setAssistWithAi] = useState(false);
   const [notice, setNotice] = useState("");
+  const queryClient = useQueryClient();
+  const taxSeen = useRef<string | null>(null);
+  /** The saved draft whose tax is open before it is registered. */
+  const [taxOf, setTaxOf] = useState<string | null>(null);
   const dirty = useRef(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -439,6 +447,15 @@ function DocumentReviewBody({
       };
       setDraft(prepared);
       window.localStorage.setItem(draftKey(evidenceId, tenant), JSON.stringify(prepared));
+      // GST that would go to cost is seen before the bill is registered.
+      if (taxSeen.current !== headerId) {
+        const look = await draftNeedsTaxReview(queryClient, tenant, headerId);
+        taxSeen.current = headerId;
+        if (look) {
+          setTaxOf(headerId);
+          return;
+        }
+      }
       const registration = await registerBill(
         {
           header_id: headerId,
@@ -478,7 +495,10 @@ function DocumentReviewBody({
         payload?.bill?.duplicate_state === "SUSPECT";
       navigate(suspect ? `/app/money/bills/${billId}/duplicate` : `/app/money/bills/${billId}`);
     } catch (reason) {
-      setNotice(queryError(reason));
+      const refusal = describeTaxRefusal(reason instanceof Error ? reason.message : null, {
+        action: "register",
+      });
+      setNotice(refusal?.sentence ?? queryError(reason));
     } finally {
       setBusy(false);
     }
@@ -504,9 +524,14 @@ function DocumentReviewBody({
       <PageHeader
         title="Check extracted details"
         actions={
-          savedAt ? <Badge tone="neutral">{`Saved on this device · ${savedAt}`}</Badge> : undefined
+          savedAt && !compact ? (
+            <Badge tone="neutral">{`Saved on this device · ${savedAt}`}</Badge>
+          ) : undefined
         }
       />
+      {savedAt && compact ? (
+        <p className="text-sm text-text-2">{`Saved on this device · ${savedAt}`}</p>
+      ) : null}
       {notice || extraction.error ? (
         <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
           <Text variant="small" color="primary">
@@ -805,23 +830,34 @@ function DocumentReviewBody({
                 source={sourceRun ? { runId: sourceRun.run_id, fields: sourceFields } : undefined}
               />
             ) : isBill ? (
-              <section aria-label="Register bill" className="lm-sticky-cta flex flex-col gap-2">
-                {missingBook ? <ErrorState title="No active book" /> : null}
-                {draft.header_id ? (
-                  <Text variant="small" role="status">
-                    Draft bill saved
-                  </Text>
+              <>
+                {taxOf && taxOf === draft.header_id ? (
+                  <DraftTaxPanel
+                    tenant={tenant}
+                    headerId={taxOf}
+                    reviewing={!notice && !busy}
+                    words="Check the tax, then finish the bill."
+                    onChanged={() => setNotice("")}
+                  />
                 ) : null}
-                {draft.line_items?.length &&
-                !billLinesMatchTotal(draft.line_items, draft.declared_total) ? (
-                  <Text variant="small" role="alert">
-                    Line totals must equal the declared total.
-                  </Text>
-                ) : null}
-                <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
-                  {draft.header_id ? "Finish bill registration" : "Confirm details"}
-                </Button>
-              </section>
+                <section aria-label="Register bill" className="lm-sticky-cta flex flex-col gap-2">
+                  {missingBook ? <ErrorState title="No active book" /> : null}
+                  {draft.header_id ? (
+                    <Text variant="small" role="status">
+                      Draft bill saved
+                    </Text>
+                  ) : null}
+                  {draft.line_items?.length &&
+                  !billLinesMatchTotal(draft.line_items, draft.declared_total) ? (
+                    <Text variant="small" role="alert">
+                      Line totals must equal the declared total.
+                    </Text>
+                  ) : null}
+                  <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
+                    {draft.header_id ? "Finish bill registration" : "Confirm details"}
+                  </Button>
+                </section>
+              </>
             ) : (
               <SectionCard icon="success" title="Document saved">
                 <Button variant="secondary" onClick={() => navigate("/app/money/evidence")}>

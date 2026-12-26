@@ -76,11 +76,18 @@ toolchain:
   `MEDIA_STORAGE_ROOT`, `MEDIA_CONTAINER` (default `media`),
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Optional: `FINANCE_SECRETS_KEY` (32-byte base64) enables the bank-detail
-  vault (`commercial.bank_detail.store`); unset, storing fails closed.
+  vault (`commercial.bank_detail.store`, `banking.account.store_details`) and
+  payment-run export and download; unset, all of them fail closed.
   Optional email (2c-9): the app holds no mailbox login. `core-worker` reads and
   sends through a mail gateway (`finance/integrations/mail_gateway.rs` documents
   the HTTP contract), set in admin Settings (`mail_gateway`) or with
-  `MAIL_GATEWAY_URL` and `MAIL_GATEWAY_TOKEN`; unset, queued documents wait.
+  `MAIL_GATEWAY_URL` and `MAIL_GATEWAY_TOKEN`; unset, queued documents wait
+  and new ones are refused (`email_not_configured`).
+  Customer documents (`finance/documents_out/`) also need, on the API and on
+  `core-worker` with the same values, `DOCUMENT_LINK_SECRET` (32 or more random
+  characters; signs links, and changing it closes every link already sent) and
+  `PUBLIC_APP_URL` (the web app's https address; links open at `/d/{token}`).
+  Either unset, links and email are refused and queued email waits.
   Email-in is off unless `INBOUND_EMAIL_AUTHSERV_ID` is set (the only
   `Authentication-Results` writer trusted): then `INBOUND_EMAIL_ADDRESS` (each
   workspace's address is `<local>+<token>@<domain>`, also read by the API to
@@ -111,8 +118,28 @@ toolchain:
   (credits a new account starts with, decimal, default 100) and
   `AI_CREDITS_MIN_RESERVE` (a priced run is refused below this balance,
   default 0). Credits are an exact decimal (`NUMERIC(20,6)`), never money and
-  never a float; rates live on the AI provider rows. Runbook:
+  never a float; rates live on the AI provider rows. An operator's `credits`
+  setting, once stored, wins over all three. Runbook:
   `docs/finance-os/operations/ai-credits.md`.
+  AI records: every model call is recorded, sealed with a per-workspace key under
+  `ADMIN_SECRETS_KEY` (a local installation makes its own key in its data
+  folder), and refused when it cannot be (`src/ai_records/`). Wrap every new
+  model call in `ai_records::attributed`: a call that names nobody is refused.
+  Relayed calls are recorded too, under the account. Runbook:
+  `docs/finance-os/operations/ai-records.md`.
+  Enterprise controls (`src/enterprise/`, `/api/v2/workspace/*`): custom roles,
+  duty conflicts, exports, API keys, webhooks. Capabilities are decided in
+  `finance/authorization/resolve.rs` only; check `ctx.has_capability`, never a
+  role name, and use `ctx.is_owner()` where only the owner may act.
+  `wire::resolve` refuses API keys; only commands and reads accept them. A new
+  secret column in a workspace table goes in `enterprise::exports::SECRET_COLUMNS`.
+  `API_KEY_RATE_PER_MIN` (API; default 120) limits each key on each process.
+  Runbook: `docs/finance-os/operations/enterprise-controls.md`.
+  Client migration (`src/finance/client_import/`, `/api/v2/finance/imports`) brings
+  books in from Tally, Zoho Books and QuickBooks; `src/finance/migration/` is
+  something else (moving a workspace between versions). A lane whose work can be
+  slow runs it with `finance/jobs/beside.rs`, never inside the pass. Runbook:
+  `docs/finance-os/operations/client-migration.md`.
   Optional live web tools (`web_search`, `web_fetch`, `exchange_rate`; on by
   default): `COPILOT_WEB_TOOLS=off` removes all three from every run.
   `WEB_SEARCH_PROVIDER` (`brave`|`duckduckgo`) and `BRAVE_SEARCH_API_KEY`
@@ -175,6 +202,9 @@ toolchain:
   CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
   ```
 
+- To try the product against a real server without compiling Rust: `scripts/live-stack/`
+  (servers built by `rust-release.yml -f suite=binaries`; own project, data and ports).
+  Runbook: `docs/finance-os/operations/live-walkthrough.md`.
 - The container suite uses testcontainers-rs. Since HC01 the docker probe is
   **fail-closed**: `SKIP_DOCKER_TESTS=1/true/yes/on` opts out, anything else
   (incl. `=0`) runs the real-DB tests and hard-fails without Docker. A bare
@@ -197,7 +227,9 @@ toolchain:
 ## Domain invariants (property-test enforced — don't break)
 
 - Money is exact `Decimal`/Monetary_String over `NUMERIC(28,4)`, rendered ONLY
-  through `render::format_money` (exactly 4 fractional digits); timestamps only
+  through `render::format_money` (exactly 4 fractional digits), except what a
+  customer reads (PDF, customer page, email), which prints two decimals through
+  `render::format_money_printed` (ADR-0019); timestamps only
   through `render::format_utc_isoformat` (Python isoformat style, `+00:00`).
   Never binary float anywhere.
 - AI writes are gated, never direct: every ledger mutation flows through the
@@ -218,7 +250,10 @@ toolchain:
   bypasses the gate.
 - Auth failures inside GraphQL become GraphQL errors (context yields no tenant;
   guards raise UNAUTHENTICATED/FORBIDDEN) — never an HTTP 401 short-circuit on
-  `/graphql`. `GET /health` is the only unauthenticated route.
+  `/graphql`. The unauthenticated routes are `GET /health` and the three a
+  customer opens from a signed link, `/api/v2/public/documents/{token}` (`GET`),
+  `/pdf` (`GET`) and `/stop-reminders` (`POST`): each shows or changes only what
+  that one link is for, and answers every closed link the same way.
 - Optimistic concurrency: `expected_version` valid range `0..=i32::MAX-1`;
   failure path must not advance the version.
 - Tenant isolation runs through `db::routing` (transaction-local `search_path`

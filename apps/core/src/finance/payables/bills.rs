@@ -242,6 +242,12 @@ pub async fn register(
     let preview = drafts::preview(tx, ctx, &spec.header_id)
         .await
         .map_err(PayableError::from)?;
+    // A supplier charges the tax or leaves it to the recipient, never both on
+    // one bill (`india-tax-depth` requirement 4.4). The issue refuses the same
+    // thing; refusing here tells the person before the bill is registered.
+    if preview.mixes_charge_bases() {
+        return Err(PayableError::forbidden("reverse_charge_mixed"));
+    }
 
     let received_channel = match header.source_channel.as_str() {
         c if RECEIVED_CHANNELS.contains(&c) => c.to_string(),

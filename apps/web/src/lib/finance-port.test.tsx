@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./accounting-api"; // side-effect: wires configureClientEnvironment for requestJson
 import { isMoneyString } from "@finops/api-client";
 
-import { JournalEntryModal } from "../features/accounting/AccountsPage";
+import { JournalEntryDialog } from "../features/accounting/JournalEntryDialog";
 import { resolveActiveWorkspace, clearWorkspace } from "./active-workspace";
 import { displayMoney, journalTotals, listBookAccounts, INVALID_MONEY_MARKER } from "./finance";
 import { createAppQueryClient } from "./query";
@@ -18,7 +18,7 @@ import { createAppQueryClient } from "./query";
  *  - `components/money-cell*`        → `displayMoney` / `isMoneyString`:
  *    invalid input yields the error marker, never a numeric approximation.
  *  - `components/journal-entry-form*` → `journalTotals` + the live
- *    `JournalEntryModal` submit gate: exact-decimal balance, invalid input
+ *    `JournalEntryDialog` submit gate: exact-decimal balance, invalid input
  *    keeps the gate closed.
  *  - `app/(dashboard)/accounts/page*` → `listBookAccounts` completeness:
  *    rows missing a rendered field are dropped, never shown as placeholders.
@@ -133,17 +133,12 @@ describe("journalTotals (ported from journal-entry-form computeTotals)", () => {
   });
 });
 
-describe("JournalEntryModal submit gate (ported from Property 10)", () => {
+describe("JournalEntryDialog submit gate (ported from Property 10)", () => {
   function renderModal() {
     const client = createAppQueryClient();
     render(
       <QueryClientProvider client={client}>
-        <JournalEntryModal
-          open
-          bookId="book-1"
-          onClose={() => undefined}
-          onSaved={() => undefined}
-        />
+        <JournalEntryDialog bookId="book-1" onClose={() => undefined} onSaved={() => undefined} />
       </QueryClientProvider>,
     );
     return screen.getByRole("button", { name: "Post entry" });

@@ -545,6 +545,8 @@ async fn issue_invoice(
                 net: d(gross),
                 tax: Decimal::ZERO,
                 gross: d(gross),
+                charge_basis: core_lib::finance::commercial::documents::calc::ChargeBasis::Supplier,
+                self_assessed: Decimal::ZERO,
                 tax_code: None,
                 tax_mode_applied: None,
                 components: vec![],
@@ -555,6 +557,7 @@ async fn issue_invoice(
         net_total: d(gross),
         tax_total: Decimal::ZERO,
         gross_total: d(gross),
+        self_assessed_total: Decimal::ZERO,
         residual_net: Decimal::ZERO,
         residuals: vec![],
     };

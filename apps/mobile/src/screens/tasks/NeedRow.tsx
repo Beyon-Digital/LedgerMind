@@ -33,6 +33,8 @@ import {
   useReducedMotion,
   useTheme,
   IconChip,
+  Beside,
+  MoneyText,
 } from "@finops/ui-native";
 import { motion } from "@finops/design-tokens";
 
@@ -219,7 +221,16 @@ export function NeedRow({
             style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
           >
             <IconChip icon={needIcon(item)} />
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Beside
+              end={
+                <>
+                  {amount ? (
+                    <MoneyText amount={amount} color={colors.textPrimary} />
+                  ) : null}
+                  {unseen ? <Badge tone="neutral">New</Badge> : null}
+                </>
+              }
+            >
               <NText
                 variant="strong"
                 color={colors.textPrimary}
@@ -235,15 +246,7 @@ export function NeedRow({
               <NText variant="small" color={colors.textTertiary}>
                 {[item.who, when].filter(Boolean).join(" · ")}
               </NText>
-            </View>
-            <View style={{ alignItems: "flex-end", gap: 4 }}>
-              {amount ? (
-                <NText variant="strong" color={colors.textPrimary}>
-                  {amount}
-                </NText>
-              ) : null}
-              {unseen ? <Badge tone="neutral">New</Badge> : null}
-            </View>
+            </Beside>
           </View>
 
           <NText variant="label" color={colors.textSecondary}>

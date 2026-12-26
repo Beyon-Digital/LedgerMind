@@ -15,6 +15,9 @@ import type {
   DraftTaxPreviewLine,
 } from "./tax-v2";
 import type { JsonRecord } from "./finance-v2";
+import type { ItcOverride } from "./india-tax";
+import { indiaTaxRefusal } from "./india-tax-words";
+import { plainDecimal, trimEnd } from "./trim";
 
 /** A stored document line as `commercial/list_lines` returns it: the fields a
  * saved tax choice and a line-set update need. Web and native each type their
@@ -66,8 +69,7 @@ export function taxDateLabel(iso: string): string {
 
 /** `9.0000` as `9`, `2.5000` as `2.5`. Text in, text out. */
 function trimRate(rate: string): string {
-  const text = rate.trim();
-  return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+  return plainDecimal(rate.trim());
 }
 
 /** A code's components in words: `CGST 9% + SGST 9%`. Empty when the code has
@@ -191,7 +193,13 @@ export type TaxRefusalKind =
   | "code_not_in_force"
   | "original_unreadable"
   | "place_of_supply_invalid"
-  | "place_of_supply_reason_required";
+  | "place_of_supply_reason_required"
+  | "reverse_charge_mixed"
+  | "reverse_charge_inclusive"
+  | "reverse_charge_on_sale"
+  /** One of India's rules on credit, reverse charge, withholding or the
+   * composition scheme; only the sentence says which. */
+  | "india_rule";
 
 export interface TaxRefusal {
   kind: TaxRefusalKind;
@@ -232,9 +240,14 @@ export function parseTaxRefusal(token: string): TaxRefusal | null {
   };
   if (
     name === "place_of_supply_invalid" ||
-    name === "place_of_supply_reason_required"
+    name === "place_of_supply_reason_required" ||
+    name === "reverse_charge_mixed" ||
+    name === "reverse_charge_inclusive"
   ) {
     return { kind: name, ...blank };
+  }
+  if (name === "reverse_charge_on_sale") {
+    return { kind: name, ...blank, ordinals: ordinalsOf(parts[1]) };
   }
   const ordinals = ordinalsOf(parts[1]);
   if (ordinals.length === 0) return null;
@@ -302,7 +315,7 @@ export function parseTaxRefusal(token: string): TaxRefusal | null {
 }
 
 const TOKEN_IN_TEXT =
-  /\b(?:tax_[a-z_]+:[^\s]+|place_of_supply_(?:invalid|reason_required))/;
+  /\b(?:tax_[a-z_]+:[^\s]+|place_of_supply_(?:invalid|reason_required)|reverse_charge_on_sale:[^\s]+|reverse_charge_(?:mixed|inclusive))/;
 
 /** The refusal inside a failure message, when there is one. A receipt's reason
  * is the bare token; a transport error can wrap it in a longer message. */
@@ -312,7 +325,7 @@ export function findTaxRefusal(
   if (!text) return null;
   const found = TOKEN_IN_TEXT.exec(text)?.[0];
   if (!found) return null;
-  return parseTaxRefusal(found.replace(/[.,;)]+$/, ""));
+  return parseTaxRefusal(trimEnd(found, ".,;)"));
 }
 
 function lineWords(ordinals: readonly number[]): string {
@@ -388,6 +401,14 @@ function sentenceFor(refusal: TaxRefusal, ctx: RefusalContext): string {
       return "That place of supply is not valid. Choose a state or Outside India.";
     case "place_of_supply_reason_required":
       return "Say why you are changing the place of supply.";
+    case "reverse_charge_mixed":
+      return "This bill has reverse-charge lines and lines the supplier charges tax on. A supplier bills one way or the other: split it into two bills.";
+    case "reverse_charge_inclusive":
+      return "A reverse-charge line cannot be priced including tax. Enter the amount the supplier billed.";
+    case "reverse_charge_on_sale":
+      return `${refusal.ordinals.length > 0 ? line : "A line"} uses a reverse-charge purchase code, which cannot go on a sale. Choose another code.`;
+    case "india_rule":
+      return "";
   }
 }
 
@@ -425,9 +446,16 @@ export function refusalAction(refusal: TaxRefusal): RefusalAction | null {
       return first === undefined
         ? null
         : { kind: "choose_code", label: "Choose a tax code", ordinal: first };
+    case "reverse_charge_on_sale":
+      return first === undefined
+        ? null
+        : { kind: "choose_code", label: "Choose a tax code", ordinal: first };
     case "override_reason_required":
     case "place_of_supply_invalid":
     case "place_of_supply_reason_required":
+    case "reverse_charge_mixed":
+    case "reverse_charge_inclusive":
+    case "india_rule":
       return null;
   }
 }
@@ -439,7 +467,23 @@ export function describeTaxRefusal(
   ctx: RefusalContext = {},
 ): DescribedRefusal | null {
   const refusal = findTaxRefusal(text);
-  if (!refusal) return null;
+  if (!refusal) {
+    const sentence = indiaTaxRefusal(text);
+    return sentence
+      ? {
+          refusal: {
+            kind: "india_rule",
+            ordinals: [],
+            code: null,
+            before: null,
+            after: null,
+            date: null,
+          },
+          sentence,
+          action: null,
+        }
+      : null;
+  }
   return {
     refusal,
     sentence: sentenceFor(refusal, ctx),
@@ -732,7 +776,21 @@ export function carriedLineFields(
   preview: DraftTaxPreview,
 ): JsonRecord {
   const tax = preview.lines.find((l) => l.line_key === line.line_id);
-  return { ...untouched(line), ...stored(line, tax) };
+  return { ...untouched(line), ...stored(line, tax), ...creditOverride(tax) };
+}
+
+/** A person's own answer on a line's input credit, as the update payload states
+ * it. A line sent without it goes back to what the rules decide, so every
+ * payload that keeps a line keeps this too. */
+function creditOverride(tax: DraftTaxPreviewLine | undefined): JsonRecord {
+  const credit = tax?.input_credit;
+  if (!credit?.overridden || credit.eligibility === "UNREVIEWED") return {};
+  return {
+    itc_override: {
+      outcome: credit.eligibility,
+      reason: credit.override_reason ?? "",
+    },
+  };
 }
 
 function untouched(line: StoredDocumentLine): JsonRecord {
@@ -767,7 +825,30 @@ export function lineSetPayload(
       ...(change && change.ordinal === line.ordinal
         ? chosen(change.choice, change.reason)
         : stored(line, taxOf.get(line.line_id))),
+      ...creditOverride(taxOf.get(line.line_id)),
     }));
+}
+
+/** The full line set with one line's input credit changed to `override`, or
+ * handed back to the rules when it is `null`. */
+export function creditPayload(
+  lines: readonly StoredDocumentLine[],
+  preview: DraftTaxPreview,
+  ordinal: number,
+  override: ItcOverride | null,
+): JsonRecord[] {
+  const ordinals = [...lines].map((l) => l.ordinal).sort((a, b) => a - b);
+  return lineSetPayload(lines, preview).map((line, index) => {
+    if (ordinals[index] !== ordinal) return line;
+    const rest: JsonRecord = { ...line };
+    delete rest.itc_override;
+    if (override)
+      rest.itc_override = {
+        outcome: override.outcome,
+        reason: override.reason.trim(),
+      };
+    return rest;
+  });
 }
 
 /** A code's rates in words from everything the preview names, for the

@@ -73,7 +73,7 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    Json(json!({"configured":config().is_ok(),"connected":local.data_dir.join("gmail-session.json").is_file(),"scope":"gmail.readonly"})).into_response()
+    Json(json!({"configured":config().is_ok(),"connected":matches!(super::tokens::read(&local.data_dir, super::tokens::GMAIL), super::tokens::Saved::Open(_)),"scope":"gmail.readonly"})).into_response()
 }
 async fn connect(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let local = match auth(&state, &headers) {
@@ -224,7 +224,7 @@ async fn callback(State(state): State<AppState>, Query(query): Query<Callback>) 
         refresh_token: refresh.into(),
     })
     .expect("session serialization");
-    if super::write_secret(&p.data_dir.join("gmail-session.json"), &session).is_err() {
+    if super::tokens::write(&p.data_dir, super::tokens::GMAIL, &session).is_err() {
         return fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not save the Gmail connection",
@@ -241,10 +241,11 @@ async fn callback(State(state): State<AppState>, Query(query): Query<Callback>) 
 }
 async fn token(local: &LocalContext) -> Result<String, Box<Response>> {
     let (id, secret) = config()?;
-    let session = std::fs::read_to_string(local.data_dir.join("gmail-session.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Session>(&s).ok())
-        .ok_or_else(|| failure(StatusCode::CONFLICT, "Connect Gmail first"))?;
+    let session = match super::tokens::read(&local.data_dir, super::tokens::GMAIL) {
+        super::tokens::Saved::Open(saved) => serde_json::from_str::<Session>(&saved).ok(),
+        super::tokens::Saved::Nothing | super::tokens::Saved::Locked => None,
+    }
+    .ok_or_else(|| failure(StatusCode::CONFLICT, "Connect Gmail first"))?;
     let response = client()
         .post("https://oauth2.googleapis.com/token")
         .form(&[
@@ -322,6 +323,18 @@ async fn search(
         ),
     }
 }
+/// An address below the person's own messages. Each part is escaped on its own,
+/// so whatever a part holds, the request stays on Google's server and path.
+fn message_address(parts: &[&str]) -> reqwest::Url {
+    let mut address =
+        reqwest::Url::parse("https://gmail.googleapis.com/gmail/v1/users/me/messages")
+            .expect("a fixed address");
+    address
+        .path_segments_mut()
+        .expect("an https address has a path")
+        .extend(parts);
+    address
+}
 #[derive(Deserialize)]
 struct Message {
     id: String,
@@ -346,10 +359,7 @@ async fn message(
         Err(r) => return *r,
     };
     match client()
-        .get(format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}",
-            query.id
-        ))
+        .get(message_address(&[&query.id]))
         .bearer_auth(token)
         .query(&[("format", "full")])
         .send()
@@ -396,10 +406,11 @@ async fn attachment(
         Err(r) => return *r,
     };
     match client()
-        .get(format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}/attachments/{}",
-            query.id, query.attachment_id
-        ))
+        .get(message_address(&[
+            &query.id,
+            "attachments",
+            &query.attachment_id,
+        ]))
         .bearer_auth(token)
         .send()
         .await
@@ -451,4 +462,32 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/local/gmail/message", get(message))
         .route("/api/v1/local/gmail/attachment", get(attachment))
         .route("/api/v1/local/gmail/disconnect", post(disconnect))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::message_address;
+
+    #[test]
+    fn no_part_of_an_address_leads_elsewhere() {
+        const BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+        assert_eq!(message_address(&["18f0"]).as_str(), format!("{BASE}/18f0"));
+        assert_eq!(
+            message_address(&["18f0", "attachments", "A-b_9"]).as_str(),
+            format!("{BASE}/18f0/attachments/A-b_9")
+        );
+        for part in [
+            "../../../x",
+            "//evil.test/x",
+            "?q=1",
+            "#x",
+            "@evil.test",
+            "..",
+        ] {
+            let address = message_address(&[part]);
+            assert_eq!(address.host_str(), Some("gmail.googleapis.com"));
+            assert!(address.as_str().starts_with(BASE), "{part}");
+            assert_eq!((address.query(), address.fragment()), (None, None));
+        }
+    }
 }

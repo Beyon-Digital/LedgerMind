@@ -33,6 +33,7 @@
 //! `apps/core/src/finance/mod.rs` (see
 //! `docs/finance-os/proposals/P08/registration.md`).
 
+pub mod beside;
 pub mod compose;
 pub mod ddl;
 pub mod dead;

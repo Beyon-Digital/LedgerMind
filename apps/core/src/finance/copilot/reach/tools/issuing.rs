@@ -36,7 +36,7 @@ use crate::finance::commercial::documents::service::{self as docs, OP_ISSUE};
 use crate::finance::commercial::documents::types::{
     DocumentHeader, DocumentKind, DocumentLine, DocumentStatus, IssueSpec,
 };
-use crate::finance::commercial::documents::{issue, issue_tax, rows as doc_rows};
+use crate::finance::commercial::documents::{issue, issue_tax, rows as doc_rows, tax_registration};
 use crate::finance::context::AccountingDate;
 use crate::finance::copilot::act_gate::ObserveFn;
 use crate::finance::copilot::readable::{
@@ -280,9 +280,17 @@ impl ReachTool for IssueInvoiceTool {
                         Some(id) => doc_rows::get_series(tx, &entity, &id)
                             .await
                             .map_err(broken)?,
-                        None => doc_rows::resolve_active_series(tx, &entity, header.kind)
-                            .await
-                            .ok(),
+                        None => {
+                            let lines = doc_rows::list_lines(tx, &header.header_id)
+                                .await
+                                .map_err(broken)?;
+                            let registration = tax_registration::issuing(tx, &header, &lines)
+                                .await
+                                .map_err(broken)?;
+                            doc_rows::resolve_active_series(tx, &entity, header.kind, registration)
+                                .await
+                                .ok()
+                        }
                     };
                     let Some(series) = series.filter(|s| s.is_active && s.kind == header.kind)
                     else {

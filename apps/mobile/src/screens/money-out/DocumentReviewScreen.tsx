@@ -5,7 +5,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { View } from "react-native";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
 import {
@@ -14,13 +15,13 @@ import {
   CardShell,
   ErrorState,
   FormField,
-  ListRow,
+  Kv,
   NText,
-  NSwitch,
   Illustration,
   Surface,
   TextField,
   useTheme,
+  Switch,
 } from "@finops/ui-native";
 
 import {
@@ -53,6 +54,8 @@ import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 import { billRefusalNotice } from "../money/lineTaxView";
 import { FieldPicker } from "../money/shared";
+import { useIndia } from "../../lib/india-tax";
+import { BillTax, hasUnclaimedGst } from "./BillTax";
 
 interface ReviewDraft {
   vendor_party_id: string;
@@ -109,7 +112,12 @@ function DocumentReviewBody({
 }): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
+  const client = useQueryClient();
   const book = usePrimaryBook();
+  const india = useIndia();
+  const seenTaxOf = useRef<string | null>(null);
+  /** The draft whose GST will not all be claimed, once the person was told. */
+  const [taxOf, setTaxOf] = useState<string | null>(null);
 
   const object = useQuery({
     queryKey: [
@@ -450,6 +458,15 @@ function DocumentReviewBody({
       };
       setDraft(prepared);
       await saveDraft(prepared);
+      // GST that would become cost is shown once before the bill is saved.
+      if (india !== false && seenTaxOf.current !== headerId) {
+        const look = await hasUnclaimedGst(client, tenant, headerId);
+        seenTaxOf.current = headerId;
+        if (look) {
+          setTaxOf(headerId);
+          return;
+        }
+      }
       const registered = await registerBill(
         {
           header_id: headerId,
@@ -546,7 +563,7 @@ function DocumentReviewBody({
               ["Channel", object.data.origin_channel],
               ["Checksum", `${object.data.checksum_sha256.slice(0, 12)}…`],
             ].map(([label, value]) => (
-              <ListRow key={label} title={label} subtitle={value} />
+              <Kv key={label} label={label!} value={value} />
             ))}
           </>
         ) : null}
@@ -582,17 +599,18 @@ function DocumentReviewBody({
             You can return later.
           </NText>
         ) : null}
-        <FormField
-          label="Use configured AI for suggestions"
-          hint="Extracted document text is sent to your configured AI provider when enabled."
-        >
-          <NSwitch
-            value={assistWithAi}
-            onValueChange={(value) => {
-              if (!extraction.working) setAssistWithAi(value);
-            }}
+        <View>
+          <Switch
+            label="Use configured AI for suggestions"
+            checked={assistWithAi}
+            disabled={extraction.working}
+            onCheckedChange={setAssistWithAi}
           />
-        </FormField>
+          <NText variant="small" color={colors.textSecondary}>
+            Extracted document text is sent to your configured AI provider when
+            enabled.
+          </NText>
+        </View>
         <NText variant="caption" color={colors.textSecondary}>
           If your workspace has turned on document automation, a supplier bill
           or receipt is also read by the AI assistant to prepare a draft bill,
@@ -836,6 +854,7 @@ function DocumentReviewBody({
               Still needed to register: {missingRequired.join(", ")}.
             </NText>
           ) : null}
+          {taxOf ? <BillTax headerId={taxOf} /> : null}
           <Button
             onPress={() => void confirm()}
             loading={busy === "confirm"}

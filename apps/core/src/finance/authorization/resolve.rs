@@ -127,8 +127,10 @@ pub async fn resolve_context(
         Principal::User(_) => {}
     }
 
-    // 4. Effective capabilities — role-mapped, scope-gated.
-    let capabilities = roles::capabilities_for(&membership.role, &membership.granted_scopes);
+    // 4. Effective capabilities — from the built-in role, a role the workspace
+    //    defined, or an API key; scope-gated alike.
+    let capabilities = membership.source.capabilities(&membership.granted_scopes);
+    let role = membership.source.role().to_string();
 
     Ok(ResolvedExecutionContext::new(
         principal,
@@ -136,7 +138,7 @@ pub async fn resolve_context(
         entity.entity_id,
         entity.organization_id,
         membership.id,
-        membership.role,
+        role,
         membership.granted_scopes,
         capabilities,
         selection.book_id,
@@ -150,7 +152,7 @@ pub async fn resolve_context(
 
 struct MembershipRow {
     id: Uuid,
-    role: String,
+    source: roles::Source,
     granted_scopes: Vec<String>,
     authorization_version: i32,
 }
@@ -182,10 +184,12 @@ async fn active_membership(
         .catalog
         .query_one(stmt(
             &format!(
-                "SELECT id, role::text AS role, granted_scopes, authorization_version \
-                 FROM global_catalog.entity_memberships \
-                 WHERE entity_id=$1::uuid AND {col}=$2::uuid AND status='ACTIVE'\
-                 {user_active_gate}"
+                "SELECT m.id, m.granted_scopes, m.authorization_version, {columns} \
+                 FROM global_catalog.entity_memberships m {joins} \
+                 WHERE m.entity_id=$1::uuid AND m.{col}=$2::uuid AND m.status='ACTIVE'\
+                 {user_active_gate}",
+                columns = roles::SOURCE_COLUMNS,
+                joins = roles::SOURCE_JOINS,
             ),
             [entity_id, id],
         ))
@@ -193,7 +197,7 @@ async fn active_membership(
     let row = row.ok_or_else(|| AuthorizationError::forbidden("no_active_membership"))?;
     Ok(MembershipRow {
         id: row.try_get("", "id")?,
-        role: row.try_get("", "role")?,
+        source: roles::Source::from_row(&row)?,
         granted_scopes: row.try_get("", "granted_scopes")?,
         authorization_version: row.try_get("", "authorization_version")?,
     })

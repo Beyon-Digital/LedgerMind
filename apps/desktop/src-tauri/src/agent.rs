@@ -82,11 +82,12 @@ pub enum Target<'a> {
     Server(&'a str),
 }
 
-/// Start the host. The launch secret goes over stdin only.
+/// Start the host. The launch secret and the keychain key go over stdin only.
 pub fn start(
     app: &AppHandle,
     parts: Parts,
     target: Target<'_>,
+    session_key: Option<&str>,
     data_dir: &std::path::Path,
 ) -> Result<(), String> {
     let mut command = Command::new(&parts.node);
@@ -100,6 +101,12 @@ pub fn start(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    let agent = app.state::<Agent>();
+    // Held until the child is stored, so that `stop` finds it or it never runs.
+    let mut process = lock(&agent.process);
+    if crate::runtime::closed(app) {
+        return Err("The app is closing.".to_string());
+    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("start the agent host: {e}"))?;
@@ -108,6 +115,7 @@ pub fn start(
         "type": "start",
         "dataDir": data_dir,
         "agentBrowser": parts.agent_browser,
+        "sessionKey": session_key,
     });
     match target {
         Target::Local { origin, secret } => {
@@ -119,9 +127,9 @@ pub fn start(
     writeln!(input, "{start}").map_err(|e| format!("start the agent host: {e}"))?;
     let output = child.stdout.take().ok_or("the agent host has no stdout")?;
 
-    let agent = app.state::<Agent>();
-    *lock(&agent.process) = Some(child);
     *lock(&agent.input) = Some(input);
+    *process = Some(child);
+    drop(process);
     let shared = Arc::clone(&agent.shared);
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -216,11 +224,13 @@ impl Agent {
 
     /// Close the pipe, which asks the host to finish, then make sure it did.
     pub fn stop(&self) {
+        // The process first: `start` holds it until the input is stored too.
+        let child = lock(&self.process).take();
         drop(lock(&self.input).take());
-        if let Some(mut child) = lock(&self.process).take() {
-            if !crate::wait_for_exit(&mut child, Duration::from_secs(5)) {
+        if let Some(mut child) = child {
+            if !crate::runtime::wait_for_exit(&mut child, Duration::from_secs(5)) {
                 let _ = child.kill();
-                let _ = crate::wait_for_exit(&mut child, Duration::from_secs(2));
+                let _ = crate::runtime::wait_for_exit(&mut child, Duration::from_secs(2));
             }
         }
     }

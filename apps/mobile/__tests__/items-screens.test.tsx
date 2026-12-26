@@ -172,7 +172,9 @@ describe("Items", () => {
     reads["commercial/list_catalog_items"] = page([]);
     mountScreen(<ItemsScreen />);
     await screen.findByText("No items yet.");
-    await waitFor(() => expect(screen.queryByText("New item")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText("New item") === null).toBe(true),
+    );
   });
 
   it("shows a failed load with a retry", async () => {

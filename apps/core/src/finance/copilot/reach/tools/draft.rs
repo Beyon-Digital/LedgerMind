@@ -14,6 +14,10 @@
 //! needs a written reason and raises the policy fact `tax_override`; an item
 //! the model picks raises `tax_item_chosen`. Determination itself is never an
 //! AI decision, and issuing stays a person's act.
+//!
+//! A bill may also name the income tax section a person should withhold under
+//! (`withholding_section`, `india-tax-depth` requirement 8.7). Only the name: the
+//! rate, the amount, a catch-up or a certificate are never the model's.
 
 use std::collections::HashMap;
 
@@ -32,15 +36,19 @@ use crate::finance::commercial::documents::calc::{
     calculate, CalcInput, CalcLineInput, CalculatedDocument,
 };
 use crate::finance::commercial::documents::determine::REASON_MAX_CHARS;
-use crate::finance::commercial::documents::draft_tax::{self, HeaderTax, LineInput, TaxDoc};
+use crate::finance::commercial::documents::draft_tax::{
+    self, HeaderTax, LineInput, StoredWithholding, TaxDoc,
+};
 use crate::finance::commercial::documents::error::DocumentError;
 use crate::finance::commercial::documents::service as docs;
 use crate::finance::commercial::documents::tax::{
     direction_of, load_tax_code, load_tax_code_settled,
 };
 use crate::finance::commercial::documents::types::{
-    DocumentKind, DraftLineSpec, DraftSpec, LineTaxIntent, TaxSource,
+    DocumentKind, DraftLineSpec, DraftSpec, HeaderTaxIntent, LineTaxIntent, TaxInputsSpec,
+    TaxSource, WithholdingSpec,
 };
+use crate::finance::commercial::documents::withholding;
 use crate::finance::copilot::grounding::resolver::read_tx;
 use crate::finance::copilot::grounding::GroundingError;
 use crate::finance::copilot::readable::{
@@ -52,6 +60,8 @@ use crate::tax::types::TaxCode;
 const MAX_LINES: usize = 20;
 const MAX_MEMO: usize = 500;
 const MAX_DESCRIPTION: usize = 200;
+const SECTION: &str = "withholding_section";
+const MAX_SECTION: usize = 31;
 
 /// The largest quantity or unit price the NUMERIC(28,8) columns can hold, so an
 /// oversized value is refused at staging, not by storage after a click.
@@ -126,7 +136,15 @@ impl ReachTool for DraftTool {
         self.capabilities
     }
     fn fact_keys(&self) -> &'static [&'static str] {
-        &["party_known", "tax_override", "tax_item_chosen"]
+        match self.kind {
+            DocumentKind::Bill => &[
+                "party_known",
+                "tax_override",
+                "tax_item_chosen",
+                "withholding_chosen",
+            ],
+            _ => &["party_known", "tax_override", "tax_item_chosen"],
+        }
     }
     fn undo(&self) -> Undo {
         Undo::Person("discard the draft")
@@ -141,7 +159,7 @@ impl ReachTool for DraftTool {
         self.description
     }
     fn schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "party_id": {"type": "string", "description": "The counterparty's id (look it up first; never invent one)."},
@@ -169,16 +187,24 @@ impl ReachTool for DraftTool {
             },
             "required": ["party_id", "currency", "lines"],
             "additionalProperties": false
-        })
+        });
+        if self.kind == DocumentKind::Bill {
+            schema["properties"][SECTION] = json!({
+                "type": "string", "maxLength": MAX_SECTION,
+                "description": "Optional income tax (TDS) section this bill should be withheld under. The books work out the rate and amount; leave it out when unsure."
+            });
+        }
+        schema
     }
 
     fn normalise(&self, raw: &Value) -> Result<Value, ReachError> {
         let o = common::object(raw, "the arguments")?;
-        common::only_keys(
-            o,
-            &["kind", "party_id", "currency", "memo", "lines"],
-            "the arguments",
-        )?;
+        let mut allowed = vec!["kind", "party_id", "currency", "memo", "lines"];
+        if self.kind == DocumentKind::Bill {
+            allowed.push(SECTION);
+        }
+        common::only_keys(o, &allowed, "the arguments")?;
+        let section = common::text(o, SECTION, MAX_SECTION, false)?.filter(|s| !s.is_empty());
         common::pinned(o, "kind", self.kind_token)?;
         let party_id = common::uuid(o, "party_id")?;
         let currency = common::currency(o, "currency")?;
@@ -261,13 +287,17 @@ impl ReachTool for DraftTool {
             }
             lines.push(Value::Object(out));
         }
-        Ok(json!({
+        let mut out = json!({
             "kind": self.kind_token,
             "party_id": party_id.to_string(),
             "currency": currency,
             "memo": memo,
             "lines": lines,
-        }))
+        });
+        if let Some(section) = section {
+            out[SECTION] = json!(section);
+        }
+        Ok(out)
     }
 
     fn facts<'a>(
@@ -282,6 +312,8 @@ impl ReachTool for DraftTool {
             let role = self.role.to_string();
             let kind = self.kind;
             let lines: Vec<Value> = lines_of(payload).to_vec();
+            let section = section_of(payload);
+            let named_section = section.is_some();
             let owned_ctx = ctx.clone();
             let read = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
@@ -343,6 +375,9 @@ impl ReachTool for DraftTool {
                                 .and_then(Value::as_str)
                                 .map(str::to_string),
                             carry: None,
+                            itc_override: None,
+                            hsn_sac: None,
+                            supplier_invoice: None,
                         })
                         .collect();
                     let inputs: Vec<LineInput<'_>> = lines
@@ -358,11 +393,31 @@ impl ReachTool for DraftTool {
                         })
                         .collect();
                     let header_tax = HeaderTax::default();
+                    if let Some(name) = &section {
+                        // The check the draft command makes for the same name.
+                        let named = HeaderTax {
+                            withholding: Some(StoredWithholding::Section {
+                                section: name.clone(),
+                                catch_up_base: "0.0000".into(),
+                                set_by: String::new(),
+                            }),
+                            ..HeaderTax::default()
+                        };
+                        if let Err(e) = withholding::check_draft(tx, &entity, kind, &named).await {
+                            return match section_refusal(name, &e) {
+                                Some(sentence) => Ok(Err(sentence)),
+                                None => {
+                                    Err(GroundingError::forbidden(format!("tax:{}", e.reason())))
+                                }
+                            };
+                        }
+                    }
                     let doc = TaxDoc {
                         header_id: Uuid::nil(),
                         kind,
                         party_id: Some(party_uuid),
                         original_header_id: None,
+                        series_id: None,
                         tax: &header_tax,
                     };
                     let settlements = match draft_tax::for_draft(tx, &owned_ctx, &doc, &inputs)
@@ -505,6 +560,9 @@ impl ReachTool for DraftTool {
             extra.insert("party_known".into(), json!(party_known));
             extra.insert("tax_override".into(), json!(overridden));
             extra.insert("tax_item_chosen".into(), json!(item_chosen));
+            if self.kind == DocumentKind::Bill {
+                extra.insert("withholding_chosen".into(), json!(named_section));
+            }
             let mut display = Map::new();
             display.insert("party_name".into(), json!(party_name));
             display.insert("net".into(), json!(format_money(&calculated.net_total)));
@@ -564,6 +622,9 @@ impl ReachTool for DraftTool {
                             .and_then(Value::as_str)
                             .map(str::to_string),
                         carry: None,
+                        itc_override: None,
+                        hsn_sac: None,
+                        supplier_invoice: None,
                     },
                 })
                 .collect();
@@ -582,7 +643,18 @@ impl ReachTool for DraftTool {
                 memo: payload["memo"].as_str().unwrap_or_default().to_string(),
                 source_channel: "API".to_string(),
                 lines,
-                tax: Default::default(),
+                tax: HeaderTaxIntent {
+                    inputs: TaxInputsSpec {
+                        withholding: section_of(payload).map(|section| {
+                            Some(WithholdingSpec::Section {
+                                section,
+                                catch_up_base: None,
+                            })
+                        }),
+                        ..TaxInputsSpec::default()
+                    },
+                    ..HeaderTaxIntent::default()
+                },
             };
             docs::draft_document(registry, ctx, idempotency_key, spec)
                 .await
@@ -635,6 +707,16 @@ impl ReachTool for DraftTool {
             after: Some("Draft, nothing is posted until a person issues it".to_string()),
         })
         .with_lines(lines);
+        if let Some(section) = section_of(payload) {
+            readable = readable.with_change(Change {
+                subject: format!("Bill from {party}"),
+                field: "Income tax to withhold, chosen by the assistant".to_string(),
+                before: None,
+                after: Some(format!(
+                    "Section {section}. The amount is worked out when a person issues the bill"
+                )),
+            });
+        }
         for tax_line in tax_lines {
             let ordinal = tax_line["ordinal"].as_u64().unwrap_or_default();
             let (changes, reason) = tax_line_words(tax_line);
@@ -762,9 +844,31 @@ struct TaxRead {
 }
 
 /// A catalog item as the approver reads it.
-struct ItemRef {
-    label: String,
+pub(super) struct ItemRef {
+    pub(super) label: String,
     category: Option<String>,
+}
+
+/// The section a bill's payload names.
+fn section_of(payload: &Value) -> Option<String> {
+    payload
+        .get(SECTION)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// Why a section cannot be named, in a sentence the model can act on.
+fn section_refusal(section: &str, error: &DocumentError) -> Option<String> {
+    match error.reason().split(':').next()? {
+        "withholding_not_enabled" => Some(
+            "This workspace does not withhold income tax. Leave withholding_section out."
+                .to_string(),
+        ),
+        "withholding_section_not_in_force" => Some(format!(
+            "Section {section} is not one this workspace withholds on bills today. Leave withholding_section out and a person chooses."
+        )),
+        _ => None,
+    }
 }
 
 fn item_of(line: &Value) -> Option<Uuid> {
@@ -775,7 +879,7 @@ fn item_of(line: &Value) -> Option<Uuid> {
 
 /// The active catalog items of the entity the lines name; an item that does not
 /// exist here, or is inactive, is refused with a sentence.
-async fn read_items(
+pub(super) async fn read_items(
     tx: &sea_orm::DatabaseTransaction,
     entity: Uuid,
     lines: &[Value],

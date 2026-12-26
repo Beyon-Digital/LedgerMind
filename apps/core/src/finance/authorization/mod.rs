@@ -30,8 +30,8 @@ pub mod system;
 pub mod types;
 
 pub use adapters::{
-    resolve_graphql, resolve_local, resolve_mcp, resolve_recovery, resolve_rest, resolve_worker,
-    RequestSelection,
+    resolve_api_key, resolve_graphql, resolve_local, resolve_mcp, resolve_recovery, resolve_rest,
+    resolve_worker, RequestSelection,
 };
 pub use claims::{
     accept_claim, accept_claim_in_tx, get_claim, mint_claim, ClaimBinding, CLAIM_TTL_SECS,

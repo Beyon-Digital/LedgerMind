@@ -18,12 +18,15 @@ import { accountingApi } from "../../lib/accounting-api";
 import { useCopilotRecord } from "../../app/copilot-context";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
-import { stale, workspaceKeys } from "../../lib/query";
+import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader, listDocumentLines } from "../money-in/api";
 import { SectionCard } from "../money-in/shared";
 import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
+import { usePayBill } from "../paying/usePayBill";
+import { IssuedCredit } from "../india/IssuedCredit";
 import { LineTaxSection } from "../suite/LineTaxSection";
+import { WithholdingSection } from "../suite/WithholdingSection";
 import type { ExecutionResult } from "@finops/api-client";
 import { failureMessage, succeeded } from "../suite/api";
 import { BillMatchSection } from "../purchases/BillMatchSection";
@@ -111,6 +114,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     staleTime: stale.accounts,
   });
   const bill = detail.data?.bill ?? null;
+  const pay = usePayBill(bill);
   const documentKey = workspaceKeys.moneyDocument(bill?.header_id ?? "none", tenant);
   const headerQuery = useQuery({
     queryKey: [...documentKey, "header"],
@@ -134,6 +138,14 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     taxHeader?.row_version ?? 0,
     showTax,
   );
+  const taxTarget = {
+    headerId: taxHeader?.header_id ?? "",
+    version: taxHeader?.row_version ?? 0,
+    bookId: taxHeader?.book_id ?? null,
+  };
+  // An approval is for this exact bill, so its tax settles once it is asked for.
+  const undecided = bill?.lifecycle === "RECEIVED";
+  const taxChanged = () => invalidateMoneyInWrites(queryClient, tenant);
   const match = useBillMatch(billId);
   const matchPending = match.data?.status === "PENDING_TOLERANCE";
   const vendorName =
@@ -442,9 +454,17 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                 </>
               ) : null}
               {bill.lifecycle === "POSTED" ? (
-                <Button onClick={() => navigate(`/app/money/bills/${bill.bill_id}/approved`)}>
-                  Open the approved bill
-                </Button>
+                <>
+                  {pay.href ? (
+                    <Button onClick={() => navigate(pay.href!)}>Pay this bill</Button>
+                  ) : null}
+                  <Button
+                    variant={pay.href ? "secondary" : "primary"}
+                    onClick={() => navigate(`/app/money/bills/${bill.bill_id}/approved`)}
+                  >
+                    Open the approved bill
+                  </Button>
+                </>
               ) : null}
               {terminal && bill.lifecycle !== "POSTED" ? (
                 <Text variant="small" color="secondary">
@@ -482,22 +502,31 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
           </SectionCard>
         </div>
       </div>
+      {bill.lifecycle === "POSTED" ? <IssuedCredit headerId={bill.header_id} /> : null}
       {showTax && taxHeader && linesQuery.data ? (
-        <div className="max-w-reading">
+        <div className="flex max-w-reading flex-col gap-6">
           <LineTaxSection
-            target={{
-              headerId: taxHeader.header_id,
-              version: taxHeader.row_version,
-              bookId: taxHeader.book_id,
-            }}
+            target={taxTarget}
             currency={taxHeader.currency}
             lines={linesQuery.data}
             query={taxPreview}
             action="register"
             readOnly
-            readOnlyNote="This bill’s tax is locked."
-            onChanged={() => taxPreview.refetch().then(() => undefined)}
+            readOnlyNote={undecided ? "Tax codes are locked." : "This bill’s tax is locked."}
+            creditEditable={undecided}
+            onChanged={taxChanged}
           />
+          {taxPreview.data ? (
+            <WithholdingSection
+              kind="bill"
+              preview={taxPreview.data}
+              partyId={bill.party_id}
+              currency={taxHeader.currency}
+              target={taxTarget}
+              readOnly={!undecided}
+              onChanged={taxChanged}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>

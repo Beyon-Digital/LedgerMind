@@ -26,7 +26,7 @@ async function runAction(
 ): Promise<void> {
   switch (action.via) {
     case "workflow.approval.decide":
-      await decideApproval(action.id, verdict, null, options);
+      await decideApproval(action.id, verdict, null, newAttemptKey("tasks-approval"), options);
       return;
     case "payables.bill.decide": {
       const result = await decideBill(

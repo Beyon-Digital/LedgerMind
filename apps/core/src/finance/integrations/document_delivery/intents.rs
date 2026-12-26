@@ -23,6 +23,8 @@ use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::digest as doc_digest;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::{DocumentHeader, DocumentStatus};
+use crate::finance::documents_out::outbound::{self, Content};
+use crate::finance::documents_out::preferences::{self, Scope};
 use crate::finance::evidence::objects as evidence_objects;
 use crate::finance::evidence::types::{
     EncryptionStatus, OriginChannel, RecordDocumentInput, RetentionClass,
@@ -185,14 +187,20 @@ pub async fn load_verified_snapshot(
 }
 
 /// Dispatch one delivery intent for an issued document (handler body —
-/// runs inside `uow::execute`).
+/// runs inside `uow::execute`), with the email it carries pinned beside it.
 pub async fn dispatch(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
     inv: &Invocation,
     spec: &DispatchSpec,
+    content: &Content,
 ) -> Result<DispatchOutcome, DeliveryError> {
     let entity_id = inv.context.entity_id();
+    // `None` only on a schema without customer messages (module-DDL fixtures).
+    let signer = match outbound::pins(tx).await? {
+        true => Some(outbound::ready()?),
+        false => None,
+    };
     let header = doc_rows::get_header_for_update(tx, &entity_id, &spec.header_id)
         .await?
         .ok_or_else(|| DeliveryError::not_found("document", spec.header_id))?;
@@ -213,6 +221,10 @@ pub async fn dispatch(
         .clone()
         .unwrap_or_else(|| DEFAULT_PURPOSE.to_string());
     rows::valid_purpose(&purpose)?;
+
+    if preferences::blocked(tx, &party_id, content.scope()).await? {
+        return Err(DeliveryError::forbidden("recipient_opted_out"));
+    }
 
     // Recipient resolves NOW and pins — retries never re-resolve.
     let recipient = recipients::resolve(
@@ -282,6 +294,9 @@ pub async fn dispatch(
 
     let inserted = rows::insert_intent(tx, &intent).await?;
     let (deduplicated, stored) = if inserted {
+        if let Some(signer) = &signer {
+            outbound::pin(tx, inv, signer, &intent.intent_id, &spec.header_id, content).await?;
+        }
         (false, intent.clone())
     } else {
         let stored = rows::get_intent_by_dedupe(tx, &entity_id, &dedupe_key)
@@ -357,6 +372,24 @@ pub async fn requeue(
         .ok_or_else(|| DeliveryError::not_found("delivery_intent", spec.intent_id))?;
     if intent.status != IntentState::Dead {
         return Err(DeliveryError::forbidden("intent_not_dead"));
+    }
+    if preferences::blocked(tx, &intent.party_id, Scope::All).await? {
+        return Err(DeliveryError::forbidden("recipient_opted_out"));
+    }
+    if outbound::pins(tx).await? {
+        let signer = outbound::ready()?;
+        match outbound::check(tx, &ctx.tenant_id(), &intent.intent_id).await? {
+            outbound::Check::Send(_) => {}
+            // Queued before messages were pinned: it gets one now.
+            outbound::Check::Unpinned => {
+                let content = &Content::Document;
+                let (intent_id, header_id) = (&intent.intent_id, &intent.header_id);
+                outbound::pin(tx, inv, &signer, intent_id, header_id, content).await?;
+            }
+            outbound::Check::Stop(reason) | outbound::Check::Withdraw(reason) => {
+                return Err(DeliveryError::forbidden(reason))
+            }
+        }
     }
     let new_seq = intent.enqueue_seq + 1;
     rows::mark_requeued(tx, &intent, new_seq).await?;

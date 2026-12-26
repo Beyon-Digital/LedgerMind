@@ -55,8 +55,13 @@ pub(crate) async fn tenant_context(
                 .and_then(|v| v.to_str().ok());
             let token =
                 bearer_token(headers).ok_or(AuthError::Unauthorized("missing bearer token"))?;
-            auth::resolve_external_tenant_context(verifier, registry, &token, requested_tenant)
-                .await
+            auth::resolve_external_tenant_context_named(
+                verifier,
+                registry,
+                &token,
+                requested_tenant,
+            )
+            .await
         }
         (Some(_), None) => Err(AuthError::ServerMisconfiguration(
             "auth data plane is not configured",
@@ -296,6 +301,17 @@ fn attach_query_stats(response: &mut Response, stats: crate::db::observe::QueryS
 // command gate's own scope checks before any commit.
 // ---------------------------------------------------------------------------
 
+/// A model call that was not made, or whose answer was withheld: 403 when it is
+/// about the person or what they asked, 503 when it is about the service.
+fn ai_refused(refusal: crate::ai_records::Refusal) -> Response {
+    use crate::ai_records::Refusal;
+    let status = match refusal {
+        Refusal::PersonBlocked | Refusal::ContentBlocked => StatusCode::FORBIDDEN,
+        Refusal::NotRecorded | Refusal::NotChecked => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    error_with_field(status, refusal.code(), refusal.message(), None)
+}
+
 fn copilot_failure(e: copilot::CopilotFailure) -> Response {
     use copilot::CopilotFailure;
     match e {
@@ -310,6 +326,7 @@ fn copilot_failure(e: copilot::CopilotFailure) -> Response {
             copilot::metering::INSUFFICIENT_MESSAGE,
             None,
         ),
+        CopilotFailure::Refused(refusal) => ai_refused(refusal),
         refused @ CopilotFailure::SuggestionNotPending(_) => error_with_field(
             StatusCode::CONFLICT,
             "SUGGESTION_NOT_PENDING",
@@ -1223,7 +1240,19 @@ async fn suggest_document_fields(
             None,
         );
     }
-    let fields = match crate::ocr::suggestions::suggest(&extraction.text).await {
+    let caller = crate::ai_records::Caller::from_ctx(&ctx, copilot::metering::PURPOSE_DOCUMENT);
+    let suggested = crate::ai_records::attributed_opt(
+        caller.clone(),
+        crate::ocr::suggestions::suggest(&extraction.text),
+    )
+    .await;
+    if let (Err(_), Some(refusal)) = (
+        &suggested,
+        caller.as_ref().and_then(|caller| caller.refused()),
+    ) {
+        return ai_refused(refusal);
+    }
+    let fields = match suggested {
         Ok((fields, usage)) => {
             copilot::metering::meter_call(
                 registry,
@@ -1620,6 +1649,12 @@ fn start_error_response(e: StartError) -> Response {
             copilot::metering::INSUFFICIENT_MESSAGE,
             None,
         ),
+        StartError::ModelNotOffered { code, message } => error_with_field(
+            StatusCode::BAD_REQUEST,
+            code,
+            message,
+            Some("model_id".into()),
+        ),
         StartError::Store(e) => copilot_store_error(e),
     }
 }
@@ -1934,7 +1969,18 @@ async fn copilot_credits(
     )
     .await
     {
-        Ok(body) => Json(body).into_response(),
+        Ok(mut body) => {
+            // Client work of an accounting firm may be paid by the firm: say so,
+            // or a person reads their own balance as what their next run costs.
+            let tenant = Uuid::parse_str(&ctx.tenant_id).ok();
+            let payer = copilot::metering::payer_for(&registry, user_id, tenant).await;
+            body["paid_by"] = match payer {
+                Ok(copilot::metering::Payer::Firm(_)) => "firm",
+                _ => "person",
+            }
+            .into();
+            Json(body).into_response()
+        }
         Err(copilot::metering::MeteringError::Invalid(m)) => error_with_field(
             StatusCode::BAD_REQUEST,
             status_code_label(StatusCode::BAD_REQUEST),
@@ -2248,24 +2294,54 @@ async fn copilot_models(State(state): State<AppState>, headers: HeaderMap) -> Re
         .as_ref()
         .map(copilot::lm::advertised_models)
         .unwrap_or_default();
-    // What a model costs, so the picker can show relative cost: the provider's
-    // credits per 1,000 tokens (null when it has no rates) and its multiplier.
+    // What each model costs, so the picker can show relative cost: the
+    // model's own price in force, else the provider's credits per 1,000 tokens
+    // (null when it has no rates) and its multiplier.
     if let (Some(settings), Some(registry)) = (settings.as_ref(), state.registry.as_ref()) {
         let code = copilot::lm::provider_label(settings);
-        if let Ok(rates) = copilot::metering::rates_for_provider(registry, &code).await {
-            let rate = |r: Option<rust_decimal::Decimal>| {
-                r.map(|v| serde_json::Value::String(v.normalize().to_string()))
-                    .unwrap_or(serde_json::Value::Null)
+        let now = chrono::Utc::now();
+        let rate = |r: Option<rust_decimal::Decimal>| {
+            r.map(|v| serde_json::Value::String(v.normalize().to_string()))
+                .unwrap_or(serde_json::Value::Null)
+        };
+        for model in models.iter_mut() {
+            let model_id = model
+                .get("model_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let Ok(tariff) =
+                copilot::metering::tariff_for(registry, &code, model_id.as_deref(), now).await
+            else {
+                continue;
             };
-            for model in models.iter_mut() {
-                if let Some(object) = model.as_object_mut() {
-                    object.insert("input_credits_per_1k".into(), rate(rates.input_per_1k));
-                    object.insert("output_credits_per_1k".into(), rate(rates.output_per_1k));
-                    object.insert(
-                        "credit_multiplier".into(),
-                        serde_json::Value::String(rates.multiplier.normalize().to_string()),
-                    );
-                }
+            if let Some(object) = model.as_object_mut() {
+                object.insert(
+                    "input_credits_per_1k".into(),
+                    rate(tariff.rates.input_per_1k),
+                );
+                object.insert(
+                    "output_credits_per_1k".into(),
+                    rate(tariff.rates.output_per_1k),
+                );
+                object.insert(
+                    "cached_input_credits_per_1k".into(),
+                    rate(tariff.cached_input_per_1k),
+                );
+                object.insert(
+                    "credit_multiplier".into(),
+                    serde_json::Value::String(tariff.rates.multiplier.normalize().to_string()),
+                );
+                object.insert(
+                    "price_source".into(),
+                    serde_json::Value::String(
+                        match (tariff.price_id.is_some(), tariff.priced()) {
+                            (true, _) => "model",
+                            (false, true) => "provider",
+                            (false, false) => "none",
+                        }
+                        .to_string(),
+                    ),
+                );
             }
         }
     }

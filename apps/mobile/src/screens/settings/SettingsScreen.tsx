@@ -32,6 +32,7 @@ import { roleLabel } from "../../lib/settings";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { AppLockCard } from "./AppLockCard";
 
 const MONTHS = [
   "January",
@@ -67,10 +68,7 @@ function CompanyProfileCard(): React.JSX.Element {
     queryFn: ({ signal }) => getEntityProfile({ signal }),
   });
   return (
-    <CardShell
-      icon="workspace"
-      title="Company profile"
-    >
+    <CardShell icon="workspace" title="Company profile">
       {profile.isPending ? (
         <Skeleton height={110} radius={12} />
       ) : profile.isError ? (
@@ -305,10 +303,7 @@ function AccessCard(): React.JSX.Element {
     queryFn: ({ signal }) => getCapabilityScope({ signal }),
   });
   return (
-    <CardShell
-      icon="shield"
-      title="Access"
-    >
+    <CardShell icon="shield" title="Access">
       {scope.isPending ? (
         <Skeleton height={90} radius={12} />
       ) : scope.isError ? (
@@ -352,10 +347,8 @@ export function SettingsScreen(): React.JSX.Element {
         <CompanyProfileCard />
         <AccessCard />
         <PreferencesCard />
-        <CardShell
-          icon="image"
-          title="Appearance"
-        >
+        <AppLockCard />
+        <CardShell icon="image" title="Appearance">
           <Segmented<ThemeMode>
             value={mode}
             onChange={setMode}

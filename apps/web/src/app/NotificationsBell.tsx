@@ -13,20 +13,17 @@ import {
   Skeleton,
 } from "@finops/ui/primitives";
 
+import { useReturnNeeds } from "../features/gst-returns/tasks";
+import { formatDate } from "../lib/dates";
 import { useInboxState, useMarkSeen } from "../lib/inbox-hooks";
 import { Link } from "../lib/router";
 import { queryError } from "../lib/ui-hooks";
 import { announcement, bellName, countLabel, isUnseen, needItemHref } from "./notifications";
 
 function when(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return (
+    formatDate(iso, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) ?? ""
+  );
 }
 
 function Row({
@@ -70,6 +67,7 @@ function Row({
  */
 export function NotificationsBell(): React.JSX.Element {
   const inbox = useInboxState();
+  const newest = useReturnNeeds(inbox.data?.newest ?? []);
   const markSeen = useMarkSeen();
   const [open, setOpen] = useState(false);
   // What was new when the list opened: marking seen must not clear the "New"
@@ -139,7 +137,7 @@ export function NotificationsBell(): React.JSX.Element {
               </div>
             ) : inbox.data && inbox.data.newest.length > 0 ? (
               <ul className="flex flex-col divide-y divide-border">
-                {inbox.data.newest.map((item) => (
+                {newest.map((item) => (
                   <Row
                     key={item.key}
                     item={item}

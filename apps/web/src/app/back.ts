@@ -14,6 +14,8 @@ const PARENTS: [RegExp, (match: RegExpMatchArray) => string][] = [
   [/^\/app\/money\/bills\/([^/]+)\/[^/]+$/, (m) => `/app/money/bills/${m[1]}`],
   [/^\/app\/money\/bank\/(match|matched)$/, () => "/app/money/bank"],
   [/^\/app\/tools\/journal\/.+$/, () => "/app/tools/journal"],
+  [/^\/app\/tools\/tax\/returns\/.+$/, () => "/app/tools/tax"],
+  [/^\/app\/setup\/import\/.+$/, () => "/app/setup/import"],
 ];
 
 export function parentScreen(path: string, search = ""): string {

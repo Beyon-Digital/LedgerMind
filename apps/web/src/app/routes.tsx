@@ -1,78 +1,286 @@
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
+import { Skeleton } from "@finops/ui/primitives";
 
-import { AccountsPage } from "../features/accounting/AccountsPage";
-import { AccountDetailPage } from "../features/accounting/AccountDetailPage";
-import { AssetsPage } from "../features/assets/AssetsPage";
-import { BankingPage } from "../features/banking/BankingPage";
-import { ContactsPage } from "../features/contacts/ContactsPage";
-import { PartyRecordPage } from "../features/contacts/PartyRecordPage";
-import { ItemsPage } from "../features/items/ItemsPage";
-import { GroupPage } from "../features/group/GroupPage";
-import { AskPage } from "../features/ask/AskPage";
-import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
-import { AskCancelledPage, AskProposalPage, AskResultPage } from "../features/ask/AskProposalPages";
-import { BankMatchPage } from "../features/banking/BankMatchPage";
-import { BankMatchedPage } from "../features/banking/BankMatchedPage";
-import { ClosePage } from "../features/close/ClosePage";
 import { NotFoundPage } from "../features/common/NotFoundPage";
-import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
-import { ApprovePaymentPage } from "../features/payments/ApprovePage";
-import { PaymentsPage } from "../features/payments/PaymentsPage";
-import { PreparePaymentPage } from "../features/payments/PreparePage";
-import { ReleasePaymentPage } from "../features/payments/ReleasePage";
-import { PaymentSentPage } from "../features/payments/SentPage";
-import { PaymentSettledPage } from "../features/payments/SettledPage";
-import { IncomingPage } from "../features/money-in/IncomingPage";
-import { InvoiceDetailPage } from "../features/money-in/InvoiceDetailPage";
-import { InvoiceIssuedPage } from "../features/money-in/InvoiceIssuedPage";
-import { InvoiceNewPage } from "../features/money-in/InvoiceNewPage";
-import { InvoiceReviewPage } from "../features/money-in/InvoiceReviewPage";
-import { ReceiptPage } from "../features/money-in/ReceiptPage";
-import { ReceiptRecordedPage } from "../features/money-in/ReceiptRecordedPage";
-
-import { ExpensePage } from "../features/expenses/ExpensePage";
-import { ClaimsListPage } from "../features/expenses/ClaimsListPage";
-import { ExpenseSubmittedPage } from "../features/expenses/ExpenseSubmittedPage";
-import { BillApprovedPage } from "../features/money-out/BillApprovedPage";
-import { BillReviewPage } from "../features/money-out/BillReviewPage";
-import { BillNewPage } from "../features/money-out/BillNewPage";
-import { BillsPage } from "../features/money-out/BillsPage";
-import { DocumentReviewPage } from "../features/money-out/DocumentReviewPage";
-import { DuplicatePage } from "../features/money-out/DuplicatePage";
-import { EvidenceDetailPage } from "../features/money-out/EvidenceDetailPage";
-import { EvidencePage } from "../features/money-out/EvidencePage";
-import { UploadPage } from "../features/money-out/UploadPage";
+import { returnRoute } from "../features/gst-returns/api";
 import { HomePage } from "../features/home/HomePage";
-import { InventoryPage } from "../features/inventory/InventoryPage";
-import { InventoryItemPage } from "../features/inventory/InventoryItemPage";
-import { TurnaroundPage } from "../features/inventory/TurnaroundPage";
-import { WarehousesPage } from "../features/inventory/WarehousesPage";
-import { JournalDetailPage } from "../features/journal/JournalDetailPage";
-import { JournalPage } from "../features/journal/JournalPage";
-import { ProjectsPage } from "../features/projects/ProjectsPage";
-import { PaidExpensePage } from "../features/expenses/PaidExpensePage";
-import { ReviewQueuePage } from "../features/banking/ReviewQueuePage";
-import { AllContactsPage } from "../features/lists/AllContactsPage";
-import { CreditNotesPage } from "../features/lists/CreditNotesPage";
-import { PaymentsMadePage } from "../features/lists/PaymentsMadePage";
-import { PaymentsReceivedPage } from "../features/lists/PaymentsReceivedPage";
-import { QuotesPage } from "../features/lists/QuotesPage";
-import { VendorCreditsPage } from "../features/lists/VendorCreditsPage";
-import { SalesOrderPage } from "../features/sales/SalesOrderPage";
-import { SalesOrdersPage } from "../features/sales/SalesOrdersPage";
-import { PurchaseOrderPage } from "../features/purchases/PurchaseOrderPage";
-import { PurchasesPage } from "../features/purchases/PurchasesPage";
-
-import { ReportsPage } from "../features/reports/ReportsPage";
-import { SettingsPage } from "../features/settings/SettingsPage";
-import { TasksPage } from "../features/tasks/TasksPage";
-import { TaxPage } from "../features/tax/TaxPage";
-import { TreasuryPage } from "../features/treasury/TreasuryPage";
-import { JoinPage } from "../features/workspace/JoinPage";
-import { WorkspacePage } from "../features/workspace/WorkspacePage";
 import { useActiveTenant } from "../lib/ui-hooks";
 import { replace } from "../lib/router";
+import { lazyPage } from "./lazy-page";
 import { LEGACY_REDIRECTS } from "./nav";
+
+// Home opens with the app. Each page below is fetched when it is first opened.
+const AccountDetailPage = lazyPage(() =>
+  import("../features/accounting/AccountDetailPage").then((m) => m.AccountDetailPage),
+);
+const AccountsPage = lazyPage(() =>
+  import("../features/accounting/AccountsPage").then((m) => m.AccountsPage),
+);
+const AskPage = lazyPage(() => import("../features/ask/AskPage").then((m) => m.AskPage));
+const AskCancelledPage = lazyPage(() =>
+  import("../features/ask/AskProposalPages").then((m) => m.AskCancelledPage),
+);
+const AskProposalPage = lazyPage(() =>
+  import("../features/ask/AskProposalPages").then((m) => m.AskProposalPage),
+);
+const AskResultPage = lazyPage(() =>
+  import("../features/ask/AskProposalPages").then((m) => m.AskResultPage),
+);
+const ChatHistoryPage = lazyPage(() =>
+  import("../features/ask/ChatHistoryPage").then((m) => m.ChatHistoryPage),
+);
+const AssetsPage = lazyPage(() =>
+  import("../features/assets/AssetsPage").then((m) => m.AssetsPage),
+);
+const BankMatchPage = lazyPage(() =>
+  import("../features/banking/BankMatchPage").then((m) => m.BankMatchPage),
+);
+const BankMatchedPage = lazyPage(() =>
+  import("../features/banking/BankMatchedPage").then((m) => m.BankMatchedPage),
+);
+const BankingPage = lazyPage(() =>
+  import("../features/banking/BankingPage").then((m) => m.BankingPage),
+);
+const RulesPage = lazyPage(() =>
+  import("../features/banking/rules/RulesPage").then((m) => m.RulesPage),
+);
+const RuleEditorPage = lazyPage(() =>
+  import("../features/banking/rules/RuleEditorPage").then((m) => m.RuleEditorPage),
+);
+const ReviewQueuePage = lazyPage(() =>
+  import("../features/banking/ReviewQueuePage").then((m) => m.ReviewQueuePage),
+);
+const ClosePage = lazyPage(() => import("../features/close/ClosePage").then((m) => m.ClosePage));
+const OutcomeRecoveryPage = lazyPage(() =>
+  import("../features/common/RecoveryPages").then((m) => m.OutcomeRecoveryPage),
+);
+const PeriodBlockedPage = lazyPage(() =>
+  import("../features/common/RecoveryPages").then((m) => m.PeriodBlockedPage),
+);
+const ContactsPage = lazyPage(() =>
+  import("../features/contacts/ContactsPage").then((m) => m.ContactsPage),
+);
+const PartyRecordPage = lazyPage(() =>
+  import("../features/contacts/PartyRecordPage").then((m) => m.PartyRecordPage),
+);
+const ClaimsListPage = lazyPage(() =>
+  import("../features/expenses/ClaimsListPage").then((m) => m.ClaimsListPage),
+);
+const ExpensePage = lazyPage(() =>
+  import("../features/expenses/ExpensePage").then((m) => m.ExpensePage),
+);
+const ExpenseSubmittedPage = lazyPage(() =>
+  import("../features/expenses/ExpenseSubmittedPage").then((m) => m.ExpenseSubmittedPage),
+);
+const PaidExpensePage = lazyPage(() =>
+  import("../features/expenses/PaidExpensePage").then((m) => m.PaidExpensePage),
+);
+const GroupPage = lazyPage(() => import("../features/group/GroupPage").then((m) => m.GroupPage));
+const InventoryItemPage = lazyPage(() =>
+  import("../features/inventory/InventoryItemPage").then((m) => m.InventoryItemPage),
+);
+const InventoryPage = lazyPage(() =>
+  import("../features/inventory/InventoryPage").then((m) => m.InventoryPage),
+);
+const TurnaroundPage = lazyPage(() =>
+  import("../features/inventory/TurnaroundPage").then((m) => m.TurnaroundPage),
+);
+const WarehousesPage = lazyPage(() =>
+  import("../features/inventory/WarehousesPage").then((m) => m.WarehousesPage),
+);
+const ItemsPage = lazyPage(() => import("../features/items/ItemsPage").then((m) => m.ItemsPage));
+const JournalDetailPage = lazyPage(() =>
+  import("../features/journal/JournalDetailPage").then((m) => m.JournalDetailPage),
+);
+const JournalPage = lazyPage(() =>
+  import("../features/journal/JournalPage").then((m) => m.JournalPage),
+);
+const AllContactsPage = lazyPage(() =>
+  import("../features/lists/AllContactsPage").then((m) => m.AllContactsPage),
+);
+const CreditNotesPage = lazyPage(() =>
+  import("../features/lists/CreditNotesPage").then((m) => m.CreditNotesPage),
+);
+const PaymentsMadePage = lazyPage(() =>
+  import("../features/lists/PaymentsMadePage").then((m) => m.PaymentsMadePage),
+);
+const PaymentsReceivedPage = lazyPage(() =>
+  import("../features/lists/PaymentsReceivedPage").then((m) => m.PaymentsReceivedPage),
+);
+const QuotesPage = lazyPage(() => import("../features/lists/QuotesPage").then((m) => m.QuotesPage));
+const VendorCreditsPage = lazyPage(() =>
+  import("../features/lists/VendorCreditsPage").then((m) => m.VendorCreditsPage),
+);
+const IncomingPage = lazyPage(() =>
+  import("../features/money-in/IncomingPage").then((m) => m.IncomingPage),
+);
+const InvoiceDetailPage = lazyPage(() =>
+  import("../features/money-in/InvoiceDetailPage").then((m) => m.InvoiceDetailPage),
+);
+const InvoiceIssuedPage = lazyPage(() =>
+  import("../features/money-in/InvoiceIssuedPage").then((m) => m.InvoiceIssuedPage),
+);
+const InvoiceNewPage = lazyPage(() =>
+  import("../features/money-in/InvoiceNewPage").then((m) => m.InvoiceNewPage),
+);
+const InvoiceReviewPage = lazyPage(() =>
+  import("../features/money-in/InvoiceReviewPage").then((m) => m.InvoiceReviewPage),
+);
+const ReceiptPage = lazyPage(() =>
+  import("../features/money-in/ReceiptPage").then((m) => m.ReceiptPage),
+);
+const ReceiptRecordedPage = lazyPage(() =>
+  import("../features/money-in/ReceiptRecordedPage").then((m) => m.ReceiptRecordedPage),
+);
+const BillApprovedPage = lazyPage(() =>
+  import("../features/money-out/BillApprovedPage").then((m) => m.BillApprovedPage),
+);
+const BillNewPage = lazyPage(() =>
+  import("../features/money-out/BillNewPage").then((m) => m.BillNewPage),
+);
+const BillReviewPage = lazyPage(() =>
+  import("../features/money-out/BillReviewPage").then((m) => m.BillReviewPage),
+);
+const BillsPage = lazyPage(() =>
+  import("../features/money-out/BillsPage").then((m) => m.BillsPage),
+);
+const DocumentReviewPage = lazyPage(() =>
+  import("../features/money-out/DocumentReviewPage").then((m) => m.DocumentReviewPage),
+);
+const DuplicatePage = lazyPage(() =>
+  import("../features/money-out/DuplicatePage").then((m) => m.DuplicatePage),
+);
+const EvidenceDetailPage = lazyPage(() =>
+  import("../features/money-out/EvidenceDetailPage").then((m) => m.EvidenceDetailPage),
+);
+const EvidencePage = lazyPage(() =>
+  import("../features/money-out/EvidencePage").then((m) => m.EvidencePage),
+);
+const UploadPage = lazyPage(() =>
+  import("../features/money-out/UploadPage").then((m) => m.UploadPage),
+);
+const ApprovePaymentPage = lazyPage(() =>
+  import("../features/payments/ApprovePage").then((m) => m.ApprovePaymentPage),
+);
+const PaymentRunsPage = lazyPage(() =>
+  import("../features/payment-runs/RunsPage").then((m) => m.RunsPage),
+);
+const NewPaymentRunPage = lazyPage(() =>
+  import("../features/payment-runs/NewRunPage").then((m) => m.NewRunPage),
+);
+const PaymentRunPage = lazyPage(() =>
+  import("../features/payment-runs/RunPage").then((m) => m.RunPage),
+);
+const PaymentsPage = lazyPage(() =>
+  import("../features/payments/PaymentsPage").then((m) => m.PaymentsPage),
+);
+const AdvancePage = lazyPage(() =>
+  import("../features/paying/AdvancePage").then((m) => m.AdvancePage),
+);
+const PreparePaymentPage = lazyPage(() =>
+  import("../features/payments/PreparePage").then((m) => m.PreparePaymentPage),
+);
+const ReleasePaymentPage = lazyPage(() =>
+  import("../features/payments/ReleasePage").then((m) => m.ReleasePaymentPage),
+);
+const PaymentSentPage = lazyPage(() =>
+  import("../features/payments/SentPage").then((m) => m.PaymentSentPage),
+);
+const PaymentSettledPage = lazyPage(() =>
+  import("../features/payments/SettledPage").then((m) => m.PaymentSettledPage),
+);
+const ProjectsPage = lazyPage(() =>
+  import("../features/projects/ProjectsPage").then((m) => m.ProjectsPage),
+);
+const PurchaseOrderPage = lazyPage(() =>
+  import("../features/purchases/PurchaseOrderPage").then((m) => m.PurchaseOrderPage),
+);
+const PurchasesPage = lazyPage(() =>
+  import("../features/purchases/PurchasesPage").then((m) => m.PurchasesPage),
+);
+const ReportsPage = lazyPage(() =>
+  import("../features/reports/ReportsPage").then((m) => m.ReportsPage),
+);
+const SalesOrderPage = lazyPage(() =>
+  import("../features/sales/SalesOrderPage").then((m) => m.SalesOrderPage),
+);
+const SalesOrdersPage = lazyPage(() =>
+  import("../features/sales/SalesOrdersPage").then((m) => m.SalesOrdersPage),
+);
+const SettingsPage = lazyPage(() =>
+  import("../features/settings/SettingsPage").then((m) => m.SettingsPage),
+);
+const TasksPage = lazyPage(() => import("../features/tasks/TasksPage").then((m) => m.TasksPage));
+const ReturnPage = lazyPage(() =>
+  import("../features/gst-returns/ReturnPage").then((m) => m.ReturnPage),
+);
+const StatementPage = lazyPage(() =>
+  import("../features/gst-returns/StatementPage").then((m) => m.StatementPage),
+);
+const TaxPage = lazyPage(() => import("../features/tax/TaxPage").then((m) => m.TaxPage));
+const TreasuryPage = lazyPage(() =>
+  import("../features/treasury/TreasuryPage").then((m) => m.TreasuryPage),
+);
+const ClientPeoplePage = lazyPage(() =>
+  import("../features/firm/ClientPeoplePage").then((m) => m.ClientPeoplePage),
+);
+const ClientsPage = lazyPage(() =>
+  import("../features/firm/ClientsPage").then((m) => m.ClientsPage),
+);
+const FirmAttachPage = lazyPage(() =>
+  import("../features/firm/FirmAttachPage").then((m) => m.FirmAttachPage),
+);
+const FirmInboxPage = lazyPage(() =>
+  import("../features/firm/FirmInboxPage").then((m) => m.FirmInboxPage),
+);
+const FirmJoinPage = lazyPage(() =>
+  import("../features/firm/FirmJoinPage").then((m) => m.FirmJoinPage),
+);
+const FirmTeamPage = lazyPage(() =>
+  import("../features/firm/FirmTeamPage").then((m) => m.FirmTeamPage),
+);
+const BudgetsPage = lazyPage(() =>
+  import("../features/reports/budgets/BudgetsPage").then((m) => m.BudgetsPage),
+);
+const BudgetEditorPage = lazyPage(() =>
+  import("../features/reports/budgets/BudgetEditorPage").then((m) => m.BudgetEditorPage),
+);
+const ImportsPage = lazyPage(() =>
+  import("../features/migration/ImportsPage").then((m) => m.ImportsPage),
+);
+const ImportPage = lazyPage(() =>
+  import("../features/migration/ImportPage").then((m) => m.ImportPage),
+);
+const SetupPage = lazyPage(() => import("../features/setup/SetupPage").then((m) => m.SetupPage));
+const ChartSetupPage = lazyPage(() =>
+  import("../features/setup/ChartSetupPage").then((m) => m.ChartSetupPage),
+);
+const OpeningPage = lazyPage(() =>
+  import("../features/setup/OpeningPage").then((m) => m.OpeningPage),
+);
+const FirmTemplatesPage = lazyPage(() =>
+  import("../features/setup/FirmTemplatesPage").then((m) => m.FirmTemplatesPage),
+);
+const RecurringPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringPage),
+);
+const RecurringNewPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringNewPage),
+);
+const RecurringDetailPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringDetailPage),
+);
+const RemindersPage = lazyPage(() =>
+  import("../features/sending/RemindersPage").then((m) => m.RemindersPage),
+);
+const SenderPage = lazyPage(() =>
+  import("../features/sending/SenderPage").then((m) => m.SenderPage),
+);
+const SendPage = lazyPage(() => import("../features/sending/SendPage").then((m) => m.SendPage));
+const JoinPage = lazyPage(() => import("../features/workspace/JoinPage").then((m) => m.JoinPage));
+const WorkspacePage = lazyPage(() =>
+  import("../features/workspace/WorkspacePage").then((m) => m.WorkspacePage),
+);
 
 /** The target, keeping whatever the old address was asked with. */
 function withSearch(to: string): string {
@@ -97,6 +305,27 @@ function Redirect({ to }: { to: string }): null {
  * addresses redirect through LEGACY_REDIRECTS so old links keep working. A path
  * that matches nothing renders a not-found page. */
 export function RoutePage({ path }: { path: string }): React.JSX.Element {
+  return (
+    <Suspense fallback={<PageLoading />}>
+      <OpenPage path={path} />
+    </Suspense>
+  );
+}
+
+/** Holds a page's place while its code is fetched: the shape of a toolbar and
+ * a few rows, and no words. */
+function PageLoading(): React.JSX.Element {
+  return (
+    <div data-slot="page-loading" aria-busy="true" className="flex flex-col gap-4 py-6">
+      <Skeleton className="h-10 w-1/3" />
+      <Skeleton className="h-16 w-full" />
+      <Skeleton className="h-16 w-full" />
+      <Skeleton className="h-16 w-full" />
+    </div>
+  );
+}
+
+function OpenPage({ path }: { path: string }): React.JSX.Element {
   const tenant = useActiveTenant();
   const legacy = LEGACY_REDIRECTS[path];
   if (legacy) return <Redirect to={legacy} />;
@@ -121,6 +350,16 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
     return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
   }
+  const clientImport = path.match(/^\/app\/setup\/import\/([^/]+)$/);
+  if (clientImport) return <ImportPage importId={decodeURIComponent(clientImport[1] ?? "")} />;
+  const budget = path.match(/^\/app\/tools\/reports\/budgets\/(?!new$)([^/]+)$/);
+  if (budget) return <BudgetEditorPage budgetId={decodeURIComponent(budget[1] ?? "")} />;
+  const paymentRun = path.match(/^\/app\/money\/payments\/runs\/(?!new$)([^/]+)$/);
+  if (paymentRun) return <PaymentRunPage runId={decodeURIComponent(paymentRun[1] ?? "")} />;
+  const sending = path.match(/^\/app\/money\/invoices\/([^/]+)\/send$/);
+  if (sending) return <SendPage headerId={decodeURIComponent(sending[1] ?? "")} />;
+  const recurring = path.match(/^\/app\/sales\/recurring\/(?!new$)([^/]+)$/);
+  if (recurring) return <RecurringDetailPage id={decodeURIComponent(recurring[1] ?? "")} />;
   // Quotes and credits use the invoice screens under their own addresses.
   const sibling = path.match(
     /^\/app\/(?:sales\/(?:quotes|credit-notes)|purchases\/vendor-credits)\/(?!new$)([^/]+)(?:\/(review|issued|edit))?$/,
@@ -170,6 +409,18 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   if (expenseSubmitted) {
     return <ExpenseSubmittedPage claimId={decodeURIComponent(expenseSubmitted[1] ?? "")} />;
   }
+  // One GST return, or one month's GSTR-2B. Its own key: nothing typed for one
+  // period may reach another.
+  const gst = returnRoute(path);
+  if (gst)
+    return gst.kind === "return" ? (
+      <ReturnPage key={path} returnRef={gst.ref} />
+    ) : (
+      <StatementPage key={path} registrationId={gst.registrationId} month={gst.month} />
+    );
+  // A firm's own screens (ADR-0018): one client's people sits under Clients.
+  const firmClient = path.match(/^\/app\/firm\/clients\/([^/]+)$/);
+  if (firmClient) return <ClientPeoplePage tenantId={decodeURIComponent(firmClient[1] ?? "")} />;
   switch (path) {
     case "/app":
     case "/app/":
@@ -198,6 +449,34 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <WorkspacePage />;
     case "/app/join":
       return <JoinPage />;
+    case "/app/firm":
+      return <ClientsPage />;
+    case "/app/firm/inbox":
+      return <FirmInboxPage />;
+    case "/app/firm/team":
+      return <FirmTeamPage />;
+    case "/app/firm/attach":
+      return <FirmAttachPage />;
+    case "/app/firm/join":
+      return <FirmJoinPage />;
+    case "/app/firm/templates":
+      return <FirmTemplatesPage />;
+    case "/app/setup":
+      return <SetupPage />;
+    case "/app/setup/chart":
+      return <ChartSetupPage />;
+    case "/app/setup/import":
+      return <ImportsPage />;
+    case "/app/setup/opening":
+      return <OpeningPage />;
+    case "/app/sales/recurring":
+      return <RecurringPage />;
+    case "/app/sales/recurring/new":
+      return <RecurringNewPage />;
+    case "/app/sales/reminders":
+      return <RemindersPage />;
+    case "/app/settings/sender":
+      return <SenderPage />;
     case "/app/settings":
       return <SettingsPage />;
     // ── Sales, purchases and banking ──
@@ -219,6 +498,12 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <BankingPage />;
     case "/app/money/bank/review":
       return <ReviewQueuePage />;
+    case "/app/money/bank/rules":
+      return <RulesPage />;
+    case "/app/money/bank/rules/new":
+      return <RuleEditorPage mode="new" />;
+    case "/app/money/bank/rules/edit":
+      return <RuleEditorPage mode="edit" />;
     case "/app/sales/quotes":
       return <QuotesPage />;
     case "/app/sales/quotes/new":
@@ -241,8 +526,14 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     case "/app/money/payments":
     case "/app/money/payments/queue":
       return <PaymentsPage />;
+    case "/app/money/payments/runs":
+      return <PaymentRunsPage />;
+    case "/app/money/payments/runs/new":
+      return <NewPaymentRunPage />;
     case "/app/money/payments/prepare":
       return <PreparePaymentPage />;
+    case "/app/money/payments/advance":
+      return <AdvancePage />;
     case "/app/money/payments/approve":
       return <ApprovePaymentPage />;
     case "/app/money/payments/release":
@@ -256,6 +547,10 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <AccountsPage />;
     case "/app/tools/reports":
       return <ReportsPage />;
+    case "/app/tools/reports/budgets":
+      return <BudgetsPage />;
+    case "/app/tools/reports/budgets/new":
+      return <BudgetEditorPage budgetId={null} />;
     case "/app/tools/inventory":
       return <InventoryPage />;
     case "/app/tools/inventory/warehouses":

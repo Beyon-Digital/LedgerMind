@@ -48,6 +48,8 @@ COVERED = {
     "payments.unapplied.apply": "payments.apply_to_open_items",
     "commercial.party.update": "party.update_details",
     "commercial.catalog.upsert": "catalog.update_item",
+    "commercial.catalog.classify": "items.classify",
+    "tax.return.prepare": "tax.prepare_return (staged by the GST return operator's code, never by a model)",
     "payments.payment.record": "sme.preview_record_payment",
     "payments.receipt.record": "sme.preview_record_receipt",
     "recon.match.confirm": "sme.preview_confirm_match",
@@ -66,7 +68,7 @@ MEANING = {
 
 READS = [
     ("list_accounts, get_account, trial_balance, income_statement, balance_sheet, general_ledger", "ledger"),
-    ("list_tax_codes, get_tax_code, compute_tax, tax_report, list_tax_packs, list_tax_registrations, resolve_tax, get_gst_draft, preview_gst_draft, get_tax_profile", "tax"),
+    ("list_tax_codes, get_tax_code, compute_tax, tax_report, list_tax_packs, list_tax_registrations, resolve_tax, get_gst_draft, preview_gst_draft, get_tax_profile, get_tax_calendar, get_tax_return, get_gstr2b_reconciliation", "tax"),
     ("list_media, get_media, extract_document_text", "documents"),
     ("sme.ar_aging, sme.ap_aging, sme.open_items, sme.customer_statement, sme.vendor_statement, sme.bill_status, sme.document_status, sme.payment_status, sme.cash_movement, sme.unmatched_bank_items", "receivables, payables, cash"),
     ("current_datetime, app_screens, web_search, web_fetch, exchange_rate", "live data and navigation"),

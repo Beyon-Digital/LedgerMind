@@ -3,22 +3,25 @@
 //! receivable + APPLY allocations from `get_open_item_by_header`, the due
 //! schedule from `get_schedule`, and the stored line columns.
 
-import React from "react";
+import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   DataCard,
   ErrorState,
   NText,
   useTheme,
+  Beside,
 } from "@finops/ui-native";
 
-import { stale, workspaceKeys } from "../../lib/query";
+import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
+import { useCan } from "../../lib/items";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
+import { ChangeInvoiceSheet } from "./ChangeInvoiceSheet";
 import {
   getDocumentHeader,
   getOpenItemDetailByHeader,
@@ -35,6 +38,10 @@ import {
   partyName,
   StatusPill,
 } from "./shared";
+import { openDocumentPdf } from "../../lib/documents";
+import { sendingRefusal } from "../../lib/sending";
+import { useIssuedCharges } from "../../lib/india-tax";
+import { TaxCharges } from "./LineTaxCard";
 
 const STATE_TONE = {
   draft: { label: "Draft", tone: "neutral" as const },
@@ -51,6 +58,9 @@ export function InvoiceDetailScreen(): React.JSX.Element {
   const router = useRouter();
   const tenant = useActiveTenant();
   const { colors } = useTheme();
+  const queryClient = useQueryClient();
+  const can = useCan();
+  const [changing, setChanging] = useState<"void" | "replace" | null>(null);
 
   const headerQuery = useQuery({
     queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "header"],
@@ -76,6 +86,13 @@ export function InvoiceDetailScreen(): React.JSX.Element {
     queryFn: ({ signal }) => getSchedule(headerId, { signal }),
   });
   const party = documentWords(headerQuery.data?.kind).party;
+  const charges = useIssuedCharges(
+    headerId,
+    headerQuery.data?.status === "ISSUED",
+  );
+  const pdf = useMutation({
+    mutationFn: () => openDocumentPdf(headerId, documentRef(headerQuery.data!)),
+  });
   const contactsQuery = useQuery({
     queryKey:
       party === "CUSTOMER"
@@ -127,7 +144,32 @@ export function InvoiceDetailScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell route="/money/incoming" title={documentRef(header)}>
+    <ScreenShell
+      route="/money/incoming"
+      title={documentRef(header)}
+      headerActions={
+        words.party === "CUSTOMER" && header.status === "ISSUED"
+          ? [
+              {
+                icon: "file",
+                label: "Open the PDF",
+                onPress: () => pdf.mutate(),
+              },
+              {
+                icon: "send",
+                label: "Send",
+                onPress: () =>
+                  router.push(`/money/invoices/${headerId}/send` as never),
+              },
+            ]
+          : []
+      }
+    >
+      {pdf.error ? (
+        <LaneNotice tone="warning">
+          {sendingRefusal(pdf.error) ?? "The PDF could not be opened."}
+        </LaneNotice>
+      ) : null}
       <View style={styles.statusRow}>
         <StatusPill label={badge.label} tone={badge.tone} />
         <NText
@@ -176,6 +218,41 @@ export function InvoiceDetailScreen(): React.JSX.Element {
         </Button>
       ) : null}
 
+      {isInvoice && header.status === "ISSUED" ? (
+        <View style={styles.changes}>
+          {can("commercial.document.cancel_replace") ? (
+            <Button
+              variant="secondary"
+              style={{ flex: 1 }}
+              onPress={() => setChanging("replace")}
+            >
+              Replace
+            </Button>
+          ) : null}
+          {can("commercial.document.void") ? (
+            <Button
+              variant="secondary"
+              style={{ flex: 1 }}
+              onPress={() => setChanging("void")}
+            >
+              Void
+            </Button>
+          ) : null}
+        </View>
+      ) : null}
+      <ChangeInvoiceSheet
+        kind={changing}
+        reference={documentRef(header)}
+        target={header}
+        onClose={() => setChanging(null)}
+        onDone={(replacement) => {
+          setChanging(null);
+          void invalidateMoneyInWrites(queryClient, tenant);
+          if (replacement)
+            router.replace(`/money/invoices/${replacement}/edit` as never);
+        }}
+      />
+
       {isInvoice ? (
         <AskCopilotButton
           record={{
@@ -215,6 +292,9 @@ export function InvoiceDetailScreen(): React.JSX.Element {
           </Fact>
           {header.memo ? <Fact label="Memo">{header.memo}</Fact> : null}
         </View>
+        {charges.length > 0 ? (
+          <TaxCharges charges={charges} currency={header.currency} />
+        ) : null}
       </DataCard>
 
       {item ? (
@@ -272,7 +352,16 @@ export function InvoiceDetailScreen(): React.JSX.Element {
       <DataCard icon="tasks" title="Lines" loading={linesQuery.isLoading}>
         {(linesQuery.data ?? []).map((line) => (
           <View key={line.line_id} style={styles.lineRow}>
-            <View style={{ flex: 1, minWidth: 0 }}>
+            <Beside
+              align="center"
+              end={
+                <Money
+                  amount={line.gross_amount}
+                  currency={header.currency}
+                  variant="smallMedium"
+                />
+              }
+            >
               <NText
                 variant="smallMedium"
                 color={colors.textPrimary}
@@ -298,12 +387,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
                   variant="caption"
                 />
               </NText>
-            </View>
-            <Money
-              amount={line.gross_amount}
-              currency={header.currency}
-              variant="smallMedium"
-            />
+            </Beside>
           </View>
         ))}
       </DataCard>
@@ -321,6 +405,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   statusRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  changes: { flexDirection: "row", gap: 10 },
   facts: { flexDirection: "row", flexWrap: "wrap" },
   allocRow: {
     flexDirection: "row",

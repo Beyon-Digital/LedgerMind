@@ -31,6 +31,27 @@ mod m20261120_000402_sales_orders;
 mod m20261120_000403_inventory_replenishment;
 mod m20261202_000404_ai_message_feedback;
 mod m20261208_000405_desktop_agent;
+mod m20261225_000406_line_tax_charge_basis;
+mod m20261225_000424_document_presentation;
+mod m20261225_000425_customer_statements;
+mod m20261225_000426_document_links;
+mod m20261225_000427_delivery_messages;
+mod m20261225_000428_email_preferences_and_notices;
+mod m20261225_000429_dunning_policies;
+mod m20261225_000431_ai_call_records;
+mod m20261225_000453_workspace_exports;
+mod m20261225_000454_webhooks;
+mod m20261225_000461_client_imports;
+mod m20261226_000407_bank_statement_formats;
+mod m20261226_000408_bank_rules;
+mod m20261225_000419_chart_account_parents;
+mod m20261225_000420_opening_balances;
+mod m20261225_000421_setup_choices;
+mod m20261225_000410_payment_runs;
+mod m20261225_000411_bank_rule_pause;
+mod m20261225_000412_cash_flow_classes;
+mod m20261225_000413_gl_budgets;
+mod m20261225_000414_bank_rule_purchase;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -86,6 +107,24 @@ mod m20261004_000151_create_finance_agent_enterprise;
 mod m20261005_000152_create_worker_heartbeats;
 mod m20261005_000153_posting_line_keyset_indexes;
 mod m20261018_000154_create_tax_profile_revisions;
+mod m20261225_000436_catalog_item_classifications;
+mod m20261225_000437_line_tax_itc_eligibility;
+mod m20261225_000438_gst_document_facts;
+mod m20261225_000439_tax_registration_schemes;
+mod m20261225_000440_party_withholding_profiles;
+mod m20261225_000441_document_withholdings;
+mod m20261225_000442_payment_withholdings;
+mod m20261225_000469_tax_filing_preferences;
+mod m20261225_000470_tax_return_versions;
+mod m20261225_000471_gstr2b_statements;
+mod m20261225_000472_tax_return_filings;
+mod m20261225_000473_tax_return_settlements;
+mod m20261225_000474_several_registrations;
+mod m20261225_000475_claim_line_purchase;
+mod m20261225_000476_tax_return_trigger;
+mod m20261225_000496_client_import_attempts;
+mod m20261225_000477_claim_line_supplier;
+mod m20261225_000497_paid_by_hand;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -177,6 +216,45 @@ impl MigratorTrait for Migrator {
             Box::new(m20261120_000403_inventory_replenishment::Migration),
             Box::new(m20261202_000404_ai_message_feedback::Migration),
             Box::new(m20261208_000405_desktop_agent::Migration),
+            Box::new(m20261225_000406_line_tax_charge_basis::Migration),
+            Box::new(m20261226_000407_bank_statement_formats::Migration),
+            Box::new(m20261226_000408_bank_rules::Migration),
+            Box::new(m20261225_000419_chart_account_parents::Migration),
+            Box::new(m20261225_000420_opening_balances::Migration),
+            Box::new(m20261225_000421_setup_choices::Migration),
+            Box::new(m20261225_000424_document_presentation::Migration),
+            Box::new(m20261225_000425_customer_statements::Migration),
+            Box::new(m20261225_000426_document_links::Migration),
+            Box::new(m20261225_000427_delivery_messages::Migration),
+            Box::new(m20261225_000428_email_preferences_and_notices::Migration),
+            Box::new(m20261225_000429_dunning_policies::Migration),
+            Box::new(m20261225_000431_ai_call_records::Migration),
+            Box::new(m20261225_000453_workspace_exports::Migration),
+            Box::new(m20261225_000454_webhooks::Migration),
+            Box::new(m20261225_000410_payment_runs::Migration),
+            Box::new(m20261225_000436_catalog_item_classifications::Migration),
+            Box::new(m20261225_000437_line_tax_itc_eligibility::Migration),
+            Box::new(m20261225_000438_gst_document_facts::Migration),
+            Box::new(m20261225_000439_tax_registration_schemes::Migration),
+            Box::new(m20261225_000440_party_withholding_profiles::Migration),
+            Box::new(m20261225_000441_document_withholdings::Migration),
+            Box::new(m20261225_000442_payment_withholdings::Migration),
+            Box::new(m20261225_000461_client_imports::Migration),
+            Box::new(m20261225_000411_bank_rule_pause::Migration),
+            Box::new(m20261225_000412_cash_flow_classes::Migration),
+            Box::new(m20261225_000413_gl_budgets::Migration),
+            Box::new(m20261225_000469_tax_filing_preferences::Migration),
+            Box::new(m20261225_000470_tax_return_versions::Migration),
+            Box::new(m20261225_000471_gstr2b_statements::Migration),
+            Box::new(m20261225_000472_tax_return_filings::Migration),
+            Box::new(m20261225_000473_tax_return_settlements::Migration),
+            Box::new(m20261225_000474_several_registrations::Migration),
+            Box::new(m20261225_000414_bank_rule_purchase::Migration),
+            Box::new(m20261225_000475_claim_line_purchase::Migration),
+            Box::new(m20261225_000476_tax_return_trigger::Migration),
+            Box::new(m20261225_000496_client_import_attempts::Migration),
+            Box::new(m20261225_000477_claim_line_supplier::Migration),
+            Box::new(m20261225_000497_paid_by_hand::Migration),
         ]
     }
 }

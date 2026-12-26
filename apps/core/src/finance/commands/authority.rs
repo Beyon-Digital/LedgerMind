@@ -125,6 +125,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("assets.schedule.revise", p(&["journal:adjust"], false, &[])),
     ("bank.statement_line", p(&[], false, &[])),
     ("banking.account.open", p(&["bank:import"], false, &[])),
+    (
+        "banking.account.store_details",
+        p(&["bank:import"], false, &["BANK_DETAIL_SECRET"]),
+    ),
     ("banking.account.update", p(&["bank:import"], false, &[])),
     ("banking.import.commit", p(&["bank:import"], false, &[])),
     ("banking.import.parse", p(&["bank:import"], false, &[])),
@@ -142,6 +146,25 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
                 "BANK_LINE",
             ],
         ),
+    ),
+    // The lines are categorised by their own `banking.line.categorize`
+    // commands, which declare the effects.
+    ("banking.rule.apply", p(&["bank:match"], false, &[])),
+    (
+        "banking.rule.archive",
+        p(&["bank:match"], false, &["BANK_RULE"]),
+    ),
+    (
+        "banking.rule.reorder",
+        p(&["bank:match"], false, &["BANK_RULE"]),
+    ),
+    (
+        "banking.rule.set_paused",
+        p(&["bank:match"], false, &["BANK_RULE"]),
+    ),
+    (
+        "banking.rule.upsert",
+        p(&["bank:match"], false, &["BANK_RULE"]),
     ),
     ("books.adjustment.post", p(&["journal:adjust"], false, &[])),
     ("books.batch.post", p(&["journal:post"], false, &[])),
@@ -191,6 +214,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["party:write"], false, &["WORK_ITEM"]),
     ),
     (
+        "commercial.catalog.classify",
+        p(&["party:write"], false, &["CATALOG_CLASSIFICATION"]),
+    ),
+    (
         "commercial.catalog.link_stock",
         p(&["party:write"], false, &[]),
     ),
@@ -203,6 +230,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "commercial.document.cancel_replace",
         p(&["bill:approve", "invoice:correct"], false, &[]),
+    ),
+    (
+        "commercial.document.capture_presentation",
+        p(&["invoice:issue"], false, &["DOCUMENT_PRESENTATION"]),
     ),
     (
         "commercial.document.correct",
@@ -233,6 +264,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["bill:approve", "invoice:correct"], false, &[]),
     ),
     (
+        "commercial.document_link.create",
+        p(&["invoice:issue"], false, &["DOCUMENT_LINK"]),
+    ),
+    (
+        "commercial.document_link.revoke",
+        p(&["invoice:issue"], false, &["DOCUMENT_LINK"]),
+    ),
+    (
         "commercial.document_series.upsert",
         p(&["policy:manage"], false, &[]),
     ),
@@ -242,6 +281,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("commercial.party.create", p(&["party:write"], false, &[])),
     (
+        "commercial.party.email_preference.set",
+        p(&["party:write"], false, &["EMAIL_PREFERENCE"]),
+    ),
+    (
         "commercial.party.import_rows",
         p(&["party:write"], false, &[]),
     ),
@@ -250,7 +293,15 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["party:write"], false, &["PARTY_ALIAS"]),
     ),
     ("commercial.party.update", p(&["party:write"], false, &[])),
+    (
+        "commercial.sender_profile.save",
+        p(&["entity:manage"], false, &["SENDER_PROFILE"]),
+    ),
     ("commercial.terms.upsert", p(&["party:write"], false, &[])),
+    (
+        "commercial.uom.set_gst_uqc",
+        p(&["party:write"], false, &["UNIT_OF_MEASURE"]),
+    ),
     (
         "consolidation.elimination_rule.create",
         p(&["entity:manage"], false, &[]),
@@ -303,6 +354,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("controls.evaluate", p(&["policy:manage"], false, &[])),
     ("controls.seed", p(&["policy:manage"], false, &[])),
+    ("core.accounts.import_csv", p(&["journal:post"], false, &[])),
     ("core.accounts.upsert", p(&["journal:post"], false, &[])),
     (
         "corrections.credit.apply",
@@ -636,6 +688,27 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["payment:release"], false, &["WORK_ITEM", "ar_open_items"]),
     ),
     (
+        "payments.run.cancel",
+        p(&["payment:prepare"], false, &["PAYMENT_RUN"]),
+    ),
+    (
+        "payments.run.create",
+        p(&["payment:prepare"], false, &["PAYMENT_RUN"]),
+    ),
+    ("payments.run.download", p(&["payment:release"], false, &[])),
+    (
+        "payments.run.export",
+        p(&["payment:release"], false, &["PAYMENT_RUN"]),
+    ),
+    (
+        "payments.run.mark_returned",
+        p(&["payment:record"], false, &["PAYMENT_RUN"]),
+    ),
+    (
+        "payments.run.remove_line",
+        p(&["payment:prepare"], false, &["PAYMENT_RUN"]),
+    ),
+    (
         "payments.unapplied.apply",
         p(&["payment:record"], false, &[]),
     ),
@@ -807,7 +880,16 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "projects.recurring.repair",
         p(&["policy:manage"], false, &[]),
     ),
-    ("projects.recurring.scan", p(&["policy:manage"], false, &[])),
+    // A person needs `policy:manage`; the service lets the worker, which has
+    // only the drafting capabilities, in on its own channel.
+    (
+        "projects.recurring.scan",
+        p(
+            &["bill:draft", "invoice:draft", "policy:manage"],
+            false,
+            &[],
+        ),
+    ),
     (
         "projects.recurring.transition",
         p(&["policy:manage"], false, &[]),
@@ -847,6 +929,22 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["payment:reconcile"], false, &[]),
     ),
     (
+        "receivables.dunning.policy.activate",
+        p(&["entity:manage"], false, &["DUNNING_POLICY"]),
+    ),
+    (
+        "receivables.dunning.policy.deactivate",
+        p(&["entity:manage"], false, &["DUNNING_POLICY"]),
+    ),
+    (
+        "receivables.dunning.policy.save",
+        p(&["entity:manage"], false, &["DUNNING_POLICY"]),
+    ),
+    (
+        "receivables.dunning.run",
+        p(&["invoice:draft"], false, &["PAYMENT_REMINDER"]),
+    ),
+    (
         "receivables.open_item.close",
         p(&["payment:record"], false, &[]),
     ),
@@ -875,6 +973,18 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["invoice:draft"], false, &[]),
     ),
     (
+        "receivables.reminder.send",
+        p(
+            &["invoice:issue"],
+            false,
+            &["PAYMENT_REMINDER", "DELIVERY_INTENT"],
+        ),
+    ),
+    (
+        "receivables.statement.prepare",
+        p(&["invoice:issue"], false, &["CUSTOMER_STATEMENT"]),
+    ),
+    (
         "recon.adjustment.record",
         p(&["journal:adjust"], false, &[]),
     ),
@@ -887,6 +997,22 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("recon.match.reverse", p(&["payment:reconcile"], false, &[])),
     ("recon.session.close", p(&["bank:match"], false, &[])),
     ("recon.session.open", p(&["bank:match"], false, &[])),
+    (
+        "reporting.budget.create",
+        p(&["period:close"], false, &["GL_BUDGET"]),
+    ),
+    (
+        "reporting.budget.revise",
+        p(&["period:close"], false, &["GL_BUDGET"]),
+    ),
+    (
+        "reporting.budget.set_status",
+        p(&["period:close"], false, &["GL_BUDGET"]),
+    ),
+    (
+        "reporting.cash_flow.classify",
+        p(&["period:close"], false, &["CASH_CLASS"]),
+    ),
     ("revenue.billing.execute", p(&["invoice:issue"], false, &[])),
     (
         "revenue.contract.activate",
@@ -957,6 +1083,21 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["invoice:draft"], false, &["SALES_ORDER"]),
     ),
     (
+        "setup.chart.apply_starter",
+        p(&["entity:manage", "journal:post"], false, &[]),
+    ),
+    (
+        "setup.checklist.choose",
+        p(&["entity:manage", "journal:post"], false, &[]),
+    ),
+    ("setup.import.post", p(&["journal:post"], false, &[])),
+    ("setup.opening.post", p(&["journal:post"], false, &[])),
+    ("setup.opening.reverse", p(&["journal:post"], false, &[])),
+    (
+        "setup.template.apply",
+        p(&["entity:manage", "journal:post"], false, &[]),
+    ),
+    (
         "simulation.scenario.apply",
         p(&["journal:post"], false, &[]),
     ),
@@ -969,10 +1110,22 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["report:export"], false, &[]),
     ),
     ("simulation.scenario.run", p(&["report:export"], false, &[])),
+    (
+        "tax.filing.preferences.save",
+        p(&["entity:manage"], false, &["TAX_FILING_PREFERENCES"]),
+    ),
     ("tax.gst.draft.save", p(&["entity:manage"], false, &[])),
+    (
+        "tax.gst.gstr2b.import",
+        p(&["entity:manage"], false, &["GSTR2B_STATEMENT"]),
+    ),
     (
         "tax.profile.save",
         p(&["entity:manage"], false, &["TAX_PROFILE_DRAFT"]),
+    ),
+    (
+        "tax.registration.assign_series",
+        p(&["entity:manage"], false, &["DOCUMENT_SERIES"]),
     ),
     (
         "tax.registration.disable",
@@ -983,8 +1136,52 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
     (
+        "tax.registration.save_details",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.set_default",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.set_scheme",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
         "tax.registration.upgrade",
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.return.mark_filed",
+        p(&["entity:manage"], false, &["TAX_RETURN_FILING"]),
+    ),
+    (
+        "tax.return.prepare",
+        p(&["report:export"], false, &["TAX_RETURN_VERSION"]),
+    ),
+    (
+        "tax.return.review",
+        p(&["entity:manage"], false, &["TAX_RETURN_REVIEW"]),
+    ),
+    (
+        "tax.return.settle",
+        p(
+            &["journal:post"],
+            false,
+            &["TAX_SETTLEMENT", "BOOK_JOURNAL"],
+        ),
+    ),
+    (
+        "tax.return.settlement.reverse",
+        p(
+            &["journal:post"],
+            false,
+            &["TAX_SETTLEMENT", "BOOK_JOURNAL"],
+        ),
+    ),
+    (
+        "tax.withholding.party_profile.save",
+        p(&["party:write"], false, &["PARTY_WITHHOLDING_PROFILE"]),
     ),
     ("temporal.account_activity", p(&["audit:read"], false, &[])),
     ("temporal.journal_lines", p(&["audit:read"], false, &[])),
@@ -1074,6 +1271,11 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
 ];
 
+/// Every operation in the table.
+pub fn operations() -> impl Iterator<Item = &'static str> {
+    POLICIES.iter().map(|(operation, _)| *operation)
+}
+
 /// The policy for `operation`, or `None` when the operation is not
 /// mapped — unmapped commands are rejected at the boundary.
 pub fn policy_for(operation: &str) -> Option<&'static OperationPolicy> {
@@ -1098,6 +1300,15 @@ pub fn all_capabilities() -> Vec<&'static str> {
     out
 }
 
+/// Saying where a vendor's money goes needs a person: no API key may do it,
+/// whatever it holds.
+pub const PAYEE_OPERATIONS: &[&str] = &[
+    "banking.account.store_details",
+    "commercial.bank_detail.store",
+    "commercial.beneficiary.register",
+    "commercial.beneficiary.revise",
+];
+
 /// The service-boundary authorization check (LM-PAR-02) — run inside
 /// [`uow::execute`] before any transaction opens: unmapped operations,
 /// missing capabilities, wrong contract versions, and mandatory-claim
@@ -1118,6 +1329,14 @@ pub fn authorize(
         return Err(super::error::CommandError::forbidden(format!(
             "contract_version_unsupported:{operation}"
         )));
+    }
+    // Releasing money and saying where it goes need a person. The route refuses
+    // a key first; this holds for any path that reaches the unit of work.
+    if ctx.is_api_key()
+        && (crate::finance::copilot::act_gate::is_floor_operation(&operation)
+            || PAYEE_OPERATIONS.contains(&operation.as_str()))
+    {
+        return Err(super::error::CommandError::forbidden("person_required"));
     }
     // A bound approval replaces the manual-invocation gates for the
     // operations that accept one (`approval_bound`): the UoW verifies the

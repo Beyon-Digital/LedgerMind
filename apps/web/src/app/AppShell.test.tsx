@@ -11,8 +11,9 @@ import { accountingApi } from "../lib/accounting-api";
 import { clearWorkspace, resolveActiveWorkspace } from "../lib/active-workspace";
 import { copilotApi } from "../lib/copilot-api";
 import * as preferences from "../lib/preferences";
-import { navigate } from "../lib/router";
+import { navigate, usePathname } from "../lib/router";
 import { AppShell } from "./AppShell";
+import { PageBoundary } from "./ErrorBoundary";
 import { useBackStep } from "./back-step";
 import { useCopilotRecord, useHandToCopilot } from "./copilot-context";
 import { PANEL_DEFAULT, PANEL_MIN, PANEL_STEP, panelMaxWidth } from "./copilot-dock";
@@ -787,5 +788,66 @@ describe("shell dialogs", () => {
     shell(1280);
     const create = screen.getByRole("button", { name: "New" });
     expect(create.textContent).toBe("");
+  });
+});
+
+describe("the browser tab's title", () => {
+  it("names the page", () => {
+    shell(1280, "/app/tools/journal");
+    expect(document.title).toBe("Journal entries · LedgerMind");
+  });
+
+  it("names the section when the section is one screen", async () => {
+    shell(1280, "/app/tasks");
+    expect(document.title).toBe("Inbox · LedgerMind");
+    cleanup();
+    // The section's name for this workspace: tax is GST in India.
+    shell(1280, "/app/tools/tax");
+    await waitFor(() => expect(document.title).toBe("GST · LedgerMind"));
+  });
+
+  it("names the page a record sits under", () => {
+    shell(1280, "/app/money/invoices/5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f");
+    expect(document.title).toBe("Invoices · LedgerMind");
+  });
+
+  it("follows the screen, and is plain outside the shell", () => {
+    const { unmount } = shell(1280, "/app/tools/journal");
+    act(() => navigate("/app/money/bills"));
+    expect(document.title).toBe("Bills · LedgerMind");
+    act(() => navigate("/app/nowhere"));
+    expect(document.title).toBe("LedgerMind");
+    act(() => navigate("/app/home"));
+    expect(document.title).toBe("Home · LedgerMind");
+    unmount();
+    expect(document.title).toBe("LedgerMind");
+  });
+});
+
+describe("a page that fails to render", () => {
+  function Journal(): React.JSX.Element {
+    const path = usePathname();
+    if (path === "/app/tools/journal") throw new Error("synthetic render failure");
+    return <p>Page body at {path}</p>;
+  }
+
+  it("leaves the shell working: the error sits in the page area and the menu still navigates", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    shell(
+      1280,
+      "/app/tools/journal",
+      <PageBoundary>
+        <Journal />
+      </PageBoundary>,
+    );
+    const main = screen.getByRole("main");
+    expect(within(main).getByRole("alert")).toHaveTextContent("This page couldn’t be shown.");
+    expect(within(header()).getByText("Journal entries")).toBeVisible();
+
+    const menu = screen.getByRole("navigation", { name: "Primary" });
+    await user.click(within(menu).getByRole("link", { name: /^Inbox/ }));
+    expect(within(main).getByText("Page body at /app/tasks")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

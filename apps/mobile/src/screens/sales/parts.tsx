@@ -8,13 +8,13 @@ import { useMutation } from "@tanstack/react-query";
 import {
   EmptyState,
   ErrorState,
-  NativeHost,
-  NativeList,
-  NativeRow,
   RowSkeleton,
+  type NativeRowProps,
+  type RecordColumn,
 } from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
 
+import { RecordRows } from "../../components/record-rows";
 import { attemptKey } from "../../lib/attempt-key";
 import { outcomeUnknown, salesRefusal } from "../../lib/sales";
 import { queryError } from "../../lib/ui-hooks";
@@ -30,7 +30,7 @@ export interface ListQuery {
   refetch: () => unknown;
 }
 
-export function SalesList({
+export function SalesList<Row>({
   query,
   count,
   noun,
@@ -38,7 +38,11 @@ export function SalesList({
   icon,
   emptyAction,
   onRefresh,
-  children,
+  rows,
+  rowId,
+  columns,
+  row,
+  onPressRow,
 }: {
   query: ListQuery;
   count: number;
@@ -48,8 +52,11 @@ export function SalesList({
   icon: IconName;
   emptyAction?: React.ReactNode;
   onRefresh: () => Promise<void>;
-  /** The `NativeRow`s. */
-  children: React.ReactNode;
+  rows: readonly Row[];
+  rowId: (row: Row) => string;
+  columns: readonly RecordColumn<Row>[];
+  row: (row: Row) => Omit<NativeRowProps, "onPress">;
+  onPressRow?: (row: Row) => (() => void) | undefined;
 }): React.JSX.Element {
   if (query.isError && count === 0) {
     return (
@@ -88,23 +95,16 @@ export function SalesList({
     );
   }
   return (
-    <NativeHost>
-      <NativeList onRefresh={onRefresh}>
-        {children}
-        {query.isError ? (
-          <NativeRow
-            title={`Couldn’t load more ${noun}`}
-            value="Try again"
-            onPress={() => void query.fetchNextPage()}
-          />
-        ) : query.hasNextPage ? (
-          <NativeRow
-            title={query.isFetchingNextPage ? "Loading" : "Show more"}
-            onPress={() => void query.fetchNextPage()}
-          />
-        ) : null}
-      </NativeList>
-    </NativeHost>
+    <RecordRows
+      label={noun}
+      rows={rows}
+      rowId={rowId}
+      columns={columns}
+      row={row}
+      onPressRow={onPressRow}
+      more={query}
+      onRefresh={onRefresh}
+    />
   );
 }
 
@@ -131,12 +131,15 @@ export function useSalesCommand<T>({
   prefix,
   run,
   fallback,
+  words,
   success,
   onDone,
 }: {
   prefix: string;
   run: (key: string) => Promise<T>;
   fallback: string;
+  /** Sentences for refusals only this command has. */
+  words?: (reason: unknown) => string | null;
   /** Confirmed with a toast (ADR-0013). */
   success?: string;
   onDone: (result: T) => unknown;
@@ -163,7 +166,9 @@ export function useSalesCommand<T>({
       const lost = outcomeUnknown(reason);
       if (!lost) key.current = null;
       setUnknown(lost);
-      setError(salesRefusal(reason, fallback));
+      setError(
+        (lost ? null : words?.(reason)) ?? salesRefusal(reason, fallback),
+      );
     },
   });
   return {

@@ -12,16 +12,23 @@
 
 pub mod commands;
 pub mod compute;
+pub mod export;
 pub mod gst;
+pub mod gst_details;
+pub mod hsn;
 pub mod itc;
 pub mod pack;
 pub mod profile;
 pub mod provider;
 pub mod rcm;
 pub mod registrations;
+pub mod returns;
+pub mod scheme;
 pub mod service;
+pub mod several;
 pub mod store;
 pub mod types;
+pub mod withholding;
 
 pub use compute::{compute_tax, compute_tax_str, TaxComputeError};
 pub use pack::{

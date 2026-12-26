@@ -52,12 +52,17 @@ pub async fn seed_tenant_context(
     ))
     .await?;
     tx.execute(sql("INSERT INTO workspace_preferences (base_currency,country,fiscal_year_start_month,business_type) VALUES ($1,$2,$3,$4) ON CONFLICT (singleton) DO NOTHING", vec![preferences.base_currency.clone().into(), preferences.country.clone().into(), preferences.fiscal_year_start_month.into(), preferences.business_type.clone().into()])).await?;
-    // Seed the starter chart as direct `chart_of_accounts` inserts — the
+    // Seed the country's starter chart as direct `chart_of_accounts` inserts — the
     // deterministic account identity is unchanged, and a re-provision is
     // idempotent on `account_number` (canonical `core.accounts.upsert`
     // owns every subsequent account write).
-    crate::accounting::seed_starter_chart(tx, &tenant_id.to_string(), &preferences.business_type)
-        .await?;
+    crate::accounting::seed_starter_chart(
+        tx,
+        &tenant_id.to_string(),
+        &preferences.country,
+        &preferences.business_type,
+    )
+    .await?;
     seed_primary_calendar(tx, profile, preferences, provisioned_at).await?;
     Ok(())
 }

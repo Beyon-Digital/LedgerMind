@@ -17,6 +17,7 @@ fn universe() -> BTreeSet<&'static str> {
         .iter()
         .chain(ops::INTERNAL.iter())
         .chain(suite::OPS.iter())
+        .chain(suite::INTERNAL.iter())
         .chain(tax::OPS.iter())
         .chain(activity::OPS.iter())
         .chain(needs_you::OPS.iter())
@@ -64,7 +65,7 @@ fn table_is_sorted_and_every_row_has_a_reason() {
 
 #[test]
 fn internal_ops_are_never_model_surface() {
-    for op in ops::INTERNAL {
+    for op in ops::INTERNAL.iter().chain(suite::INTERNAL) {
         let d = decision_for(op).expect("row").decision;
         assert!(
             matches!(d, Decision::NotForModel | Decision::Exclude),
@@ -108,6 +109,7 @@ fn only_the_reviewed_commands_are_offered() {
         "agent.memory.record",
         "banking.account.open",
         "banking.line.categorize",
+        "commercial.catalog.classify",
         "commercial.catalog.upsert",
         "commercial.document.issue",
         "commercial.party.update",
@@ -131,6 +133,7 @@ fn only_the_reviewed_commands_are_offered() {
         "recon.candidates.generate",
         "sales.order.create",
         "sales.order.invoice",
+        "tax.return.prepare",
     ]
     .into_iter()
     .collect();
@@ -514,6 +517,10 @@ fn offered_services_never_spawn_tasks() {
         ),
         (
             "banking.line.categorize",
+            include_str!("../../finance/payment_runs/confirm.rs"),
+        ),
+        (
+            "banking.line.categorize",
             include_str!("../../finance/reconciliation/service/categorized.rs"),
         ),
         (
@@ -556,6 +563,26 @@ fn offered_services_never_spawn_tasks() {
             "commercial.catalog.upsert",
             include_str!("../../finance/commercial/master_data/catalog.rs"),
         ),
+        (
+            "commercial.catalog.classify",
+            include_str!("../../finance/commercial/master_data/service.rs"),
+        ),
+        (
+            "commercial.catalog.classify",
+            include_str!("../../finance/commercial/master_data/classification.rs"),
+        ),
+        (
+            "tax.return.prepare",
+            include_str!("../../tax/returns/prepare.rs"),
+        ),
+        (
+            "tax.return.prepare",
+            include_str!("../../tax/returns/books.rs"),
+        ),
+        (
+            "tax.return.prepare",
+            include_str!("../../tax/returns/statement.rs"),
+        ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {
         // One op may name several source files (a service and the module it calls).
@@ -577,6 +604,129 @@ fn offered_services_never_spawn_tasks() {
                     r.op
                 );
             }
+        }
+    }
+}
+
+/// The commands India tax depth adds (`.kiro/specs/india-tax-depth/`).
+const PHASE_5D_COMMANDS: &[&str] = &[
+    "commercial.catalog.classify",
+    "commercial.uom.set_gst_uqc",
+    "tax.registration.save_details",
+    "tax.registration.set_scheme",
+    "tax.withholding.party_profile.save",
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// Property 25: Reach coverage and governance. Every command this spec adds
+    /// has exactly one decision row; the configuration ones are `Exclude` and no
+    /// tool runs them; classifying is reachable only through `items.classify`,
+    /// only from an Act run of a profile with the `items` group, and always
+    /// needs a person; and no registered copilot tool, which REST and MCP can
+    /// call, names one of them.
+    /// Validates: Requirements 3.5, 14.1, 14.2, 14.3.
+    #[test]
+    fn p25_every_new_command_is_decided_once_and_governed(
+        op in proptest::sample::select(PHASE_5D_COMMANDS.to_vec()),
+        grant in proptest::sample::select(
+            crate::finance::copilot::reach::grants::GRANTS.to_vec()
+        ),
+        act in proptest::bool::ANY,
+    ) {
+        use crate::copilot::conversations::types::RunMode;
+        use crate::finance::copilot::reach::gate::{check, ReachBinding};
+        use crate::finance::copilot::reach::registry::{all_tools, review_for_op};
+        use crate::finance::copilot::reach::tool::Review;
+
+        let rows: Vec<_> = DECISIONS.iter().filter(|r| r.op == op).collect();
+        proptest::prop_assert_eq!(rows.len(), 1, "{} has {} rows", op, rows.len());
+        let tools: Vec<_> = all_tools().iter().filter(|t| t.op() == op).collect();
+        if op == "commercial.catalog.classify" {
+            proptest::prop_assert_eq!(rows[0].decision, Decision::Offer);
+            proptest::prop_assert_eq!(tools.len(), 1);
+            proptest::prop_assert_eq!(tools[0].name(), "items.classify");
+            proptest::prop_assert_eq!(review_for_op(op), Review::Always);
+            let mode = if act { RunMode::Act } else { RunMode::Ask };
+            let offered = ReachBinding::from_run(Some(grant.profile_id), mode)
+                .is_some_and(|b| check(&b, *tools[0]).is_ok());
+            proptest::prop_assert_eq!(offered, act && grant.groups.contains(&"items"));
+        } else {
+            proptest::prop_assert_eq!(rows[0].decision, Decision::Exclude);
+            proptest::prop_assert!(tools.is_empty(), "a tool runs {}", op);
+        }
+        for spec in crate::copilot::tools::tool_specs() {
+            proptest::prop_assert!(spec.name != op && spec.name != "items.classify");
+        }
+    }
+}
+
+/// The commands GST returns add (`.kiro/specs/india-gst-returns/`), with the
+/// decision and the capability of each.
+const GST_RETURN_COMMANDS: &[(&str, Decision, &str)] = &[
+    (
+        "tax.filing.preferences.save",
+        Decision::Exclude,
+        "entity:manage",
+    ),
+    ("tax.return.prepare", Decision::Offer, "report:export"),
+    ("tax.return.review", Decision::Exclude, "entity:manage"),
+    ("tax.gst.gstr2b.import", Decision::Always, "entity:manage"),
+    ("tax.return.mark_filed", Decision::Floor, "entity:manage"),
+    ("tax.return.settle", Decision::Exclude, "journal:post"),
+    (
+        "tax.registration.set_default",
+        Decision::Exclude,
+        "entity:manage",
+    ),
+    (
+        "tax.registration.assign_series",
+        Decision::Exclude,
+        "entity:manage",
+    ),
+    (
+        "tax.return.settlement.reverse",
+        Decision::Exclude,
+        "journal:post",
+    ),
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// Property 19: Every new command is covered and gated. Each has one
+    /// authority row and one reach decision; the only one a tool runs is the
+    /// preparation, whose tool only the return operator's profile holds; and
+    /// only marking a return filed is a floor operation. (That each refuses a caller
+    /// without `tax:write`, and a settlement one who holds only one of its two
+    /// capabilities, is proven on the database.)
+    /// Validates: Requirements 7.2, 8.6, 12.1, 12.2.
+    #[test]
+    fn p19_every_return_command_is_covered_and_gated(
+        (op, decision, capability) in proptest::sample::select(GST_RETURN_COMMANDS.to_vec()),
+    ) {
+        use crate::finance::commands::authority::policy_for;
+        use crate::finance::copilot::act_gate::is_floor_operation;
+        use crate::finance::copilot::reach::registry::all_tools;
+
+        let rows: Vec<_> = DECISIONS.iter().filter(|r| r.op == op).collect();
+        proptest::prop_assert_eq!(rows.len(), 1, "{} has {} rows", op, rows.len());
+        proptest::prop_assert_eq!(rows[0].decision, decision);
+        let policy = policy_for(op).expect("an authority row");
+        proptest::prop_assert_eq!(policy.capabilities.to_vec(), vec![capability]);
+        proptest::prop_assert!(super::tax::OPS.contains(&op), "{} is not mounted", op);
+        let tools: Vec<_> = all_tools().iter().filter(|t| t.op() == op).collect();
+        proptest::prop_assert_eq!(tools.len(), usize::from(decision == Decision::Offer));
+        for tool in tools {
+            for grant in crate::finance::copilot::reach::grants::GRANTS {
+                let holds = tool.groups().iter().any(|g| grant.groups.contains(g));
+                proptest::prop_assert_eq!(holds, grant.profile_id == "agent.tax_preparer");
+            }
+        }
+        proptest::prop_assert_eq!(is_floor_operation(op), decision == Decision::Floor);
+        for spec in crate::copilot::tools::tool_specs() {
+            proptest::prop_assert!(spec.name != op);
         }
     }
 }

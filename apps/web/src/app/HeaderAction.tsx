@@ -42,10 +42,13 @@ export function HeaderAction({
 }: HeaderActionProps): React.JSX.Element {
   const { compact } = useViewport();
   const labelled = primary && !compact;
+  // On the parts, not the button: the page's own rule for links outranks a
+  // colour utility on an `a`.
+  const tone = primary ? "text-accent-fg" : undefined;
   const content = (
     <>
-      <Icon aria-hidden="true" />
-      <span className={labelled ? undefined : "sr-only"}>{label}</span>
+      <Icon aria-hidden="true" className={tone} />
+      <span className={labelled ? tone : "sr-only"}>{label}</span>
     </>
   );
   const shared = {

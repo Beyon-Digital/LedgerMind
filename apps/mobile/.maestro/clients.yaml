@@ -1,0 +1,17 @@
+# An accounting firm's clients, and the link that joins a firm.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+tags:
+  - firm
+---
+- runFlow: common/sign-in.yaml
+- tapOn: "Menu"
+- tapOn: "Clients"
+- assertVisible: "Search clients"
+- tapOn: "Search clients"
+- inputText: "zzzz"
+- assertVisible: "No matches"
+- hideKeyboard
+- tapOn: "Back"
+- openLink: "ledgermind://firm/join"
+- assertVisible: "Join a firm"
+- assertVisible: "Firm link"

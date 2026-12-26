@@ -31,6 +31,9 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+mod tax {
+    pub use core_lib::tax::*;
+}
 mod finance {
     pub mod context {
         pub use core_lib::finance::context::*;
@@ -43,6 +46,9 @@ mod finance {
     }
     pub mod posting {
         pub use core_lib::finance::posting::*;
+    }
+    pub mod quick_entry {
+        pub use core_lib::finance::quick_entry::*;
     }
     pub mod workflow {
         pub use core_lib::finance::workflow::*;
@@ -560,6 +566,8 @@ fn personal_line(desc: &str, amount: &str) -> ClaimLineSpec {
         rate_kind: None,
         account_id: None,
         tax_code: None,
+        purchase: Default::default(),
+        supplier_invoice: None,
     }
 }
 
@@ -1306,6 +1314,8 @@ async fn mileage_rates_version_by_effective_date() {
         rate_kind: Some(RateKind::Mileage),
         account_id: None,
         tax_code: None,
+        purchase: Default::default(),
+        supplier_invoice: None,
     };
     let mut spec1 = claim_spec(&fx, "EXP-5001");
     spec1.lines = vec![mileage_line("2026-06-01")];
@@ -1375,6 +1385,8 @@ async fn mileage_rates_version_by_effective_date() {
         rate_kind: Some(RateKind::PerDiem),
         account_id: None,
         tax_code: None,
+        purchase: Default::default(),
+        supplier_invoice: None,
     }];
     let exec =
         service::register_claim(&fx.harness.registry, &fx.owner_ctx, "r-rate-none", spec4).await;

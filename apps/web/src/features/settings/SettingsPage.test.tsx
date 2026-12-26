@@ -24,6 +24,9 @@ vi.mock("./InboundEmailPanel", () => ({
 }));
 vi.mock("../ask/AiSettingsPage", () => ({ AiSettingsPage: () => <p>AI settings stub</p> }));
 vi.mock("../ask/AiActivityPage", () => ({ AiActivityPage: () => <p>AI activity stub</p> }));
+vi.mock("../ai-records/AiRecordsPage", () => ({
+  AiRecordsPage: () => <p>AI requests stub</p>,
+}));
 vi.mock("../automations/AutomationsPage", () => ({
   AutomationsPage: () => <p>Automations stub</p>,
 }));
@@ -85,6 +88,52 @@ afterEach(() => {
   client.clear();
   vi.restoreAllMocks();
   clearWorkspace();
+});
+
+describe("base currency", () => {
+  const stored = (base_currency: string) =>
+    client.setQueryData(workspaceKeys.preferences("tenant-a"), { ...INITIAL, base_currency });
+  const shown = () => {
+    const field = screen.getByLabelText<HTMLSelectElement>("Base currency");
+    return [field.value, field.selectedOptions[0]?.textContent];
+  };
+
+  it("shows an Australian workspace its own currency", () => {
+    stored("AUD");
+    mount();
+    expect(shown()).toEqual(["AUD", "AUD · Australian dollar"]);
+  });
+
+  it("shows a currency it has no name for as itself, and keeps it on a save", async () => {
+    stored("NZD");
+    mount();
+    expect(shown()).toEqual(["NZD", "NZD"]);
+    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "AU" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+    await waitFor(() =>
+      expect(preferences.putPreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ base_currency: "NZD", country: "AU" }),
+        7,
+      ),
+    );
+  });
+});
+
+describe("country", () => {
+  it("shows a country it has no name for as itself, not as the first on the list", () => {
+    client.setQueryData(workspaceKeys.preferences("tenant-a"), { ...INITIAL, country: "NZ" });
+    mount();
+    const field = screen.getByLabelText<HTMLSelectElement>("Country");
+    expect([field.value, field.selectedOptions[0]?.textContent]).toEqual(["NZ", "NZ"]);
+  });
+});
+
+it("links to the sender details from Business", () => {
+  mount();
+  expect(screen.getByRole("link", { name: "Sender details" })).toHaveAttribute(
+    "href",
+    "/app/settings/sender",
+  );
 });
 
 describe("preference draft concurrency", () => {
@@ -235,6 +284,9 @@ describe("one page, one tab for each area", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Activity" }));
     expect(window.location.search).toBe("?tab=ai&view=activity");
     expect(screen.getByText("AI activity stub")).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: "Requests" }));
+    expect(window.location.search).toBe("?tab=ai&view=requests");
+    expect(screen.getByText("AI requests stub")).toBeVisible();
     await userEvent.click(screen.getByRole("radio", { name: "Automations" }));
     expect(screen.getByText("Automations stub")).toBeVisible();
   });

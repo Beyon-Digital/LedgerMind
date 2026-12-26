@@ -314,6 +314,7 @@ export function AuditScreen(): React.JSX.Element {
           >
             <View>
               <TextField
+                accessibilityLabel="Command id"
                 value={cmdInput}
                 onChangeText={(v) => {
                   setCmdInput(v);

@@ -4,6 +4,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { indiaTaxRefusal } from "@finops/api-client";
 import {
   Button,
   ChoiceTiles,
@@ -39,16 +40,22 @@ import { createStockItem, getStockDefaults, stockKeys } from "../inventory/stock
 import { usePrimaryBook } from "../../lib/finance";
 import { queryError } from "../../lib/ui-hooks";
 import {
+  INDIA_RATE_OPTIONS,
   hsnSacError,
+  rateLabel,
   skuError,
   taxCategoryError,
   taxCategorySuggestions,
   trimPrice,
 } from "./itemModel";
+import { HsnField } from "./HsnField";
+import { ClassificationHistory } from "./Unclassified";
+import { useIndia } from "../india/useIndia";
 import { StockTracking, resolveAccounts, type StockAccountDraft } from "./StockTracking";
 
+const NO_RATE = "none";
+
 const reasons: ReadonlyArray<[string, string]> = [
-  ["invalid_hsn_sac", "Use 4, 6 or 8 digits for the HSN or SAC code."],
   ["invalid_tax_category", "Use a lowercase category such as goods or exempt."],
   ["stock_sku_mismatch", "The stock item's code must be the same as this item's code."],
   ["stock_already_linked", "That stock item is already linked to another item."],
@@ -58,6 +65,7 @@ const reasons: ReadonlyArray<[string, string]> = [
 const sentence = (reason: unknown) => {
   const text = reason instanceof Error ? reason.message : "";
   return (
+    indiaTaxRefusal(text) ??
     reasons.find(([key]) => text.includes(key))?.[1] ??
     refusalSentence(reason, text || "The item could not be saved.")
   );
@@ -103,6 +111,7 @@ export function ItemDialog({
   });
   const categorySuggestions = taxCategorySuggestions(prefs.data?.country);
   const editing = item !== null;
+  const india = useIndia();
   // The dialog is modal, so the Copilot control behind it cannot be reached: the
   // item goes to Copilot from here, in the address (requirement 7.3).
   const askCopilot = () => {
@@ -377,40 +386,70 @@ export function ItemDialog({
                 )}
               </Field>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field
-                  label={kind === "SERVICE" ? "SAC code" : "HSN code"}
-                  error={submitted ? errors.hsn : null}
-                >
-                  {(c) => (
-                    <Input
-                      {...c}
-                      inputMode="numeric"
-                      className="tabular-nums"
-                      value={hsn}
-                      maxLength={8}
-                      placeholder="4/6/8 digits"
-                      onChange={(e) => setHsn(e.target.value)}
-                    />
-                  )}
-                </Field>
-                <Field label="Tax category" error={submitted ? errors.category : null}>
-                  {(c) => (
-                    <>
+                {india.visible ? (
+                  <HsnField
+                    value={hsn}
+                    kind={kind}
+                    onChange={setHsn}
+                    error={submitted ? errors.hsn : null}
+                    disabled={busy}
+                  />
+                ) : (
+                  <Field
+                    label={kind === "SERVICE" ? "SAC code" : "HSN code"}
+                    error={submitted ? errors.hsn : null}
+                  >
+                    {(c) => (
                       <Input
                         {...c}
-                        list="tax-category-options"
-                        value={category}
-                        maxLength={31}
-                        onChange={(e) => setCategory(e.target.value)}
+                        inputMode="numeric"
+                        className="tabular-nums"
+                        value={hsn}
+                        maxLength={8}
+                        placeholder="4/6/8 digits"
+                        onChange={(e) => setHsn(e.target.value)}
                       />
-                      <datalist id="tax-category-options">
-                        {categorySuggestions.map((s) => (
-                          <option key={s} value={s} />
-                        ))}
-                      </datalist>
-                    </>
-                  )}
-                </Field>
+                    )}
+                  </Field>
+                )}
+                {india.visible ? (
+                  <Field label="GST rate" error={submitted ? errors.category : null}>
+                    {(c) => (
+                      <Select
+                        id={c.id}
+                        aria-describedby={c["aria-describedby"]}
+                        value={category || NO_RATE}
+                        onValueChange={(next) => setCategory(next === NO_RATE ? "" : next)}
+                        options={[
+                          { value: NO_RATE, label: "Not set" },
+                          ...INDIA_RATE_OPTIONS,
+                          ...(category && !INDIA_RATE_OPTIONS.some((o) => o.value === category)
+                            ? [{ value: category, label: rateLabel(category) }]
+                            : []),
+                        ]}
+                      />
+                    )}
+                  </Field>
+                ) : (
+                  <Field label="Tax category" error={submitted ? errors.category : null}>
+                    {(c) => (
+                      <>
+                        <Input
+                          {...c}
+                          list="tax-category-options"
+                          value={category}
+                          maxLength={31}
+                          onChange={(e) => setCategory(e.target.value)}
+                        />
+                        <datalist id="tax-category-options">
+                          {categorySuggestions.map((s) => (
+                            <option key={s} value={s} />
+                          ))}
+                        </datalist>
+                      </>
+                    )}
+                  </Field>
+                )}
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Unit" error={submitted ? errors.unit : null}>
@@ -435,6 +474,9 @@ export function ItemDialog({
                   )}
                 </Field>
               </div>
+              {india.visible && item ? (
+                <ClassificationHistory itemId={item.catalog_item_id} />
+              ) : null}
             </Disclosure>
             {canTrack ? (
               <div className="flex flex-col gap-4 border-t border-border pt-4">

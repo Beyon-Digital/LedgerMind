@@ -23,6 +23,10 @@ const PAYMENT_COLUMNS: &str = "payment_id::text AS payment_id, \
      settlement_id::text AS settlement_id, \
      beneficiary_id::text AS beneficiary_id, beneficiary_revision::text AS beneficiary_revision, \
      linked_payment_id::text AS linked_payment_id, intent_id::text AS intent_id, \
+     (SELECT h.paid_by FROM payment_intents h \
+       WHERE h.intent_id = payment_records.intent_id) AS paid_by, \
+     (SELECT h.paid_reference FROM payment_intents h \
+       WHERE h.intent_id = payment_records.intent_id) AS paid_reference, \
      journal_id::text AS journal_id, unapplied_amount::text AS unapplied_amount, \
      lifecycle, event_seq::text AS event_seq, \
      created_command_id::text AS created_command_id, \
@@ -33,7 +37,8 @@ const INTENT_COLUMNS: &str = "intent_id::text AS intent_id, \
      book_id::text AS book_id, currency, \
      beneficiary_id::text AS beneficiary_id, beneficiary_revision::text AS beneficiary_revision, \
      funding_account_id::text AS funding_account_id, \
-     value_date::text AS value_date, connector, targets::text AS targets, \
+     value_date::text AS value_date, connector, paid_by, paid_reference, \
+     targets::text AS targets, \
      total::text AS total, intent_digest, \
      approval_id::text AS approval_id, effect_id::text AS effect_id, \
      payment_id::text AS payment_id, lifecycle, event_seq::text AS event_seq, \
@@ -113,6 +118,8 @@ fn decode_payment(row: &sea_orm::QueryResult) -> Result<PaymentRecord, Settlemen
         beneficiary_revision: ru::opt_i64(row, "beneficiary_revision")?,
         linked_payment_id: ru::opt_uuid(row, "linked_payment_id")?,
         intent_id: ru::opt_uuid(row, "intent_id")?,
+        paid_by: ru::opt_str(row, "paid_by")?,
+        paid_reference: ru::opt_str(row, "paid_reference")?,
         journal_id: ru::opt_uuid(row, "journal_id")?,
         unapplied_amount: unapplied,
         lifecycle,
@@ -143,6 +150,9 @@ fn decode_intent(row: &sea_orm::QueryResult) -> Result<PaymentIntent, Settlement
         "RELEASED_SANDBOX" => IntentLifecycle::ReleasedSandbox,
         "RELEASE_DISABLED" => IntentLifecycle::ReleaseDisabled,
         "CANCELLED" => IntentLifecycle::Cancelled,
+        "RELEASED_TO_FILE" => IntentLifecycle::ReleasedToFile,
+        "PAID" => IntentLifecycle::Paid,
+        "FILE_RETURNED" => IntentLifecycle::FileReturned,
         l => return Err(SettlementError::dependency(format!("lifecycle_decode:{l}"))),
     };
     let total: Decimal = ru::req_str(row, "total")?
@@ -154,10 +164,8 @@ fn decode_intent(row: &sea_orm::QueryResult) -> Result<PaymentIntent, Settlement
         party_id: ru::req_uuid(row, "party_id")?,
         book_id: ru::req_uuid(row, "book_id")?,
         currency: ru::req_str(row, "currency")?,
-        beneficiary_id: ru::req_uuid(row, "beneficiary_id")?,
-        beneficiary_revision: ru::req_str(row, "beneficiary_revision")?
-            .parse()
-            .map_err(|_| SettlementError::dependency("beneficiary_revision_decode"))?,
+        beneficiary_id: ru::opt_uuid(row, "beneficiary_id")?,
+        beneficiary_revision: ru::opt_i64(row, "beneficiary_revision")?,
         funding_account_id: ru::req_uuid(row, "funding_account_id")?,
         value_date: crate::finance::context::AccountingDate::parse(&ru::req_str(
             row,
@@ -165,6 +173,15 @@ fn decode_intent(row: &sea_orm::QueryResult) -> Result<PaymentIntent, Settlement
         )?)
         .map_err(SettlementError::from)?,
         connector,
+        paid_by: ru::opt_str(row, "paid_by")?
+            .map(|name| {
+                PaidBy::ALL
+                    .into_iter()
+                    .find(|one| one.as_str() == name)
+                    .ok_or_else(|| SettlementError::dependency(format!("paid_by_decode:{name}")))
+            })
+            .transpose()?,
+        paid_reference: ru::opt_str(row, "paid_reference")?,
         targets: ru::opt_json(row, "targets")?.unwrap_or(serde_json::Value::Null),
         total,
         intent_digest: ru::req_str(row, "intent_digest")?,
@@ -472,10 +489,11 @@ pub async fn insert_intent(
                  (intent_id, entity_id, party_id, book_id, currency, \
                   beneficiary_id, beneficiary_revision, funding_account_id, \
                   value_date, connector, targets, total, intent_digest, \
-                  approval_id, lifecycle, event_seq, created_command_id) \
+                  approval_id, lifecycle, event_seq, created_command_id, \
+                  paid_by, paid_reference) \
                  VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6::uuid,\
                   $7::bigint,$8::uuid,$9::date,$10,$11::jsonb,$12::numeric,\
-                  $13,$14::uuid,$15,$16::bigint,$17::uuid) \
+                  $13,$14::uuid,$15,$16::bigint,$17::uuid,$18,$19) \
                  ON CONFLICT (intent_id) DO NOTHING \
                  RETURNING {INTENT_COLUMNS}"
             ),
@@ -485,8 +503,8 @@ pub async fn insert_intent(
                 i.party_id.to_string().into(),
                 i.book_id.to_string().into(),
                 i.currency.clone().into(),
-                i.beneficiary_id.to_string().into(),
-                i.beneficiary_revision.to_string().into(),
+                i.beneficiary_id.map(|b| b.to_string()).into(),
+                i.beneficiary_revision.map(|r| r.to_string()).into(),
                 i.funding_account_id.to_string().into(),
                 i.value_date.to_db_string().into(),
                 i.connector.as_str().into(),
@@ -497,6 +515,8 @@ pub async fn insert_intent(
                 i.lifecycle.as_str().into(),
                 i.event_seq.to_string().into(),
                 i.created_command_id.to_string().into(),
+                i.paid_by.map(|p| p.as_str().to_string()).into(),
+                i.paid_reference.clone().into(),
             ],
         ))
         .await
@@ -598,6 +618,34 @@ pub async fn update_intent_state(
         .ok_or_else(|| SettlementError::version_conflict("payment_intents", i.intent_id))
 }
 
+/// Add the reference of a payment made by hand that had none.
+pub async fn set_paid_reference(
+    tx: &DatabaseTransaction,
+    i: &PaymentIntent,
+    reference: &str,
+) -> Result<PaymentIntent, SettlementError> {
+    let row = tx
+        .query_one(ru::stmt(
+            &format!(
+                "UPDATE payment_intents SET paid_reference = $3, updated_at = NOW(), \
+                 row_version = row_version + 1 \
+                 WHERE intent_id = $1::uuid AND row_version = $2::bigint \
+                   AND paid_reference IS NULL \
+                 RETURNING {INTENT_COLUMNS}"
+            ),
+            vec![
+                i.intent_id.to_string().into(),
+                i.row_version.to_string().into(),
+                reference.into(),
+            ],
+        ))
+        .await
+        .map_err(SettlementError::storage)?;
+    row.map(|r| decode_intent(&r))
+        .transpose()?
+        .ok_or_else(|| SettlementError::version_conflict("payment_intents", i.intent_id))
+}
+
 /// Append one event to an intent's narrative.
 pub async fn append_intent_event(
     tx: &DatabaseTransaction,
@@ -624,7 +672,7 @@ pub async fn append_intent_event(
          (event_id, entity_id, intent_id, seq, kind, detail, command_id) \
          VALUES ($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5,$6::jsonb,$7::uuid)",
         vec![
-            digest::intent_event_identity(command_id, kind.as_str())
+            digest::intent_event_identity(command_id, &i.intent_id, kind.as_str())
                 .to_string()
                 .into(),
             i.entity_id.to_string().into(),

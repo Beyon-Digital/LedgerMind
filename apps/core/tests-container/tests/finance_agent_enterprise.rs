@@ -40,6 +40,9 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+mod ai_records {
+    pub use core_lib::ai_records::*;
+}
 mod copilot {
     pub use core_lib::copilot::*;
 }
@@ -270,7 +273,7 @@ fn scan_automation(
 async fn profiles_are_strict_subsets() {
     let violations = validate_profiles();
     assert!(violations.is_empty(), "profile violations: {violations:?}");
-    assert_eq!(profiles().len(), 5);
+    assert_eq!(profiles().len(), 6);
     let reviewer = profile(PROFILE_CONTROLLER_REVIEWER).unwrap();
     assert_eq!(reviewer.max_effect.as_str(), "read");
     let ap = profile(PROFILE_AP_SPECIALIST).unwrap();

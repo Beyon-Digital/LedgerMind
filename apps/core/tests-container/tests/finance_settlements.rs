@@ -21,6 +21,8 @@
 //! byte-identical `settlements::ddl::TENANT_DDL` proposed for the
 //! tenant_template migration.
 
+#[path = "common/bank_details.rs"]
+mod bank_details;
 mod common;
 mod finance_harness;
 
@@ -36,7 +38,16 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+mod tax {
+    pub use core_lib::tax::*;
+}
 mod finance {
+    pub mod vault {
+        pub use core_lib::finance::vault::*;
+    }
+    pub mod payment_runs {
+        pub use core_lib::finance::payment_runs::*;
+    }
     pub mod context {
         pub use core_lib::finance::context::*;
     }
@@ -216,6 +227,18 @@ async fn fixture(label: &str) -> Option<Fx> {
     ht.exec(settlements::ddl::TENANT_DDL)
         .await
         .expect("settlements ddl");
+    ht.exec(&bank_details::setup(
+        mapped.entity_id,
+        &[
+            ("vault:bank/sbx-v1", "3000"),
+            ("vault:bank/live-v1", "3000"),
+            ("vault:bank/m-v1", "3000"),
+            ("vault:bank/rotated-v2", "4444"),
+            ("vault:bank/e-v1", "3000"),
+        ],
+    ))
+    .await
+    .expect("sealed accounts");
 
     let year = context::create_fiscal_year(
         &ht.tx,
@@ -1720,7 +1743,7 @@ async fn prepare_approve_release_sandbox_executes() {
             label: "main".into(),
             currency: "USD".into(),
             account_display: "****3000".into(),
-            secret_ref: "vault:bank/sbx-v1".into(),
+            secret_ref: bank_details::reference("vault:bank/sbx-v1"),
             evidence_id: None,
         },
     )
@@ -1738,7 +1761,9 @@ async fn prepare_approve_release_sandbox_executes() {
                 party_id: fx.vendor_id,
                 book_id: fx.book_id,
                 targets: vec![target(item, "1000.0000")],
-                beneficiary_id,
+                beneficiary_id: Some(beneficiary_id),
+                paid_by: None,
+                paid_reference: None,
                 funding_account_id: fx.bank_account_id,
                 value_date: post_date(),
                 connector: IntentConnector::Sandbox,
@@ -1795,6 +1820,7 @@ async fn prepare_approve_release_sandbox_executes() {
                 intent_id,
                 book_id: fx.book_id,
                 accounting_date: post_date(),
+                paid_reference: None,
             },
         )
         .await,
@@ -1856,6 +1882,7 @@ async fn prepare_approve_release_sandbox_executes() {
             intent_id,
             book_id: fx.book_id,
             accounting_date: post_date(),
+            paid_reference: None,
         },
     )
     .await;
@@ -1893,7 +1920,7 @@ async fn live_release_parks_disabled() {
             label: "main".into(),
             currency: "USD".into(),
             account_display: "****3000".into(),
-            secret_ref: "vault:bank/live-v1".into(),
+            secret_ref: bank_details::reference("vault:bank/live-v1"),
             evidence_id: None,
         },
     )
@@ -1910,7 +1937,9 @@ async fn live_release_parks_disabled() {
                 party_id: fx.vendor_id,
                 book_id: fx.book_id,
                 targets: vec![target(item, "1000.0000")],
-                beneficiary_id,
+                beneficiary_id: Some(beneficiary_id),
+                paid_by: None,
+                paid_reference: None,
                 funding_account_id: fx.bank_account_id,
                 value_date: post_date(),
                 connector: IntentConnector::Live,
@@ -1947,6 +1976,7 @@ async fn live_release_parks_disabled() {
                 intent_id,
                 book_id: fx.book_id,
                 accounting_date: post_date(),
+                paid_reference: None,
             },
         )
         .await,
@@ -2021,7 +2051,7 @@ async fn beneficiary_move_denies_release() {
             label: "main".into(),
             currency: "USD".into(),
             account_display: "****3000".into(),
-            secret_ref: "vault:bank/m-v1".into(),
+            secret_ref: bank_details::reference("vault:bank/m-v1"),
             evidence_id: None,
         },
     )
@@ -2038,7 +2068,9 @@ async fn beneficiary_move_denies_release() {
                 party_id: fx.vendor_id,
                 book_id: fx.book_id,
                 targets: vec![target(item, "1000.0000")],
-                beneficiary_id,
+                beneficiary_id: Some(beneficiary_id),
+                paid_by: None,
+                paid_reference: None,
                 funding_account_id: fx.bank_account_id,
                 value_date: post_date(),
                 connector: IntentConnector::Sandbox,
@@ -2073,14 +2105,14 @@ async fn beneficiary_move_denies_release() {
             label: None,
             currency: None,
             account_display: Some("****4444".into()),
-            secret_ref: Some("vault:bank/rotated-v2".into()),
+            secret_ref: Some(bank_details::reference("vault:bank/rotated-v2")),
             status: None,
             reason: Some("bank change".into()),
             evidence_id: None,
         },
     )
     .await;
-    assert!(exec.is_ok(), "{exec:?}");
+    exec.expect("the vendor's bank detail moves");
 
     let exec = service::release(
         &fx.harness.registry,
@@ -2090,6 +2122,7 @@ async fn beneficiary_move_denies_release() {
             intent_id,
             book_id: fx.book_id,
             accounting_date: post_date(),
+            paid_reference: None,
         },
     )
     .await;
@@ -2127,7 +2160,7 @@ async fn expired_approval_denies_release() {
             label: "main".into(),
             currency: "USD".into(),
             account_display: "****3000".into(),
-            secret_ref: "vault:bank/e-v1".into(),
+            secret_ref: bank_details::reference("vault:bank/e-v1"),
             evidence_id: None,
         },
     )
@@ -2144,7 +2177,9 @@ async fn expired_approval_denies_release() {
                 party_id: fx.vendor_id,
                 book_id: fx.book_id,
                 targets: vec![target(item, "1000.0000")],
-                beneficiary_id,
+                beneficiary_id: Some(beneficiary_id),
+                paid_by: None,
+                paid_reference: None,
                 funding_account_id: fx.bank_account_id,
                 value_date: post_date(),
                 connector: IntentConnector::Sandbox,

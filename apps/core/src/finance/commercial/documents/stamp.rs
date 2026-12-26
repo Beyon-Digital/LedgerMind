@@ -14,6 +14,7 @@ use crate::tax::types::{TaxCode, TaxDirection};
 
 use super::determine::OUTSIDE_INDIA;
 use super::error::DocumentError;
+use super::input_credit::LineCredit;
 use super::rowutil as ru;
 use super::types::{DocumentLine, TaxSource};
 
@@ -40,6 +41,9 @@ pub struct LineTaxStamp {
     pub hsn_sac: Option<String>,
     pub tax_category: Option<String>,
     pub tax_source: Option<TaxSource>,
+    /// Whether a purchase line's tax is a credit, decided once for the document
+    /// (`input_credit::for_document`); [`LineTaxStamp::for_line`] leaves it out.
+    pub credit: Option<LineCredit>,
 }
 
 /// The supply classification a determination record states: the determined
@@ -109,9 +113,14 @@ impl LineTaxStamp {
             pack_version: code.and_then(|c| c.pack_version.clone()),
             supply: record.and_then(supply_of),
             place_of_supply: record.and_then(place_of_supply_of),
-            hsn_sac: item.and_then(|i| i.hsn_sac.clone()),
+            // A line without an item may state its code itself.
+            hsn_sac: match item {
+                Some(item) => item.hsn_sac.clone(),
+                None => super::input_credit::stored_code(line),
+            },
             tax_category: item.and_then(|i| i.tax_category.clone()),
             tax_source: line.tax_source,
+            credit: None,
         }
     }
 }

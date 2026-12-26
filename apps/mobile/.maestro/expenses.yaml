@@ -1,0 +1,9 @@
+# Expense claims: the list, its filters and a new claim's form.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+---
+- runFlow: common/sign-in.yaml
+- openLink: "ledgermind://expenses"
+- assertVisible: "Claims"
+- tapOn: "Approved.*"
+- tapOn: "New claim"
+- assertVisible: "Claim reference"

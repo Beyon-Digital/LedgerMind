@@ -224,6 +224,16 @@ impl Position {
         }
     }
 
+    /// A position by its parts, for a caller that merges several lists into
+    /// one (the firm inbox reads one list per workspace). An empty `key` is
+    /// the position before every item created at `micros`.
+    pub fn at(micros: i64, key: impl Into<String>) -> Position {
+        Position {
+            micros,
+            key: key.into(),
+        }
+    }
+
     pub fn encode(&self) -> String {
         URL_SAFE_NO_PAD.encode(format!("{}|{}", self.micros, self.key))
     }
@@ -443,6 +453,10 @@ fn failure_words(code: Option<&str>) -> &'static str {
         "provider_timeout" => "The AI service took too long to answer.",
         "model_not_configured" => "No AI model is set up for this workspace.",
         "invalid_model_response" => "The AI gave an answer that could not be used.",
+        "ai_record_unavailable" => "The AI call could not be recorded, so it was not made.",
+        "ai_blocked" => "AI has been turned off for the person this runs as.",
+        "ai_content_blocked" => "A content check stopped the AI call.",
+        "ai_check_unavailable" => "Content could not be checked, so the AI call was not made.",
         "budget_exceeded" => "The task used up its allowance before it finished.",
         "deadline_exceeded" => "The task took too long and was stopped.",
         "interrupted" => "The task was interrupted before it finished.",
@@ -463,6 +477,7 @@ fn trigger_kind_words(kind: TriggerKind) -> &'static str {
         TriggerKind::DocumentRegistered => "supplier bill uploaded",
         TriggerKind::BankImportCommitted => "bank import",
         TriggerKind::DailySweep => "daily review",
+        TriggerKind::TaxReturnPrep => "GST return",
     }
 }
 
@@ -783,21 +798,73 @@ fn approval_candidate(
     })
 }
 
+/// What an item is about, in words a person can act on. The rest are named by
+/// their key.
+fn work_item_title(item: &WorkItemRow) -> String {
+    let told = |name: &str| {
+        item.safe_parameters
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    // One month by its name, a quarter by its label.
+    let period = || {
+        let one_month = item.safe_parameters.get("period_months") == Some(&Value::from(1));
+        told("period_start")
+            .filter(|_| one_month)
+            .and_then(|month| {
+                chrono::NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").ok()
+            })
+            .map(|day| day.format("%b %Y").to_string())
+            .or_else(|| told("period").map(str::to_string))
+    };
+    let gst = |what: &str| match (told("form"), period()) {
+        (Some(form), Some(period)) => {
+            // Stored as `GSTR3B`, printed on the portal as `GSTR-3B`.
+            format!("{} for {period} {what}", form.replace("GSTR", "GSTR-"))
+        }
+        _ => format!("A GST return {what}"),
+    };
+    match item.title_key.as_str() {
+        "workitem.bank.import.row_malformed" => {
+            "A line of a bank statement could not be read".to_string()
+        }
+        "workitem.bank.import.unmapped_fields" => {
+            "Some columns of a bank statement were not used".to_string()
+        }
+        "tax.return.ready" => gst("is ready to check"),
+        "tax.return.due" => gst("is due"),
+        "tax.return.overdue" => gst("is overdue"),
+        key => humanize(key.rsplit('.').next().unwrap_or(key)),
+    }
+}
+
+/// The statement line itself, for one that could not be read.
+fn work_item_detail(item: &WorkItemRow) -> Option<String> {
+    let raw = item.safe_parameters.get("raw_preview")?.as_str()?;
+    let line = serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("line").and_then(Value::as_str).map(str::to_string));
+    clean(line.as_deref())
+}
+
 fn work_item_candidate(item: WorkItemRow) -> Candidate {
-    let tail = item.title_key.rsplit('.').next().unwrap_or(&item.title_key);
+    let title = work_item_title(&item);
+    let detail = work_item_detail(&item);
     let id = item.work_item_id.to_string();
-    let words = item
-        .reason_code
-        .as_deref()
-        .map(humanize)
-        .unwrap_or_else(|| "A person needs to look at this".to_string());
+    let words = match item.reason_code.as_deref() {
+        Some("malformed_source_row") => Some("Correct it in the file and import it again".into()),
+        Some("unmapped_source_fields") => Some("Check that nothing you need is missing".into()),
+        reason => reason.map(humanize),
+    };
+    let words = words.unwrap_or_else(|| "A person needs to look at this".to_string());
     Candidate {
         item: NeedItem {
             key: format!("work_item:{id}"),
             kind: Kind::WorkItem,
             id: id.clone(),
-            title: humanize(tail),
-            detail: None,
+            title,
+            detail,
             who: "Raised automatically".to_string(),
             created_at: item.created_at.unwrap_or(DateTime::UNIX_EPOCH),
             expires_at: item.due_at,
@@ -1209,6 +1276,20 @@ pub async fn expiring_items(
         .collect())
 }
 
+/// One page of what waits for the caller, with the count of everything that
+/// does. The typed form of [`needs_you`], for a caller that puts several
+/// workspaces' lists together.
+pub async fn page(
+    tx: &DatabaseTransaction,
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    limit: usize,
+    cursor: Option<Position>,
+) -> Result<Page, CommandError> {
+    let candidates = candidates(tx, registry, ctx, Utc::now()).await?;
+    Ok(merge(candidates, cursor.as_ref(), limit.clamp(1, MAX_PAGE)))
+}
+
 /// `reads/workflow/needs_you`: one page of what waits for the caller, with the
 /// count of everything that does. `{items, next_cursor, count}`.
 pub async fn needs_you(
@@ -1218,8 +1299,7 @@ pub async fn needs_you(
     limit: usize,
     cursor: Option<Position>,
 ) -> Result<Value, CommandError> {
-    let candidates = candidates(tx, registry, ctx, Utc::now()).await?;
-    let page = merge(candidates, cursor.as_ref(), limit.clamp(1, MAX_PAGE));
+    let page = page(tx, registry, ctx, limit, cursor).await?;
     Ok(json!({
         "items": page.items,
         "next_cursor": page.next.map(|p| p.encode()),

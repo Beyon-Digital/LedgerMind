@@ -5,6 +5,12 @@
     "jsx": "react-jsx",
     "paths": {
       "@/*": ["./src/*"],
+      "@react-native-community/datetimepicker": [
+        "./node_modules/@react-native-community/datetimepicker"
+      ],
+      "@testing-library/react-native": [
+        "./node_modules/@testing-library/react-native"
+      ],
       "expo-haptics": ["./node_modules/expo-haptics"],
       "expo-symbols": ["./node_modules/expo-symbols"],
       "react-native-gesture-handler": [
@@ -18,5 +24,11 @@
     },
     "types": ["jest", "node"]
   },
-  "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"]
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "../../packages/ui-native/src/**/*.test.tsx",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts"
+  ]
 }

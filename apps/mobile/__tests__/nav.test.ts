@@ -64,7 +64,7 @@ describe("mobile nav (standard layout)", () => {
         "Purchases",
         [
           "/money/bills",
-          "/tools/expense",
+          "/expenses",
           "/procurement",
           "/purchases/payments",
           "/payments",
@@ -140,7 +140,7 @@ describe("mobile nav (standard layout)", () => {
     expect(activeDestination("/home")).toBe("home");
     expect(activeDestination("/tasks")).toBe("tasks");
     expect(activeDestination("/ask")).toBe("ask");
-    expect(activeDestination("/messages")).toBe("ask");
+    expect(activeDestination("/chats")).toBe("ask");
     expect(activeDestination("/ask/settings")).toBe("ask");
     expect(activeDestination("/ask/activity")).toBe("ask");
     expect(activeDestination("/money/incoming")).toBe("menu");

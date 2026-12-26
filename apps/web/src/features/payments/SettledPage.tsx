@@ -1,22 +1,22 @@
-//! screen.payment-settled (workspace: settled) — "Bank confirms payment".
+//! screen.payment-settled (workspace: settled) — "Payment recorded".
 //!
-//! Reads the recorded payment (`settlements/get_payment`), its dispatch and
-//! the allocation events the settlement wrote — the authoritative evidence.
+//! Reads the recorded payment (`settlements/get_payment`) and the allocation
+//! events the settlement wrote — the authoritative evidence. No bank has
+//! confirmed anything, so the screen does not say one has.
 //! Route: `/app/money/payments/settled?intent=<id>` (or `?payment=<id>`).
 
 import { useQuery } from "@tanstack/react-query";
 import { EmptyState, Kv, PageHeader, RecordRow, Text } from "@finops/ui";
 import { Button, CompletionHero, SectionTitle } from "@finops/ui/primitives";
 
-import { navigate } from "../../lib/router";
+import { formatDate } from "../../lib/dates";
+import { Link, navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { Card, ErrorState } from "../common/States";
-import {
-  getPaymentIntent,
-  getPaymentRecord,
-  listSettlementAllocations,
-} from "./paymentsLib";
+import { billName, useBillNumbers, useVendorNames } from "../paying/names";
+import { methodWords, referenceLabel } from "../paying/paymentWords";
+import { getPaymentIntent, getPaymentRecord, listSettlementAllocations } from "./paymentsLib";
 import { formatAmount } from "@finops/api-client";
 
 function params(): URLSearchParams {
@@ -49,10 +49,16 @@ export function PaymentSettledPage(): React.JSX.Element {
     staleTime: stale.feed,
   });
 
+  const vendor = useVendorNames([paymentQ.data?.party_id]).get(paymentQ.data?.party_id ?? "");
+  const bills = useBillNumbers(
+    (allocationsQ.data?.items ?? []).map((allocation) => allocation.open_item_id),
+    paymentQ.data?.book_id,
+  );
+
   if (!intentId && !paymentParam) {
     return (
       <div className="lm-page">
-        <PageHeader title="Bank confirms payment" />
+        <PageHeader title="Payment" />
         <Card>
           <EmptyState
             icon="payments"
@@ -73,7 +79,7 @@ export function PaymentSettledPage(): React.JSX.Element {
   if (error) {
     return (
       <div className="lm-page">
-        <PageHeader title="Bank confirms payment" />
+        <PageHeader title="Payment" />
         <ErrorState
           error={error}
           onRetry={() => {
@@ -97,6 +103,12 @@ export function PaymentSettledPage(): React.JSX.Element {
   }
 
   const reversed = payment.lifecycle === "REVERSED";
+  const how = methodWords(payment.method);
+  // Without a bank the server writes a stand-in reference made of the id.
+  const bankReference =
+    payment.channel === "SANDBOX" || payment.provider_ref === payment.reference
+      ? null
+      : payment.provider_ref;
   const openPayments = (
     <Button variant="primary" onClick={() => navigate("/app/tools/payments")}>
       Open payments
@@ -116,29 +128,35 @@ export function PaymentSettledPage(): React.JSX.Element {
       ) : (
         <CompletionHero
           as="h1"
-          title="Bank confirms payment"
-          detail={`Posted ${payment.accounting_date}`}
+          title="Payment recorded"
+          detail={[vendor, formatDate(payment.accounting_date, { dateStyle: "medium" })]
+            .filter(Boolean)
+            .join(" · ")}
           amount={formatAmount(payment.amount, payment.currency)}
           primary={openPayments}
         />
       )}
       <Card style={{ marginTop: 8 }}>
+        {vendor ? <Kv label="Vendor" value={vendor} /> : null}
         <Kv
-          label="Payment"
-          value={
-            <Text variant="small" color="primary">
-              {payment.payment_id}
-            </Text>
-          }
+          label="Date"
+          value={formatDate(payment.accounting_date, { dateStyle: "medium" }) ?? "—"}
         />
-        <Kv label="Settlement" value={payment.settlement_id ?? "—"} />
-        <Kv
-          label="Provider reference"
-          value={payment.provider_ref ?? "—"}
-        />
-        <Kv label="Channel" value={payment.channel} />
-        <Kv label="Accounting date" value={payment.accounting_date} />
-        <Kv label="Journal" value={payment.journal_id ?? "—"} />
+        {how ? <Kv label="How it was paid" value={how} /> : null}
+        {payment.reference ? (
+          <Kv label={referenceLabel(payment.method)} value={payment.reference} />
+        ) : null}
+        {bankReference ? <Kv label="Bank reference" value={bankReference} /> : null}
+        {payment.journal_id ? (
+          <Kv
+            label="Journal entry"
+            value={
+              <Link href={`/app/tools/journal/${encodeURIComponent(payment.journal_id)}`}>
+                View entry
+              </Link>
+            }
+          />
+        ) : null}
         {payment.unapplied_amount ? (
           <Kv label="Unapplied" value={formatAmount(payment.unapplied_amount, payment.currency)} />
         ) : null}
@@ -153,8 +171,13 @@ export function PaymentSettledPage(): React.JSX.Element {
             <RecordRow
               key={a.allocation_id}
               icon="document"
-              title={`Open item ${a.open_item_id.slice(0, 8)}…`}
-              subtitle={`${a.kind.toLowerCase()} · ${a.accounting_date}`}
+              title={billName(bills.get(a.open_item_id))}
+              subtitle={[
+                formatDate(a.accounting_date, { dateStyle: "medium" }),
+                /revers/i.test(a.kind) ? "Reversed" : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               trailingTop={
                 <Text variant="strong" color="primary">
                   {formatAmount(a.amount, a.currency)}

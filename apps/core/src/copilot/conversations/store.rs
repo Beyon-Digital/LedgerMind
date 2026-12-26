@@ -1250,7 +1250,7 @@ pub async fn bind_run_device(
 /// One machine tool call to park a run on.
 pub struct StageClientCall {
     pub call_id: Uuid,
-    /// Already-created ai_tool_calls row (status 'started').
+    /// Already-created ai_tool_calls row (status 'running').
     pub tool_call_id: Uuid,
     pub device_id: Uuid,
     pub tool: String,
@@ -1308,7 +1308,7 @@ pub async fn park_run_with_client_call(
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "UPDATE ai_tool_calls SET status = 'client_pending' \
-                     WHERE id = $1::uuid AND status = 'started'",
+                     WHERE id = $1::uuid AND status = 'running'",
                     [stage.tool_call_id.to_string().into()],
                 ),
             )
@@ -2779,6 +2779,10 @@ pub async fn recover_after_boot(
             for row in &proposal_rows {
                 proposals.push(proposal_from(row)?);
             }
+            let held: Vec<Uuid> = proposals.iter().map(|p| p.tool_call_id).collect();
+            end_held_calls(tx, &held, "failed", Some("interrupted")).await?;
+            let unknown: Vec<Uuid> = unknown_execs.iter().map(|e| e.tool_call_id).collect();
+            end_held_calls(tx, &unknown, "failed", Some("execution_unknown")).await?;
             let queued_rows = crate::db::observe::query_all(
                 tx,
                 Statement::from_sql_and_values(
@@ -3290,6 +3294,11 @@ pub async fn resolve_proposal(
             .await
             .map_err(db_err)?;
             let won = row.map(|r| proposal_from(&r)).transpose()?;
+            // An approved call still has to be made; a rejected one is over.
+            if let Some(proposal) = won.as_ref().filter(|_| !approve) {
+                let why = Some("rejected_by_user");
+                end_held_calls(tx, &[proposal.tool_call_id], "denied", why).await?;
+            }
             if won.is_none() {
                 // CAS lost — opportunistically mark an expired proposal so a
                 // later probe reads `expired`, not a stuck `pending`. The
@@ -3315,6 +3324,37 @@ pub async fn resolve_proposal(
         })
     })
     .await
+}
+
+/// End the tool calls behind proposals that will not be executed now: each was
+/// waiting for a person, or since they approved it for its execution. One that
+/// was parked before parking marked it so is still `running`.
+async fn end_held_calls(
+    tx: &sea_orm::DatabaseTransaction,
+    ids: &[Uuid],
+    status: &str,
+    error_code: Option<&str>,
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    crate::db::observe::execute(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE ai_tool_calls SET status = $2, error_code = $3, finished_at = NOW() \
+             WHERE id = ANY($1::text[]::uuid[]) AND status IN ('awaiting_approval', 'running')",
+            [
+                ids.into(),
+                status.into(),
+                error_code.map(str::to_string).into(),
+            ],
+        ),
+    )
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Mark an approved proposal `executed`/`failed` after dispatch (still CAS).
@@ -3351,7 +3391,14 @@ pub async fn settle_proposal(
             )
             .await
             .map_err(db_err)?;
-            row.map(|r| proposal_from(&r)).transpose()
+            let settled = row.map(|r| proposal_from(&r)).transpose()?;
+            if let Some(p) = settled
+                .as_ref()
+                .filter(|_| status == ProposalStatus::Failed)
+            {
+                end_held_calls(tx, &[p.tool_call_id], "failed", Some("denied")).await?;
+            }
+            Ok(settled)
         })
     })
     .await
@@ -3498,6 +3545,17 @@ pub async fn claim_execution(
                     "UPDATE ai_runs SET status = 'executing', updated_at = NOW() \
                      WHERE id = $1::uuid AND status = 'awaiting_approval'",
                     [proposal.run_id.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_tool_calls SET status = 'running' \
+                     WHERE id = $1::uuid AND status = 'awaiting_approval'",
+                    [proposal.tool_call_id.to_string().into()],
                 ),
             )
             .await
@@ -4006,17 +4064,25 @@ pub async fn cancel_run_with_reason(
             // Stale only proposals that never reached execution — an
             // 'executing' proposal belongs to an in-flight write whose
             // outcome the receipt layer owns.
-            crate::db::observe::execute(
+            let stale = crate::db::observe::query_all(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "UPDATE ai_write_proposals SET status = 'stale', updated_at = NOW() \
-                     WHERE run_id = $1::uuid AND status IN ('pending', 'approved')",
+                    format!(
+                        "UPDATE ai_write_proposals SET status = 'stale', updated_at = NOW() \
+                         WHERE run_id = $1::uuid AND status IN ('pending', 'approved') \
+                         RETURNING {PROPOSAL_COLS}"
+                    ),
                     [run_id.to_string().into()],
                 ),
             )
             .await
             .map_err(db_err)?;
+            let held = stale
+                .iter()
+                .map(|r| proposal_from(r).map(|p| p.tool_call_id))
+                .collect::<Result<Vec<_>>>()?;
+            end_held_calls(tx, &held, "cancelled", None).await?;
             // A cancelled run accepts no answer from its device.
             crate::db::observe::execute(
                 tx,
@@ -4063,7 +4129,7 @@ pub async fn cancel_run_with_reason(
 /// One write-proposal staging bundle — everything the run's model turn must
 /// persist before it may park on `awaiting_approval`.
 pub struct StageProposal {
-    /// Already-created ai_tool_calls row (status 'started' → updated in-tx
+    /// Already-created ai_tool_calls row (status 'running' → updated in-tx
     /// to 'awaiting_approval').
     pub tool_call_id: Uuid,
     pub tool: String,
@@ -4161,14 +4227,14 @@ pub async fn park_run_with_proposal(
             // approval event carries it so the card never has to show raw JSON.
             let preview = target.as_ref().and_then(|t| t.get("preview")).cloned();
             // The write call's ai_tool_calls row already exists (status
-            // 'started' from the shared tool-started bookkeeping) — update
+            // 'running' from the shared tool-started bookkeeping) — update
             // it in-tx so the parked set commits atomically.
             crate::db::observe::execute(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "UPDATE ai_tool_calls SET status = 'awaiting_approval' \
-                     WHERE id = $1::uuid AND status = 'started'",
+                     WHERE id = $1::uuid AND status = 'running'",
                     [tool_call_id.to_string().into()],
                 ),
             )
@@ -4838,18 +4904,7 @@ pub async fn sweep_expired_proposals_in(
                 let Some(proposal) = prop_row.map(|r| proposal_from(&r)).transpose()? else {
                     continue;
                 };
-                crate::db::observe::execute(
-                    tx,
-                    Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "UPDATE ai_tool_calls SET status = 'expired', \
-                             finished_at = NOW() WHERE id = $1::uuid \
-                         AND status = 'awaiting_approval'",
-                        [proposal.tool_call_id.to_string().into()],
-                    ),
-                )
-                .await
-                .map_err(db_err)?;
+                end_held_calls(tx, &[proposal.tool_call_id], "expired", None).await?;
                 let run_row = crate::db::observe::query_one(
                     tx,
                     Statement::from_sql_and_values(

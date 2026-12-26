@@ -33,6 +33,8 @@ use crate::finance::jobs::types::{
     ClaimSpec, Failure, FailureClass, FinalizeKind, JobRow, RunReport,
 };
 
+use crate::finance::documents_out::outbound;
+
 use super::adapter::DeliveryAdapter;
 use super::error::DeliveryError;
 use super::intents;
@@ -49,6 +51,9 @@ enum Prepared {
     /// The intent already delivered — finalize completes the job with
     /// no send (replay under a committed outcome).
     AlreadyDelivered { intent_id: Uuid },
+    /// The customer asked for no email, or no longer owes what a reminder is
+    /// about: the intent is cancelled and the job ends, with nothing to decide.
+    Withdrawn { intent_id: Uuid },
     /// The job cannot proceed — classified failure for `queue::fail`.
     Fail(Failure),
 }
@@ -89,6 +94,7 @@ async fn prepare(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
     job: &JobRow,
+    customer_facing: bool,
 ) -> Result<Prepared, DeliveryError> {
     if job.handler != DELIVER_HANDLER || job.handler_version != DELIVER_HANDLER_VERSION {
         return Ok(Prepared::Fail(permanent("handler_mismatch")));
@@ -119,6 +125,18 @@ async fn prepare(
         // A voided document must not still send — permanent stop.
         return Ok(Prepared::Fail(permanent("document_state")));
     }
+    let message = match outbound::check(tx, &ctx.tenant_id(), &intent.intent_id).await? {
+        outbound::Check::Send(ready) => Some(ready),
+        outbound::Check::Unpinned if customer_facing => {
+            return Ok(Prepared::Fail(permanent("content_not_pinned")));
+        }
+        outbound::Check::Unpinned => None,
+        outbound::Check::Stop(reason) => return Ok(Prepared::Fail(permanent(reason))),
+        outbound::Check::Withdraw(reason) => {
+            rows::mark_cancelled(tx, &intent, reason).await?;
+            return Ok(Prepared::Withdrawn { intent_id });
+        }
+    };
     if intent.recipient_address.is_none() {
         // Self-heal: resolve once and pin (write-once — the row's guard
         // lets NULL become a value, never a value become another).
@@ -168,6 +186,16 @@ async fn prepare(
             created
         }
     };
+    // The pinned email when there is one, else the artifact (fakes only).
+    let (subject, body_mime, body, content_hash) = match message {
+        Some(m) => (m.subject, RENDER_MIME.to_string(), m.html, m.sha256),
+        None => (
+            render::subject_for(&intent.document_kind, &intent.document_number),
+            artifact.mime_type.clone(),
+            artifact.body.clone(),
+            artifact.content_hash.clone(),
+        ),
+    };
     Ok(Prepared::Send(Box::new(OutboundMessage {
         intent_id: intent.intent_id,
         header_id: intent.header_id,
@@ -177,11 +205,11 @@ async fn prepare(
         provider_message_key: intent.provider_message_key.clone(),
         channel: intent.channel,
         recipient_address,
-        subject: render::subject_for(&intent.document_kind, &intent.document_number),
-        body_mime: artifact.mime_type.clone(),
-        body: artifact.body.clone(),
+        subject,
+        body_mime,
+        body,
         artifact_id: artifact.artifact_id,
-        content_hash: artifact.content_hash.clone(),
+        content_hash,
         attempt_no: job.attempts + 1,
     })))
 }
@@ -404,8 +432,9 @@ pub async fn deliver_once(
         let prepared = {
             let job = job.clone();
             let ctx = ctx.clone();
+            let customer_facing = adapter.customer_facing();
             match with_tenant(registry, &target, move |tx| {
-                Box::pin(async move { prepare(tx, &ctx, &job).await })
+                Box::pin(async move { prepare(tx, &ctx, &job, customer_facing).await })
             })
             .await
             {
@@ -414,7 +443,8 @@ pub async fn deliver_once(
             }
         };
         match prepared {
-            Prepared::AlreadyDelivered { intent_id } => {
+            Prepared::AlreadyDelivered { intent_id } | Prepared::Withdrawn { intent_id } => {
+                let delivered = matches!(prepared, Prepared::AlreadyDelivered { .. });
                 let res = routing::with_tenant_connection(registry, target.clone(), move |tx| {
                     Box::pin(async move {
                         queue::complete(
@@ -423,7 +453,7 @@ pub async fn deliver_once(
                             &lease,
                             serde_json::json!({
                                 "intent_id": intent_id.to_string(),
-                                "already_delivered": true,
+                                "already_delivered": delivered,
                             }),
                         )
                         .await

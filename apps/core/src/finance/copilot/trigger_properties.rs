@@ -22,6 +22,7 @@ fn any_trigger() -> impl Strategy<Value = Trigger> {
         Just(Trigger::DocumentRegistered),
         Just(Trigger::BankImportCommitted),
         Just(Trigger::DailySweep),
+        Just(Trigger::TaxReturnPrep),
     ]
 }
 
@@ -32,13 +33,14 @@ fn any_caps() -> impl Strategy<Value = HashSet<&'static str>> {
         prop_oneof![
             Just(capability::POLICY_MANAGE),
             Just(capability::BILL_DRAFT),
+            Just(capability::ENTITY_MANAGE),
             Just(capability::PAYMENT_RELEASE),
             Just(capability::JOURNAL_POST),
             Just(capability::BILL_POST),
             Just(capability::PERIOD_CLOSE),
             Just(capability::AUDIT_READ),
         ],
-        0..7,
+        0..8,
     )
 }
 
@@ -46,7 +48,8 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
     // Property 4.1a: activating a trigger succeeds only for a person holding
-    // `policy:manage` (and `bill:draft` for the document trigger); the person
+    // `policy:manage` (and `bill:draft` for the document trigger, `entity:manage`
+    // for the GST return one); the person
     // it will act as is exactly the caller, and no payload field can name
     // anyone else.
     // Validates: Requirements 4.6, 4.1, 4.2, 4.3, 1.7
@@ -66,7 +69,8 @@ proptest! {
         };
         let allowed = is_user
             && caps.contains(capability::POLICY_MANAGE)
-            && (trigger != Trigger::DocumentRegistered || caps.contains(capability::BILL_DRAFT));
+            && (trigger != Trigger::DocumentRegistered || caps.contains(capability::BILL_DRAFT))
+            && (trigger != Trigger::TaxReturnPrep || caps.contains(capability::ENTITY_MANAGE));
         let out = activation_run_as(&principal, |c| caps.contains(c), trigger);
         prop_assert_eq!(out.is_ok(), allowed);
         if let Ok(run_as) = out {
@@ -164,6 +168,7 @@ proptest! {
         secs in 1_577_836_800i64..2_208_988_800i64,
         hour in 0u32..24,
         within in 0i64..86_400,
+        trigger in prop_oneof![Just(Trigger::DailySweep), Just(Trigger::TaxReturnPrep)],
     ) {
         let automation = Uuid::from_u128(automation);
         let now: DateTime<Utc> = Utc.timestamp_opt(secs, 0).unwrap();
@@ -178,8 +183,8 @@ proptest! {
         prop_assert_eq!(same_day, subject);
         prop_assert_eq!(same_day.dedupe_key(automation), subject.dedupe_key(automation));
         prop_assert_eq!(
-            same_day.to_input(automation).to_string(),
-            subject.to_input(automation).to_string()
+            same_day.to_input(automation, trigger).to_string(),
+            subject.to_input(automation, trigger).to_string()
         );
 
         // Another automation, or another day, is another sweep.
@@ -192,9 +197,9 @@ proptest! {
 
         // The input carries exactly the automation, the kind and the day, and
         // the lane's reader and the subject's own reader agree on the day.
-        let input = subject.to_input(automation);
+        let input = subject.to_input(automation, trigger);
         prop_assert_eq!(input.as_object().map(|o| o.len()), Some(3));
-        prop_assert_eq!(&input["kind"], &json!(Trigger::DailySweep.as_str()));
+        prop_assert_eq!(&input["kind"], &json!(trigger.as_str()));
         prop_assert_eq!(
             subject.dedupe_key(automation),
             format!("agent.run:daily:{automation}:{}", subject.date)
@@ -202,7 +207,7 @@ proptest! {
         match parse_input(&input) {
             Ok(JobInput::First { automation_id, kind, subject: pinned }) => {
                 prop_assert_eq!(automation_id, automation);
-                prop_assert_eq!(kind, TriggerKind::DailySweep);
+                prop_assert_eq!(kind.as_str(), trigger.as_str());
                 prop_assert_eq!(DailySubject::parse(&pinned), Some(subject));
             }
             unexpected => prop_assert!(false, "not a first job: {:?}", unexpected),
@@ -218,11 +223,14 @@ fn the_two_lanes_agree_on_trigger_names_the_job_and_the_profile() {
     for (lane, run) in Trigger::ALL.iter().zip(TriggerKind::ALL.iter()) {
         assert_eq!(lane.as_str(), run.as_str());
     }
-    // The only trigger whose runs bind a tool profile is the document one, and
-    // it is the profile the row records.
+    // A trigger whose runs bind a tool profile binds the one its row records.
     assert_eq!(
         dispatch::kind_profile(TriggerKind::DocumentRegistered),
         Some(trigger_profile(Trigger::DocumentRegistered))
+    );
+    assert_eq!(
+        dispatch::kind_profile(TriggerKind::TaxReturnPrep),
+        Some(trigger_profile(Trigger::TaxReturnPrep))
     );
     assert_eq!(
         dispatch::kind_profile(TriggerKind::BankImportCommitted),

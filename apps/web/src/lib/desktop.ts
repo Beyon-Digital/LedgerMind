@@ -9,9 +9,15 @@ export interface DesktopPlace {
   current: boolean;
 }
 
+export interface DesktopInfo {
+  places: DesktopPlace[];
+  /** The link the person's own browser comes back to after a sign-in. */
+  signIn?: string;
+}
+
 declare global {
   interface Window {
-    __LEDGERMIND_DESKTOP__?: { places: DesktopPlace[] };
+    __LEDGERMIND_DESKTOP__?: DesktopInfo;
   }
 }
 
@@ -19,9 +25,11 @@ const WORKSPACES = "ledgermind://workspaces";
 
 export const desktop = {
   /** `null` outside the desktop app. A server's page is given no places. */
-  info: (): { places: DesktopPlace[] } | null => window.__LEDGERMIND_DESKTOP__ ?? null,
+  info: (): DesktopInfo | null => window.__LEDGERMIND_DESKTOP__ ?? null,
   follow: (link: string): void => window.location.assign(link),
   /** The shell's window for adding and switching workspaces. */
   manage: (): void => desktop.follow(WORKSPACES),
+  /** The same window, at the open workspace's backups. */
+  books: (): void => desktop.follow(`${WORKSPACES}/books`),
   open: (id: string): void => desktop.follow(`${WORKSPACES}/switch/${encodeURIComponent(id)}`),
 };

@@ -1,0 +1,147 @@
+{
+  "report": "balance_sheet",
+  "party_names": {},
+  "pages": [
+    {
+      "as_of": "2026-04-30",
+      "assets": {
+        "name": "ASSETS",
+        "rows": [
+          {
+            "account_id": "a-1000",
+            "account_number": "1000",
+            "account_name": "Café ₹ till",
+            "account_type": "X",
+            "debit_total": "0.0000",
+            "credit_total": "0.0000",
+            "net_balance": "100.0000"
+          }
+        ],
+        "total": "100.0000"
+      },
+      "liabilities": {
+        "name": "LIABILITIES",
+        "rows": [],
+        "total": "0.0000"
+      },
+      "equity": {
+        "name": "EQUITY",
+        "rows": [
+          {
+            "account_id": "a-",
+            "account_number": "",
+            "account_name": "Earnings not yet closed to equity",
+            "account_type": "X",
+            "debit_total": "0.0000",
+            "credit_total": "0.0000",
+            "net_balance": "100.0000"
+          }
+        ],
+        "total": "100.0000"
+      },
+      "liabilities_plus_equity": "100.0000",
+      "balanced": true
+    }
+  ],
+  "expected": {
+    "table": {
+      "columns": [
+        {
+          "label": "Account",
+          "money": false
+        },
+        {
+          "label": "Name",
+          "money": false
+        },
+        {
+          "label": "Amount",
+          "money": true
+        }
+      ],
+      "rows": [
+        {
+          "kind": "section",
+          "cells": [
+            "Assets",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "1000",
+            "Café ₹ till",
+            "100.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total assets",
+            "100.0000"
+          ]
+        },
+        {
+          "kind": "section",
+          "cells": [
+            "Liabilities",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total liabilities",
+            "0.0000"
+          ]
+        },
+        {
+          "kind": "section",
+          "cells": [
+            "Equity",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "",
+            "Earnings not yet closed to equity",
+            "100.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total equity",
+            "100.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Liabilities plus equity",
+            "100.0000"
+          ]
+        },
+        {
+          "kind": "note",
+          "cells": [
+            "",
+            "Assets equal liabilities plus equity.",
+            ""
+          ]
+        }
+      ]
+    },
+    "csv": "\"Account\",\"Name\",\"Amount\"\r\n\"Assets\",\"\",\"\"\r\n\"1000\",\"Café ₹ till\",\"100.0000\"\r\n\"\",\"Total assets\",\"100.0000\"\r\n\"Liabilities\",\"\",\"\"\r\n\"\",\"Total liabilities\",\"0.0000\"\r\n\"Equity\",\"\",\"\"\r\n\"\",\"Earnings not yet closed to equity\",\"100.0000\"\r\n\"\",\"Total equity\",\"100.0000\"\r\n\"\",\"Liabilities plus equity\",\"100.0000\"\r\n\"\",\"Assets equal liabilities plus equity.\",\"\"\r\n"
+  }
+}

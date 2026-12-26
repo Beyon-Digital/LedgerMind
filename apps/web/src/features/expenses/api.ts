@@ -12,6 +12,7 @@ import {
   type CallOptions,
   type ExecutionResult,
   type JsonRecord,
+  type SortParams,
 } from "@finops/api-client";
 
 import { suiteKeys, type Page, type PartySummary, searchParties } from "../suite/api";
@@ -70,7 +71,7 @@ export async function listClaims(
     employee_party_id?: string;
     limit?: number;
     cursor?: string | null;
-  },
+  } & SortParams,
   options: CallOptions = {},
 ): Promise<Page<ClaimRow>> {
   const entries = Object.entries(params).filter(

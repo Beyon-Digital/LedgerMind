@@ -12,7 +12,8 @@ import {
   EmptyState,
 } from "@finops/ui-native";
 
-const tree = (ui: React.ReactElement) => render(<ThemeProvider>{ui}</ThemeProvider>);
+const tree = (ui: React.ReactElement) =>
+  render(<ThemeProvider>{ui}</ThemeProvider>);
 
 describe("ui-native atoms/molecules", () => {
   it("renders text variants", () => {
@@ -38,7 +39,9 @@ describe("ui-native atoms/molecules", () => {
   });
 
   it("renders a MetricCard label + value", () => {
-    tree(<MetricCard label="Net cash" value="1200.5000" footer="Balance sheet" />);
+    tree(
+      <MetricCard label="Net cash" value="1200.5000" footer="Balance sheet" />,
+    );
     expect(screen.getByText("Net cash")).toBeTruthy();
     expect(screen.getByText("1200.5000")).toBeTruthy();
   });

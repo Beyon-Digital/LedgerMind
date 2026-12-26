@@ -167,9 +167,19 @@ impl ResolvedExecutionContext {
     pub fn membership_id(&self) -> Uuid {
         self.membership_id
     }
-    /// Catalog role (`COMPANY_OWNER`, `FINANCE_MANAGER`, …).
+    /// Catalog role (`COMPANY_OWNER`, `FINANCE_MANAGER`, …), or
+    /// `roles::CUSTOM` / `roles::API_KEY` when the capabilities were chosen.
     pub fn role(&self) -> &str {
         &self.role
+    }
+    /// The caller is an API key: never a person, whatever it may do.
+    pub fn is_api_key(&self) -> bool {
+        self.role == super::roles::API_KEY
+    }
+    /// The caller is an owner of the workspace, in person.
+    pub fn is_owner(&self) -> bool {
+        matches!(self.principal, Principal::User(_))
+            && matches!(self.role.as_str(), "COMPANY_OWNER" | "SYSTEM_ADMIN")
     }
     /// Effective scopes: membership grants, additionally intersected with
     /// verified token scopes for REST/GraphQL/MCP perimeter contexts.
@@ -218,9 +228,9 @@ impl ResolvedExecutionContext {
     pub(super) fn restrict_to_scopes(mut self, allowed: &[String]) -> Self {
         self.scopes
             .retain(|scope| allowed.iter().any(|value| value == scope));
-        let permitted = super::roles::capabilities_for(&self.role, &self.scopes);
+        let scopes = &self.scopes;
         self.capabilities
-            .retain(|capability| permitted.contains(capability));
+            .retain(|capability| super::roles::scopes_allow(capability, scopes));
         self
     }
 }
@@ -434,6 +444,43 @@ mod scope_tests {
         assert_eq!(narrowed.scopes(), original.scopes());
         assert_eq!(narrowed.capabilities(), original.capabilities());
         assert!(!narrowed.has_capability(capability::JOURNAL_POST));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 256, ..Default::default() })]
+
+        /// Property 4: narrowing a context by token scopes never adds a
+        /// capability, and keeps exactly those the scopes left still allow, for
+        /// built-in and custom roles alike.
+        /// Validates: enterprise-controls Requirements 1.3
+        #[test]
+        fn property_4_narrowing_never_widens(
+            chosen in proptest::sample::subsequence(roles::ALL_CAPABILITIES.to_vec(), 0..=26),
+            custom in proptest::bool::ANY,
+            held in proptest::sample::subsequence(MEMBERSHIP_SCOPES.to_vec(), 0..=6),
+            token in proptest::sample::subsequence(MEMBERSHIP_SCOPES.to_vec(), 0..=6),
+        ) {
+            let text = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let source = if custom {
+                roles::Source::Custom(Some(text(&chosen)))
+            } else {
+                roles::Source::BuiltIn("FINANCE_MANAGER".into())
+            };
+            let mut original = context(&held);
+            original.capabilities = source.capabilities(&text(&held));
+            original.role = source.role().to_string();
+            let narrowed = original.clone().restrict_to_scopes(&text(&token));
+            for capability in narrowed.capabilities() {
+                proptest::prop_assert!(original.has_capability(capability));
+            }
+            let expected: Vec<String> = original
+                .capabilities()
+                .iter()
+                .filter(|c| roles::scopes_allow(c, narrowed.scopes()))
+                .cloned()
+                .collect();
+            proptest::prop_assert_eq!(narrowed.capabilities(), &expected[..]);
+        }
     }
 
     #[test]

@@ -2,9 +2,7 @@
 //! The rules mirror web (`features/money-out/billEntry.ts`, `billApprove.ts`,
 //! `features/lists/api.ts`). Money and quantities are exact text end to end.
 
-import { useRef } from "react";
 import {
-  ApiError,
   commandIdempotencyKey,
   financeV2Api,
   isMoneyString,
@@ -15,9 +13,11 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
+  type PayeeDetailsStored,
+  type SortParams,
 } from "@finops/api-client";
 
-import { attemptKey } from "./attempt-key";
+import { answered } from "./attempt-key";
 import {
   decideBill,
   moneyOutReads,
@@ -118,29 +118,8 @@ export async function runPurchaseCommand(
   return resultOf(result);
 }
 
-/** A definite "no": nothing was written, so the next try is a new attempt. A
- * lost connection is not one, and keeps its key. */
-export function isRefusal(error: unknown): boolean {
-  if (error instanceof CommandRefused) return true;
-  return error instanceof ApiError && error.status >= 400 && error.status < 500;
-}
-
-/** One idempotency key per attempt: the same payload retried after a lost
- * answer replays it, and a recorded refusal moves on. */
-export function useAttemptKey(prefix: string) {
-  const held = useRef<{ payload: string; key: string } | null>(null);
-  return {
-    for(payload: unknown): string {
-      const text = JSON.stringify(payload);
-      if (held.current?.payload !== text)
-        held.current = { payload: text, key: attemptKey(prefix) };
-      return held.current.key;
-    },
-    settled(error?: unknown): void {
-      if (error === undefined || isRefusal(error)) held.current = null;
-    },
-  };
-}
+/** A definite "no": nothing was written, so the next try is a new attempt. */
+export const isRefusal = answered;
 
 export const purchaseKeys = {
   /** The root bill writes invalidate. */
@@ -186,6 +165,30 @@ export interface BillLineDraft {
   uomCode: string | null;
   /** The order line this bill line bills (`po-line:<id>`). */
   sourceLineRef: string | null;
+}
+
+/** What an expense already held when the person chose to enter it as a bill. Not
+ * its amount: that is what was paid, tax included, and a bill's price is not. */
+export interface BillStart {
+  vendorId: string;
+  date: string;
+  accountId: string;
+  memo: string;
+}
+
+let started: BillStart | null = null;
+
+/** Hands an expense's values to the bill form about to open. Not in its link:
+ * a link loses an "&" in a memo. */
+export function handBill(start: BillStart): void {
+  started = start;
+}
+
+export const heldBill = (): BillStart | null => started;
+
+/** The form has taken them: the next bill starts empty. */
+export function dropBill(): void {
+  started = null;
 }
 
 export interface BillForm {
@@ -277,7 +280,8 @@ export function hasBillErrors(errors: BillErrors): boolean {
 // manual bill: commands
 //
 // Keys come from the content, so a retry after a lost answer never makes a
-// second draft, bill or vendor. The `epoch` moves only after a recorded "no".
+// second draft, bill or vendor. The `epoch` names one opening of the form and moves
+// on only after a recorded "no": the next equal entry is a new one.
 // ---------------------------------------------------------------------------
 
 /** `commercial.document.draft` with `kind: "BILL"`. The key also covers the
@@ -285,7 +289,7 @@ export function hasBillErrors(errors: BillErrors): boolean {
 export function draftManualBill(
   form: BillForm,
   bookId: string,
-  epoch: number,
+  epoch: string,
 ): Promise<ExecutionResult> {
   const reference = form.vendorReference.trim();
   const payload: JsonRecord = {
@@ -337,7 +341,7 @@ export function registerManualBill(
     invoiceDate: string;
     beneficiaryId: string | null;
   },
-  epoch: number,
+  epoch: string,
 ): Promise<ExecutionResult> {
   const spec = {
     header_id: input.headerId,
@@ -490,7 +494,7 @@ export async function approveBill(
 /** `commercial.party.create` with the VENDOR role. */
 export async function createVendor(
   input: { name: string; email: string },
-  epoch: number,
+  epoch: string,
 ): Promise<string> {
   const email = input.email.trim();
   const payload: JsonRecord = {
@@ -522,7 +526,7 @@ export async function createVendor(
   return out.party_id;
 }
 
-export interface Beneficiary {
+export interface Beneficiary extends PayeeDetailsStored {
   beneficiary_id: string;
   label: string;
   currency: string;
@@ -594,7 +598,11 @@ export const listPaymentsMade = (
 export type VendorCreditRow = StatusDocument & { memo?: string | null };
 
 export const listVendorCredits = (
-  filter: { bucket?: DisplayStatus | null; q?: string; cursor?: string | null },
+  filter: {
+    bucket?: DisplayStatus | null;
+    q?: string;
+    cursor?: string | null;
+  } & SortParams,
   bookId: string | null,
   options: CallOptions = {},
 ) =>
@@ -604,6 +612,8 @@ export const listVendorCredits = (
       kind: "DEBIT_NOTE",
       bucket: filter.bucket,
       q: filter.q,
+      sort: filter.sort,
+      direction: filter.direction,
       cursor: filter.cursor,
       limit: 50,
     },

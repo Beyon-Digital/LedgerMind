@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import { ApiError } from "@finops/api-client";
 import { activeTenantId, onWorkspaceChange } from "./workspace";
+import { CHANGED_AFTER_RECORDING, changedAfterRecording } from "./attempt-key";
 
 /** The active tenant as React state — re-renders on workspace switch. */
 export function useActiveTenant(): string {
@@ -15,6 +16,7 @@ export function useActiveTenant(): string {
 /** A user-presentable message for any error — ApiError keeps the server's
  * message; unknowns collapse to a generic line (no raw stack text). */
 export function queryError(error: unknown): string {
+  if (changedAfterRecording(error)) return CHANGED_AFTER_RECORDING;
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
   return "Something went wrong.";

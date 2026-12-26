@@ -1,4 +1,4 @@
-//! Work the AI starts by itself: the three triggers, how to read their state
+//! Work the AI starts by itself: the triggers, how to read their state
 //! from the automations list, and how to turn one on or pause it.
 //!
 //! A trigger is an automation whose action is `AGENT_RUN`. Turning one on
@@ -8,7 +8,8 @@
 //! was disabled never runs again: turning the kind on registers a new one
 //! under a fresh name (the old name stays with the old row). Every change
 //! sends the row's `expected_version`, and a change that lost a race is
-//! retried once on a fresh read.
+//! retried once on a fresh read. A row's settings cannot be edited: changing
+//! them cancels it and registers another.
 
 import {
   ApiError,
@@ -20,7 +21,11 @@ import {
 
 import type { AutomationRead } from "./finance";
 
-export type TriggerKind = "DOCUMENT_REGISTERED" | "BANK_IMPORT_COMMITTED" | "DAILY_SWEEP";
+export type TriggerKind =
+  | "DOCUMENT_REGISTERED"
+  | "BANK_IMPORT_COMMITTED"
+  | "DAILY_SWEEP"
+  | "TAX_RETURN_PREP";
 
 export interface TriggerDef {
   kind: TriggerKind;
@@ -33,7 +38,19 @@ export interface TriggerDef {
   schedule: JsonRecord;
   /** The most runs one UTC day may start. */
   daily_cap: number;
+  /** GST returns only: the days before a due date a reminder is raised on. */
+  reminder_days?: readonly number[];
 }
+
+/** What a person sets for the GST return trigger. */
+export interface ReturnSettings {
+  daily_cap: number;
+  reminder_days: readonly number[];
+}
+/** The server's bounds (`agent_triggers.rs`). */
+export const MAX_RETURNS_A_DAY = 10;
+export const MAX_REMINDER_DAY = 15;
+export const MAX_REMINDERS = 4;
 
 /** A trigger's lifetime budget when the UI sets one up (the server's ceiling). */
 export const TRIGGER_MAX_RUNS = 10_000;
@@ -67,6 +84,18 @@ export const TRIGGERS: readonly TriggerDef[] = [
     daily_cap: 1,
   },
 ];
+
+/** Shown only where there is a GST registration to file for. */
+export const GST_RETURNS: TriggerDef = {
+  kind: "TAX_RETURN_PREP",
+  name: "AI trigger: GST returns",
+  title: "GST returns",
+  profile_id: "agent.tax_preparer",
+  schedule_kind: "DAILY",
+  schedule: { hour_utc: 3 },
+  daily_cap: 5,
+  reminder_days: [7, 3, 1],
+};
 
 // ---------------------------------------------------------------------------
 // Reading state
@@ -139,6 +168,14 @@ export function dailyCap(row: AutomationRead | undefined, def: TriggerDef): numb
   return typeof cap === "number" && Number.isFinite(cap) ? cap : def.daily_cap;
 }
 
+/** The days a GST return row reminds on, most first. */
+export function reminderDays(row: AutomationRead | undefined, def: TriggerDef): readonly number[] {
+  const days = row?.action?.reminder_days;
+  return Array.isArray(days) && days.every((day) => typeof day === "number")
+    ? days
+    : (def.reminder_days ?? []);
+}
+
 /** Runs started today (UTC). A counter from an earlier day is zero. */
 export function runsToday(row: AutomationRead | undefined, now: Date = new Date()): number {
   if (!row || row.runs_day !== now.toISOString().slice(0, 10)) return 0;
@@ -157,7 +194,12 @@ export function runsAs(row: AutomationRead | undefined, me: string | null): stri
 // ---------------------------------------------------------------------------
 
 /** Why a change did not happen, in a form the screen can word. */
-export type TriggerFailure = "forbidden" | "changed" | "failed";
+export type TriggerFailure =
+  | "forbidden"
+  | "changed"
+  | "failed"
+  /** The old settings went and the new ones did not come: it is off. */
+  | "left_off";
 
 export class TriggerError extends Error {
   constructor(readonly kind: TriggerFailure) {
@@ -211,7 +253,11 @@ function register(def: TriggerDef, name: string, options: CallOptions): Promise<
       schedule_kind: def.schedule_kind,
       schedule: def.schedule,
       action_kind: "AGENT_RUN",
-      action: { trigger: def.kind, daily_cap: def.daily_cap },
+      action: {
+        trigger: def.kind,
+        daily_cap: def.daily_cap,
+        ...(def.reminder_days ? { reminder_days: [...def.reminder_days] } : {}),
+      },
       approval_mode: "REQUIRED",
       max_runs: TRIGGER_MAX_RUNS,
     },
@@ -220,7 +266,7 @@ function register(def: TriggerDef, name: string, options: CallOptions): Promise<
 }
 
 function transition(
-  operation: "agent.automation.activate" | "agent.automation.suspend",
+  operation: `agent.automation.${"activate" | "suspend" | "cancel"}`,
   row: Pick<AutomationRead, "automation_id" | "row_version">,
   options: CallOptions,
 ): Promise<AutomationRead> {
@@ -260,6 +306,33 @@ export function turnOnTrigger(
     if (live?.state === "ACTIVE") return live;
     const registered = live ?? (await register(def, freshName(def, current), options));
     return transition("agent.automation.activate", registered, options);
+  });
+}
+
+const sameSettings = (row: AutomationRead, def: TriggerDef): boolean =>
+  dailyCap(row, def) === def.daily_cap &&
+  [...reminderDays(row, def)].sort().join() === [...(def.reminder_days ?? [])].sort().join();
+
+/** Turn a trigger on with the settings in `def`. A row that has others is
+ * cancelled and a new one registered, since a row cannot be edited. */
+export function turnOnWith(
+  def: TriggerDef,
+  rows: readonly AutomationRead[],
+  refetch: () => Promise<readonly AutomationRead[]>,
+  options: CallOptions = {},
+): Promise<AutomationRead> {
+  let removed = false;
+  return withOneRetry(rows, refetch, async (current) => {
+    const live = findTrigger(current, def.kind);
+    if (live && sameSettings(live, def)) return turnOnTrigger(def, current, refetch, options);
+    if (live) {
+      await transition("agent.automation.cancel", live, options);
+      removed = true;
+    }
+    const registered = await register(def, freshName(def, current), options);
+    return transition("agent.automation.activate", registered, options);
+  }).catch((e: unknown) => {
+    throw removed ? new TriggerError("left_off") : e;
   });
 }
 

@@ -51,6 +51,7 @@ jest.mock("../src/screens/purchases/OrdersList", () => ({
 jest.mock("../src/lib/ui-hooks", () => ({
   useActiveTenant: () => "fixture-tenant",
   queryError: (e: Error) => e.message,
+  shortDate: (iso: string) => iso,
 }));
 jest.mock("../src/lib/finance", () => ({
   usePrimaryBook: () => ({ data: "book-1", isPending: false }),
@@ -63,6 +64,9 @@ jest.mock("../src/lib/payments", () => ({
     lifecycle: "APPROVED",
     connector: "SANDBOX",
     value_date: "2026-12-01",
+    total: "10.0000",
+    currency: "INR",
+    targets: [],
   })),
 }));
 jest.mock("../src/lib/workbench", () => ({
@@ -117,7 +121,7 @@ describe("the way to the recovery screens", () => {
       .mockRejectedValue(unknown);
     mountScreen(<ReleasePaymentScreen />);
     fireEvent.press(
-      await screen.findByRole("button", { name: "Release payment" }),
+      await screen.findByRole("button", { name: "Record payment" }),
     );
     await waitFor(() => expect(mockPush).toHaveBeenCalled());
     const key = command.mock.calls[0]![2];
@@ -137,7 +141,7 @@ describe("the way to the recovery screens", () => {
     fireEvent.press(screen.getByRole("button", { name: "Request" }));
     await waitFor(() => expect(mockPush).toHaveBeenCalled());
     expect(mockPush.mock.calls[0]![0]).toContain(
-      "/recovery/unknown?op=procurement.requisition.create&key=req-",
+      "/recovery/unknown?op=procurement.requisition.create&key=requisition-",
     );
   });
 

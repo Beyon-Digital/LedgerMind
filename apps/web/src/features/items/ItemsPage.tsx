@@ -8,6 +8,7 @@ import { PageHeader } from "@finops/ui";
 import {
   Badge,
   Button,
+  ChoiceTiles,
   EmptyState,
   IconChip,
   Input,
@@ -23,6 +24,8 @@ import { useDebouncedValue } from "../inventory/items";
 import { useNewParam } from "../../lib/new-param";
 import { ItemDialog } from "./ItemDialog";
 import { itemDetail } from "./itemModel";
+import { UnclassifiedList, useUnclassified } from "./Unclassified";
+import { useIndia } from "../india/useIndia";
 
 export function ItemsPage(): React.JSX.Element {
   const [search, setSearch] = useState("");
@@ -35,6 +38,11 @@ export function ItemsPage(): React.JSX.Element {
     queryFn: ({ signal }) => listCatalogItems({ q: q || undefined, limit: 100 }, { signal }),
   });
   const rows = items.data?.items ?? [];
+  const india = useIndia();
+  const [show, setShow] = useState<"all" | "unclassified">("all");
+  const missing = useUnclassified(india.visible);
+  const count = missing.data?.items.length ?? 0;
+  const unclassified = india.visible && show === "unclassified";
 
   return (
     <div className="lm-page">
@@ -45,7 +53,24 @@ export function ItemsPage(): React.JSX.Element {
         }
       />
       <div className="mt-4 flex max-w-reading flex-col gap-4 px-2">
-        {rows.length > 0 || q || items.isPending ? (
+        {count > 0 || unclassified ? (
+          <ChoiceTiles<"all" | "unclassified">
+            layout="bar"
+            label="Which items"
+            value={show}
+            onChange={setShow}
+            options={[
+              { value: "all", label: "All items", icon: "package" },
+              {
+                value: "unclassified",
+                label: `Unclassified (${count}${missing.data?.truncated ? "+" : ""})`,
+                icon: "tax",
+              },
+            ]}
+            className="grid-cols-2 md:grid-cols-2 lg:grid-cols-2"
+          />
+        ) : null}
+        {unclassified ? null : rows.length > 0 || q || items.isPending ? (
           <Input
             aria-label="Search items"
             placeholder="Search by name or code"
@@ -53,7 +78,9 @@ export function ItemsPage(): React.JSX.Element {
             onChange={(e) => setSearch(e.target.value)}
           />
         ) : null}
-        {items.isPending ? (
+        {unclassified ? (
+          <UnclassifiedList />
+        ) : items.isPending ? (
           <div role="status" aria-label="Loading items" className="flex flex-col gap-2">
             <Skeleton className="h-11 w-full" />
             <Skeleton className="h-11 w-full" />

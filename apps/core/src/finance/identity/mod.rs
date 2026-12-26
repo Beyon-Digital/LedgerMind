@@ -21,8 +21,9 @@ pub mod seed;
 pub mod types;
 
 pub use directory::{
-    add_organization_member, archive_organization, end_entity_membership, entities_for_principal,
-    entities_for_user, entities_in_organization, entity, entity_by_tenant, grant_entity_membership,
+    add_organization_member, archive_organization, end_entity_membership, enrol_service_principal,
+    enrol_service_principal_everywhere, entities_for_principal, entities_for_user,
+    entities_in_organization, entity, entity_by_tenant, grant_entity_membership,
     memberships_for_entity, organization, organization_members, register_service_principal,
     require_writable_entity, revoke_service_principal, service_principal, ENTITY_ADMIN_ROLES,
     ORGANIZATION_ADMIN_ROLES,

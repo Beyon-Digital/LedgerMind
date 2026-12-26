@@ -1,0 +1,100 @@
+{
+  "report": "trial_balance",
+  "party_names": {},
+  "pages": [
+    {
+      "rows": [
+        {
+          "account_id": "a-1000",
+          "account_number": "1000",
+          "account_name": "Bank",
+          "account_type": "X",
+          "debit_total": "100.0000",
+          "credit_total": "10.0000",
+          "net_balance": "90.0000"
+        },
+        {
+          "account_id": "a-4000",
+          "account_number": "4000",
+          "account_name": "Sales",
+          "account_type": "X",
+          "debit_total": "0.0000",
+          "credit_total": "91.0000",
+          "net_balance": "-91.0000"
+        }
+      ],
+      "total_debits": "100.0000",
+      "total_credits": "101.0000",
+      "balanced": false
+    }
+  ],
+  "expected": {
+    "table": {
+      "columns": [
+        {
+          "label": "Account",
+          "money": false
+        },
+        {
+          "label": "Name",
+          "money": false
+        },
+        {
+          "label": "Debits",
+          "money": true
+        },
+        {
+          "label": "Credits",
+          "money": true
+        },
+        {
+          "label": "Net balance",
+          "money": true
+        }
+      ],
+      "rows": [
+        {
+          "kind": "line",
+          "cells": [
+            "1000",
+            "Bank",
+            "100.0000",
+            "10.0000",
+            "90.0000"
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "4000",
+            "Sales",
+            "0.0000",
+            "91.0000",
+            "-91.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Total",
+            "100.0000",
+            "101.0000",
+            ""
+          ]
+        },
+        {
+          "kind": "note",
+          "cells": [
+            "",
+            "Debits do not equal credits.",
+            "",
+            "",
+            ""
+          ]
+        }
+      ]
+    },
+    "csv": "\"Account\",\"Name\",\"Debits\",\"Credits\",\"Net balance\"\r\n\"1000\",\"Bank\",\"100.0000\",\"10.0000\",\"90.0000\"\r\n\"4000\",\"Sales\",\"0.0000\",\"91.0000\",\"-91.0000\"\r\n\"\",\"Total\",\"100.0000\",\"101.0000\",\"\"\r\n\"\",\"Debits do not equal credits.\",\"\",\"\",\"\"\r\n"
+  }
+}

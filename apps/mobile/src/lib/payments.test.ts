@@ -15,12 +15,13 @@ describe("payments.prepare payload", () => {
       party_id: "p1",
       book_id: "b1",
       targets: [{ open_item_id: "o1", amount: "10.0000" }],
-      beneficiary_id: "ben",
       funding_account_id: "fa",
       value_date: "2026-10-06",
-      connector: "SANDBOX",
+      pay: { connector: "SANDBOX", paid_by: "CASH", paid_reference: null },
     });
-    expect(payload.connector).toBe("SANDBOX");
+    expect(payload).toMatchObject({ connector: "SANDBOX", paid_by: "CASH" });
+    expect(payload).not.toHaveProperty("beneficiary_id");
+    expect(payload).not.toHaveProperty("pay");
     expect(payload.targets).toEqual([
       { open_item_id: "o1", amount: "10.0000" },
     ]);
@@ -38,8 +39,7 @@ describe("payments.approve payload", () => {
   });
 });
 
-describe("intentStage", () => {
-});
+describe("intentStage", () => {});
 
 describe("parseTargets / isPaymentApproval / extractUuid", () => {
   it("keeps only well-shaped targets", () => {

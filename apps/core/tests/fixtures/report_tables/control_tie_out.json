@@ -1,0 +1,122 @@
+{
+  "report": "control_tie_out",
+  "party_names": {},
+  "pages": [
+    {
+      "as_of": "2026-04-30",
+      "rows": [
+        {
+          "side": "AR",
+          "currency": "INR",
+          "account_id": "a",
+          "account_number": "1200",
+          "gl_balance": "5.0000",
+          "subledger_residual": "6.0000",
+          "settlement_held": "1.0000",
+          "expected": "5.0000",
+          "difference": "0.0000"
+        },
+        {
+          "side": "AP",
+          "currency": "INR",
+          "account_id": "a",
+          "account_number": "2000",
+          "gl_balance": "5.0000",
+          "subledger_residual": "6.0000",
+          "settlement_held": "1.0000",
+          "expected": "5.0000",
+          "difference": "0.0100"
+        }
+      ],
+      "gaps": [
+        {
+          "side": null,
+          "currency": null,
+          "role": "CUSTOMER_ADVANCE",
+          "scope": "advance_gl_check",
+          "reason": "no account mapped"
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "table": {
+      "columns": [
+        {
+          "label": "Side",
+          "money": false
+        },
+        {
+          "label": "Control account",
+          "money": false
+        },
+        {
+          "label": "Currency",
+          "money": false
+        },
+        {
+          "label": "GL balance",
+          "money": true
+        },
+        {
+          "label": "Subledger",
+          "money": true
+        },
+        {
+          "label": "Held",
+          "money": true
+        },
+        {
+          "label": "Difference",
+          "money": true
+        },
+        {
+          "label": "Status",
+          "money": false
+        }
+      ],
+      "rows": [
+        {
+          "kind": "line",
+          "cells": [
+            "Invoices",
+            "1200",
+            "INR",
+            "5.0000",
+            "6.0000",
+            "1.0000",
+            "0.0000",
+            "Ties out"
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "Bills",
+            "2000",
+            "INR",
+            "5.0000",
+            "6.0000",
+            "1.0000",
+            "0.0100",
+            "Needs review"
+          ]
+        },
+        {
+          "kind": "note",
+          "cells": [
+            "CUSTOMER_ADVANCE: no account mapped",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ]
+        }
+      ]
+    },
+    "csv": "\"Side\",\"Control account\",\"Currency\",\"GL balance\",\"Subledger\",\"Held\",\"Difference\",\"Status\"\r\n\"Invoices\",\"1200\",\"INR\",\"5.0000\",\"6.0000\",\"1.0000\",\"0.0000\",\"Ties out\"\r\n\"Bills\",\"2000\",\"INR\",\"5.0000\",\"6.0000\",\"1.0000\",\"0.0100\",\"Needs review\"\r\n\"CUSTOMER_ADVANCE: no account mapped\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"\r\n"
+  }
+}

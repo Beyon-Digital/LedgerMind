@@ -1,5 +1,5 @@
 //! Shared expert-workbench scaffolding (UX v2.0.1): the page shell with
-//! book-scope + period-scope selectors, dense grid tables, and the small
+//! book-scope + period-scope selectors, dense tables, and the small
 //! structural blocks (kv grid, section headers, lookup cards) every
 //! accountant-facing tool reuses. Pages keep their own feature dirs; only
 //! genuinely cross-tool structure lives here.
@@ -146,7 +146,7 @@ export function Workbench({
 }
 
 // ---------------------------------------------------------------------------
-// Dense table — CSS-grid "spreadsheet" rows inside a DataCard
+// Dense table — a real table laid out as CSS-grid "spreadsheet" rows
 // ---------------------------------------------------------------------------
 
 export interface DenseColumn<T> {
@@ -159,83 +159,103 @@ export interface DenseColumn<T> {
 }
 
 interface DenseTableProps<T> {
+  /** What the table lists: its accessible name. */
+  label: string;
   columns: DenseColumn<T>[];
   rows: T[];
   getKey: (row: T, index: number) => React.Key;
+  /** Opens the row: a button in its first cell, and a click anywhere on it. */
   onRowClick?: (row: T) => void;
 }
 
+/** What a click on the row itself must leave alone. */
+const OWN_CLICK = "a,button,input,select,textarea,label";
+
 /** DenseTable — the workbench "table" idiom: a compact header row plus one
- * grid line per record (DataCard inserts dividers between them). For
- * read-first expert surfaces — no virtualization, pages stay modest. */
+ * line per record. For read-first expert surfaces — no virtualization, pages
+ * stay modest.
+ *
+ * The rows are laid out with CSS grid, and a browser drops an element's table
+ * meaning when its display changes, so each part also states its role. */
 export function DenseTable<T>({
+  label,
   columns,
   rows,
   getKey,
   onRowClick,
 }: DenseTableProps<T>): React.JSX.Element {
-  const template = columns.map((c) => c.width ?? "1fr").join(" ");
-  const renderCell = (c: DenseColumn<T>, children: React.ReactNode, header = false) => {
-    const value = (
-      <Text
-        className={header ? undefined : "lm-wb-cell-value"}
-        variant={header ? "small" : "smallMedium"}
-        color={header ? "tertiary" : "primary"}
-        truncate={header || c.align !== "right"}
-        tabular={c.align === "right"}
-        style={{ textAlign: c.align ?? "left", minWidth: 0 }}
-      >
-        {children}
-      </Text>
-    );
-    return header ? (
-      value
-    ) : (
-      <div className={`lm-wb-cell${c.align === "right" ? " lm-wb-cell--numeric" : ""}`}>
-        <span className="lm-wb-cell-label">{c.label}</span>
-        {value}
-      </div>
-    );
+  const line: React.CSSProperties = {
+    gridTemplateColumns: columns.map((c) => c.width ?? "1fr").join(" "),
+    minWidth: columns.length > 3 ? 560 : undefined,
   };
+  const text = (c: DenseColumn<T>, children: React.ReactNode, header = false) => (
+    <Text
+      className={header ? undefined : "lm-wb-cell-value"}
+      variant={header ? "small" : "smallMedium"}
+      color={header ? "tertiary" : "primary"}
+      truncate={header || c.align !== "right"}
+      tabular={c.align === "right"}
+      style={{ textAlign: c.align ?? "left", minWidth: 0 }}
+    >
+      {children}
+    </Text>
+  );
   return (
     <div className="lm-wb-table" style={{ overflowX: "auto" }}>
-      <div
-        className="lm-wb-tr lm-wb-tr-head"
-        style={{ gridTemplateColumns: template, minWidth: columns.length > 3 ? 560 : undefined }}
-        role="rowheader"
-      >
-        {columns.map((c) => (
-          <React.Fragment key={c.label}>{renderCell(c, c.label, true)}</React.Fragment>
-        ))}
-      </div>
-      {rows.map((row, i) => (
-        <div
-          key={getKey(row, i)}
-          className="lm-wb-tr"
-          style={{
-            gridTemplateColumns: template,
-            minWidth: columns.length > 3 ? 560 : undefined,
-            cursor: onRowClick ? "pointer" : undefined,
-          }}
-          role={onRowClick ? "button" : undefined}
-          tabIndex={onRowClick ? 0 : undefined}
-          onClick={onRowClick ? () => onRowClick(row) : undefined}
-          onKeyDown={
-            onRowClick
-              ? (e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onRowClick(row);
-                  }
-                }
-              : undefined
-          }
-        >
-          {columns.map((c) => (
-            <React.Fragment key={c.label}>{renderCell(c, c.render(row, i))}</React.Fragment>
+      <table role="table" aria-label={label}>
+        <thead role="rowgroup">
+          <tr role="row" className="lm-wb-tr lm-wb-tr-head" style={line}>
+            {columns.map((c) => (
+              <th key={c.label} role="columnheader" scope="col">
+                {text(c, c.label, true)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          {rows.map((row, i) => (
+            <tr
+              key={getKey(row, i)}
+              role="row"
+              className={`lm-wb-tr${onRowClick ? " lm-wb-tr--opens" : ""}`}
+              style={line}
+              onClick={
+                onRowClick
+                  ? (e) => {
+                      if (e.target instanceof Element && e.target.closest(OWN_CLICK)) return;
+                      onRowClick(row);
+                    }
+                  : undefined
+              }
+            >
+              {columns.map((c, at) => (
+                <td
+                  key={c.label}
+                  role="cell"
+                  className={`lm-wb-cell${c.align === "right" ? " lm-wb-cell--numeric" : ""}`}
+                >
+                  {/* A phone hides the headings and names each value instead;
+                      the heading already says it to a screen reader. */}
+                  <span className="lm-wb-cell-label" aria-hidden="true">
+                    {c.label}
+                  </span>
+                  {text(
+                    c,
+                    onRowClick && at === 0 ? (
+                      <button type="button" className="lm-wb-open" onClick={() => onRowClick(row)}>
+                        <span className="lm-sr-only">Open </span>
+                        {c.render(row, i)}
+                      </button>
+                    ) : (
+                      c.render(row, i)
+                    ),
+                  )}
+                </td>
+              ))}
+            </tr>
           ))}
-        </div>
-      ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -308,7 +328,13 @@ export function TableCard<T>({
       footer={footer}
     >
       {rows.length ? (
-        <DenseTable columns={columns} rows={rows} getKey={getKey} onRowClick={onRowClick} />
+        <DenseTable
+          label={title}
+          columns={columns}
+          rows={rows}
+          getKey={getKey}
+          onRowClick={onRowClick}
+        />
       ) : (
         []
       )}

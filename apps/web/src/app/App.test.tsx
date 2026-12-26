@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => ({
@@ -18,7 +19,13 @@ vi.mock("./AppShell", () => ({
     <main data-testid="private-shell">{children}</main>
   ),
 }));
-vi.mock("./routes", () => ({ RoutePage: () => <p>Synthetic accounting record</p> }));
+const page = vi.hoisted(() => ({ broken: false }));
+vi.mock("./routes", () => ({
+  RoutePage: () => {
+    if (page.broken) throw new Error("synthetic render failure");
+    return <p>Synthetic accounting record</p>;
+  },
+}));
 vi.mock("./AuthScreens", () => ({
   AuthCallback: () => <p>Callback</p>,
   Marketing: () => <p>Public site</p>,
@@ -31,10 +38,17 @@ vi.mock("./AuthScreens", () => ({
 vi.mock("../features/workspace/ChooseWorkspacePage", () => ({
   ChooseWorkspacePage: () => <p>Workspace choice</p>,
 }));
+vi.mock("../features/workspace/WorkspaceGate", () => ({
+  WorkspaceGate: ({ children }: { children: ReactNode }) => (
+    <div data-testid="workspace-gate">{children}</div>
+  ),
+}));
+import { navigate } from "../lib/router";
 import { App } from "./App";
 
 beforeEach(() => {
   session.token = "synthetic-session";
+  page.broken = false;
   window.history.replaceState({}, "", "/app/tools/accounting");
 });
 afterEach(() => {
@@ -56,11 +70,33 @@ describe("reactive session boundary", () => {
     expect(window.location.pathname).toBe("/app/tools/accounting");
   });
 
+  it("holds the shell until the workspace is known", () => {
+    render(<App />);
+    const gate = screen.getByTestId("workspace-gate");
+    expect(gate).toContainElement(screen.getByTestId("private-shell"));
+  });
+
   it("shows the workspace choice outside the shell", () => {
     window.history.replaceState({}, "", "/app/choose-workspace");
     render(<App />);
     expect(screen.getByText("Workspace choice")).toBeVisible();
     expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
+  });
+
+  it("sends someone already signed in from sign-in to the workspace choice", () => {
+    window.history.replaceState({}, "", "/app/sign-in");
+    render(<App />);
+    expect(screen.getByText("Workspace choice")).toBeVisible();
+    expect(window.location.pathname).toBe("/app/choose-workspace");
+    expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
+  });
+
+  it("shows sign-in to someone signed out", () => {
+    session.token = null;
+    window.history.replaceState({}, "", "/app/sign-in");
+    render(<App />);
+    expect(screen.getByText("Sign in")).toBeVisible();
+    expect(window.location.pathname).toBe("/app/sign-in");
   });
 
   it("reacts to a new valid session and a subsequent invalidation", () => {
@@ -80,6 +116,38 @@ describe("reactive session boundary", () => {
   });
 });
 
+describe("a page that fails to render", () => {
+  beforeEach(() => {
+    page.broken = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows its error inside the shell, and Try again brings the page back", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const shell = screen.getByTestId("private-shell");
+    const error = within(shell).getByRole("alert");
+    expect(error).toHaveTextContent("This page couldn’t be shown.");
+    expect(shell).not.toHaveTextContent("synthetic render failure");
+    page.broken = false;
+    await user.click(within(error).getByRole("button", { name: "Try again" }));
+    expect(within(shell).getByText("Synthetic accounting record")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("clears the error when another screen opens", () => {
+    render(<App />);
+    expect(screen.getByRole("alert")).toBeVisible();
+    page.broken = false;
+    act(() => navigate("/app/tools/journal"));
+    expect(screen.getByText("Synthetic accounting record")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("the desktop app has no public site", () => {
   beforeEach(() => window.history.replaceState({}, "", "/"));
   afterEach(() => {
@@ -91,6 +159,14 @@ describe("the desktop app has no public site", () => {
     render(<App />);
     expect(screen.getByTestId("private-shell")).toBeVisible();
     expect(screen.queryByText("Public site")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/app/home");
+  });
+
+  it("goes from sign-in to the one workspace when there is a session", () => {
+    window.__LEDGERMIND_CONFIG__ = { local: true, desktop: true };
+    window.history.replaceState({}, "", "/app/sign-in");
+    render(<App />);
+    expect(screen.getByTestId("private-shell")).toBeVisible();
     expect(window.location.pathname).toBe("/app/home");
   });
 

@@ -2,26 +2,28 @@
 
 Scope: gaps F2 (outbound email for document delivery, payment reminders and dunning), F9 (quotes, credit notes, recurring invoices, PDF) and F5 (cash-flow statement, CSV/PDF export, GL budgets with budget-vs-actual) from [the roadmap](../../../docs/roadmap/2026-11-ai-run-suite.md) ("Phase 7: Complete the suite", items 1 to 3). Stream 4 onwards (payment runs, onboarding, workbenches, webhooks, payroll) is out of scope. Continues [usable-core](../usable-core/requirements.md) (invoice print, report CSV, period control) and [party-item-data](../party-item-data/requirements.md) (party record, merge aliases, item master).
 
+Refreshed on 25 December 2026: outbound email goes through the HTTP mail gateway, not SMTP; an email carries a link, not an attachment; customer documents print two decimals (ADR-0019). Sections 1 and 2 were rewritten, 3 amended and 14 added. `design.md` records what became of each default decision.
+
 Constraints that bind every requirement:
 
-- Exact `Decimal` money over `NUMERIC(28,4)`, rendered only through `render::format_money` (`apps/core/src/render.rs:27`); money crosses the wire and lands in every rendered artifact (HTML, PDF, CSV, email) as that exact text, never a float.
+- Exact `Decimal` money over `NUMERIC(28,4)`, rendered only through `render::format_money` (`apps/core/src/render.rs:27`); money crosses the wire and lands in every export as that exact text, never a float. What a customer reads (PDF, customer page, email) prints two decimals through `render::format_money_printed`, as ADR-0019 defines.
 - Every write goes through `uow::execute` (receipt and audit before any effect is visible), carries an idempotency key, and is tenant-isolated through `db::routing`.
 - Issued documents, their snapshots, journals, open-item events, delivery attempts and every new history table are append-only. A correction is a new forward record (credit note, new revision, new notice), never an edit.
 - Every AI-originated write passes the governed `act_gate` under the workspace policy (ADR-0011). No new command is offered to a model by this spec. Every email to an outside party traces to a decision a person made: either the person sends it (document send, manual reminder, resend), or a person activated a dunning policy whose schedule then sends reminders. The scheduled run is an internal worker operation: it is not mounted on any HTTP route, it is `NotForModel` in the reach table and excluded by `act_gate::excluded_reason`, so no AI origin (chat, `tools/invoke`, MCP or a triggered run) can start it, and no AI path can activate, edit or deactivate the policy that drives it.
-- Prepare and export only: no filing partner, no live bank feed, no live payment release. Email leaves the system only through the deployment's configured SMTP relay.
+- Prepare and export only: no filing partner, no live bank feed, no live payment release. Email leaves the system only through the deployment's mail gateway.
 - New tables and columns arrive only as new tenant-template migrations; the golden parity suite and `tests-container/tests/schema_diff.rs` stay green (new tables are appended to its extra-table list, `schema_diff.rs:132-150`).
-- No financial `/api/v1` route is added. `GET /health` stays the only unauthenticated route.
+- No financial `/api/v1` route is added. The only new unauthenticated routes are the three for one linked document (section 14); every other route keeps its authentication.
 - India first: GST-registered sellers, INR, the Indian fiscal year and Indian numbering limits are the default case; nothing is India-only in code unless stated.
 
 ## Glossary
 
-- **Mail transport**: the deployment-wide SMTP relay configured by environment variables. One per deployment, shared by all workspaces.
-- **Mail readiness**: `READY`, `NOT_CONFIGURED` or `INVALID` (with a reason), derived from the environment the same way `vault::readiness` is (`apps/core/src/finance/vault.rs:116-129`), computed once per process at startup.
+- **Mail gateway**: the HTTP service that sends and receives mail for the app (`finance/integrations/mail_gateway.rs`). The app holds no mailbox login. One per deployment, set in admin Settings (`mail_gateway`) or with `MAIL_GATEWAY_URL` and `MAIL_GATEWAY_TOKEN`, read on every call.
+- **Document link**: a signed address for one issued document or statement that a customer opens without signing in. It expires and can be revoked. Only a hash of its token is stored.
 - **Delivery intent**: one `delivery_intents` row (existing, migration `m20261002_000129_create_document_delivery.sql:164`): which frozen document snapshot goes to which pinned address for which purpose.
-- **Send marker**: a durable record, written before the SMTP conversation starts, that one delivery attempt (job and attempt number) may have reached the relay. An attempt whose outcome was recorded (sent, retryable or permanent failure) resolves its marker; a marker with no recorded outcome means the outcome is unknown.
-- **Pinned message parts**: the subject, plain-text cover, HTML cover and PDF attachment rendered and stored for an intent before its job is queued.
+- **Pinned message**: the subject and HTML body stored for an intent before its job is queued. The link's address is not in it: the body holds a placeholder that the worker fills in as it sends.
 - **Presentation facts**: the seller and buyer names, addresses, tax identities, place of supply and per-line HSN/SAC in force when a document was issued, frozen once, beside (not inside) the digest-verified issue snapshot. Facts that were not on file at issue are recorded as missing.
-- **Sender profile**: the workspace's own business name for documents, postal address, phone, reply-to email and footer note, kept as append-only revisions.
+- **Sender profile**: the workspace's own business name, address, tax id, logo, bank details to print, UPI id, reply-to email, phone and footer note, kept as append-only revisions.
+- **Statement snapshot**: a customer statement for a period, frozen when a person prepares it, so its PDF and its link never change.
 - **Email preference**: a party's opt-out state for `REMINDERS` or `ALL` email, kept as append-only events. An opt-out recorded on any member of a party family blocks the whole family until an opt-in for the same scope is recorded on the family's surviving party after it. A merge records no event, so it never clears an opt-out.
 - **Dunning policy**: the workspace's reminder schedule (stages relative to the due date), kept as append-only revisions, inactive until a person activates it.
 - **Dunning notice**: one record that a stage was sent (or skipped, with the reason) for one open item.
@@ -29,73 +31,63 @@ Constraints that bind every requirement:
 - **Cash class**: `CASH`, `OPERATING`, `INVESTING` or `FINANCING`, the cash-flow section a balance-sheet account reports under.
 - **GL budget**: a named plan of amounts per income-statement account per fiscal period of one fiscal year and book, kept as append-only revisions.
 
-## 1. Outbound email transport (F2)
+## 1. Outbound email through the mail gateway (F2)
 
-1.1 WHEN the `core` API process or the `core-worker` starts THEN each SHALL compute mail readiness once from `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USERNAME`, `SMTP_PASSWORD` (or `SMTP_PASSWORD_FILE`) and `MAIL_FROM_ADDRESS` (optional `MAIL_FROM_NAME`) and install it as the process's mail gate. Readiness SHALL be `NOT_CONFIGURED` when `SMTP_HOST` or `MAIL_FROM_ADDRESS` is unset or blank, `INVALID` with a reason when any value is malformed or the security mode is unsafe, and `READY` otherwise. A process that never installed a gate SHALL behave as `NOT_CONFIGURED`. The password SHALL never be logged, echoed, stored in a receipt or returned by any read.
+1.1 The app SHALL send mail only through the mail gateway. The gateway takes `{key, to, subject, text|html}` and has no field for an attachment, a sender name or a reply address, so an email SHALL carry a link to the document, and SHALL name the business and its reply address in the body.
 
-1.2 WHEN mail readiness is not `READY` THEN every command that would send email (`document_delivery.dispatch`, `document_delivery.requeue`, `document_delivery.resend_after_unknown`, `receivables.reminder.send`, and the dunning run) SHALL be refused with `FEATURE_UNAVAILABLE` and reason `email_not_configured` or `email_config_invalid:<reason>`, and SHALL create no delivery intent, no rendered artifact and no job. (Fail closed.)
+1.2 WHEN the gateway, `PUBLIC_APP_URL` or `DOCUMENT_LINK_SECRET` is not configured THEN a command that sends email SHALL be refused with `FEATURE_UNAVAILABLE` and `email_not_configured`, `public_url_not_configured` or `document_links_not_configured`, and SHALL create no intent, link or job. An intent already queued SHALL wait while the gateway is unset, as it does today.
 
-1.3 WHEN the capabilities report is read THEN each send command SHALL show `available: false` with the same reason whenever mail readiness is not `READY`, following the existing reason precedence (internal, capability, scope, then configuration), as the bank-detail vault does in `api/v2/meta.rs:29-48`.
+1.3 WHEN the gateway answers THEN a 2xx is sent; 408, 429, 401, 403, 5xx and a connection failure are retryable; any other 4xx is permanent. (Exists: `mail_gateway.rs::post_mail`.)
 
-1.4 WHEN `SMTP_SECURITY` is `starttls` or `tls` THEN the transport SHALL require a valid TLS session (certificate verified) before authenticating. A plaintext mode (`none`) SHALL be accepted only when `SMTP_HOST` is a loopback address or `localhost`, or when it is a single-label host name (a container service name such as `mailpit`, no dot) and neither `SMTP_USERNAME` nor a password is set. Any other plaintext configuration SHALL make readiness `INVALID` (`plaintext_remote_host` or `plaintext_with_credentials`). No other flag (including `CORE_DEV_AUTH`) SHALL widen this rule.
+1.4 WHEN a worker crashes after a send and before its outcome is recorded THEN the retry SHALL use the same `key` and the same bytes, so the gateway answers `duplicate` and the customer receives one email. (Exists: `provider_message_key`; the pinned message keeps the bytes the same.)
 
-1.5 WHEN a message is composed THEN the `From` address SHALL be `MAIL_FROM_ADDRESS`, the display name SHALL be the sender profile's business name (falling back to `MAIL_FROM_NAME`, then the entity legal name), `Reply-To` SHALL be the sender profile's reply-to address when one is set, and no header value SHALL contain a carriage return, line feed or other control character taken from data. The `Message-ID` SHALL be derived deterministically from the intent's provider key and enqueue generation.
+1.5 WHEN the worker is about to send through the gateway THEN it SHALL re-check in the prepare transaction: (a) the intent has a pinned message, otherwise it is parked dead with `content_not_pinned`, so the internal HTML artifact never reaches a customer; (b) the party family is not opted out of `ALL` email, nor of `REMINDERS` for a reminder; (c) for a reminder, the open item is still open, positive and undisputed. A failed (b) or (c) SHALL cancel the intent with the reason in the delivery history and no work item. A voided document SHALL never be sent.
 
-1.6 WHEN the relay answers THEN the outcome SHALL be classified: a 2xx acceptance is `SENT`; a 4xx reply, a connection failure or a TLS handshake timeout is retryable (backoff, then dead-letter after the attempt budget); a 5xx reply or an authentication failure is permanent (dead-letter and a work item). Every attempt SHALL be recorded in `delivery_attempts` with the reply code and a reason that never contains credentials. A retryable failure SHALL lead to a further send attempt, never to `send_outcome_unknown`.
+1.6 WHEN tests or CI run THEN no real recipient SHALL be emailed: tests use `RecordedSink` or a gateway stub on the loopback address.
 
-1.7 WHEN a worker crashes or loses its lease after a send attempt may have started and before that attempt's outcome was recorded THEN the next claim of that job SHALL NOT send again; it SHALL park the intent as dead with reason `send_outcome_unknown` and raise a work item. A person MAY then resend it, and that resend SHALL require an explicit acknowledgement that the recipient may receive the email twice. (At most once per attempt whose outcome is unknown; recorded failures retry as 1.6 says.)
+## 2. Sender profile, documents and the send action (F2, F9)
 
-1.8 WHEN mail readiness is `READY` in the worker and pinned message parts exist (section 2.8) THEN the standard worker host (`finance/jobs/compose.rs:407-430`) SHALL bind a delivery lane that drains `document_delivery.deliver` jobs through the SMTP adapter. WHEN readiness is not `READY` THEN no delivery lane SHALL be bound, queued jobs SHALL stay pending untouched, and the worker SHALL report the reason in its startup log and heartbeat detail. The lane SHALL NOT be bound in any release that lacks pinned message parts.
+2.1 WHEN a person with `entity:manage` saves the sender profile THEN a new revision SHALL be appended and earlier revisions SHALL stay readable. It holds the business name (required), up to four address lines, city, state, postal code, country, phone, a tax id with its label, a logo (PNG or JPEG, at most 40 KB), bank details to print (account name, number, bank, branch, IFSC or other routing code), a UPI id, a reply-to email and a footer note. The reply-to address SHALL pass the recipient syntax check and the UPI id SHALL be `name@handle`. A save based on an older revision SHALL be refused.
 
-1.9 WHEN tests or CI run THEN no real recipient SHALL be emailed: unit and default-suite tests SHALL use the existing `RecordedSink` (`integrations/document_delivery/adapter.rs:73-156`), and the container suite SHALL send through a local SMTP capture container only.
+2.2 WHEN a receivable-side document (invoice, quote, credit note) is issued THEN, in the same transaction, the system SHALL record its presentation facts exactly once: the sender profile in force, the seller's legal name and tax registration number, the buyer's name, billing address and tax id, place of supply, per-line HSN or SAC and, for a credit note, the original's number and date. The issue snapshot and its digest SHALL be unchanged. Missing inputs SHALL NOT block the issue: the facts SHALL list each missing field by name.
 
-1.10 WHEN the SMTP adapter is about to send an intent THEN the worker SHALL re-check, in the prepare transaction: (a) the intent has pinned message parts, otherwise the intent is parked dead with `content_not_pinned` and a work item (an intent queued before this spec is never sent with its old body); (b) the party family is not opted out of `ALL` email, and for a reminder not opted out of `REMINDERS`; (c) for a reminder, the open item is still `OPEN` with a positive open amount and not disputed. A failed (b) or (c) SHALL cancel the intent (`CANCELLED`, no work item) with the reason recorded and shown in delivery history.
+2.3 WHEN a document issued before 2.2 is first shown, linked or sent THEN its facts SHALL be captured once at that moment and marked `CAPTURED_AFTER_ISSUE`. Later edits to the party, item or sender profile SHALL change neither the facts nor any later rendering.
 
-## 2. Document rendering, PDF and the send action (F2, F9)
+2.4 WHEN a PDF is rendered THEN it SHALL be built from the issue snapshot and the presentation facts only, with no live master-data read, and the same inputs SHALL give identical bytes. Amounts SHALL follow ADR-0019. No internal identifier SHALL appear.
 
-2.1 WHEN a person with `entity:manage` saves the sender profile (business name for documents, postal address lines, state, postal code, country, phone, reply-to email, footer note) THEN a new revision SHALL be appended and earlier revisions SHALL stay readable. The reply-to address SHALL pass the same syntax check as recipient addresses.
+2.5 WHEN the document carries GST THEN an invoice SHALL be titled "Tax invoice" and SHALL show both GSTINs, place of supply, HSN or SAC per line, a tax summary by HSN or SAC and rate, and a statement when tax is payable on reverse charge; otherwise it SHALL be titled "Invoice". A quote SHALL be titled "Quotation" with its validity date. A credit note SHALL name the original invoice and its date, or the stated reason.
 
-2.2 WHEN a receivable-side document (invoice, quote, credit note) is issued THEN, in the same transaction as the issue, the system SHALL record its presentation facts exactly once: seller (sender profile revision in force, legal name, GSTIN from the active registration), buyer (party display name, billing address, primary tax identity, derived state), place of supply, and per-line HSN/SAC and tax category from the catalog item. The issue snapshot and its digest SHALL be unchanged. Missing inputs (no sender profile, no buyer address, no GST registration, no HSN/SAC) SHALL NOT block the issue: the facts SHALL record each missing field by name, the PDF SHALL say "not on file" for it, and the only correction SHALL be forward (void and reissue, or a credit note). Before issuing, the screen SHALL warn which facts are missing.
+2.6 WHEN a document's text contains a character the embedded font cannot draw THEN the PDF SHALL be refused with `unsupported_glyphs` naming the code points, and no partial PDF SHALL be produced. The customer page and the email SHALL still work, because they carry any script.
 
-2.3 WHEN a document issued before 2.2 shipped is first rendered THEN its presentation facts SHALL be captured once at that moment, marked `CAPTURED_AFTER_ISSUE` with the capture time, and shown as such on any screen that inspects them. Later edits to the party, item or sender profile SHALL change neither the facts nor any later rendering.
+2.7 WHEN a person prepares a customer statement for a period THEN its lines and balances SHALL be frozen as a statement snapshot with the same presentation facts, and its PDF SHALL be rendered from that snapshot.
 
-2.4 WHEN a person downloads a PDF of an issued document, or a document email is composed THEN the PDF SHALL be rendered server-side from the issue snapshot plus its presentation facts, with no live master-data read, and the same inputs and template version SHALL produce byte-identical output. Every money figure in the PDF SHALL be the snapshot's exact string. Seller and buyer appear by name and address, never by identifier.
+2.8 WHEN a person with `invoice:issue` sends an issued document THEN `document_delivery.dispatch` SHALL create a link, pin the message and queue the delivery in one transaction. Sending the same version twice SHALL NOT send twice; an explicit "send again" SHALL use a new purpose.
 
-2.5 WHEN the seller holds a GSTIN in its presentation facts THEN an invoice PDF SHALL be titled "Tax invoice" and SHALL show both GSTINs, place of supply, per-line HSN/SAC and the tax components by name and amount; otherwise it SHALL be titled "Invoice". A quote SHALL be titled "Quotation" and show its validity date; a credit note SHALL be titled "Credit note" and name the original invoice number when it references one, or the stated reason when it does not.
+2.9 WHEN a person views a document THEN its delivery history SHALL list each intent with recipient, purpose, state, attempts, last failure and time, the link's expiry, and how often the customer opened it.
 
-2.6 WHEN any text to be placed in a PDF contains a character the embedded font cannot draw THEN rendering SHALL fail with `unsupported_glyphs` (naming the code points) and no partial PDF SHALL be produced. A document send SHALL then be refused and the screen SHALL offer the browser print view. A reminder (manual or scheduled) SHALL instead be sent without the attachment, its notice recording `attachment_omitted:unsupported_glyphs`, because the email text itself carries any script.
+2.10 WHEN any HTML for a customer is produced THEN every data-derived string SHALL be HTML-escaped.
 
-2.7 WHEN a person opens an issued invoice, quote or credit note THEN they SHALL be able to send it by email: choose one of the party's email contact channels (primary preselected), see the subject, cover text and attachment name before sending, and confirm. The send SHALL go through `document_delivery.dispatch`; a second click on the same version SHALL not send twice (the dispatch dedupe key already covers this, `integrations/document_delivery/intents.rs:240-246`, `digest.rs:56`). An explicit "send again" SHALL use a new purpose and say so.
-
-2.8 WHEN an email is sent for a document THEN it SHALL carry a short cover text (plain text and HTML) and the document PDF as an attachment, both pinned to the intent before the job is queued, so a retry sends the same bytes. The attached PDF SHALL be stored entity-scoped and registered as an evidence object, as rendered artifacts are today (`m20261002_000129_create_document_delivery.sql:144`).
-
-2.9 WHEN a person views a document THEN its delivery history SHALL list each intent with recipient, purpose, state (`Queued`, `Sent`, `Failed`, `Needs a decision`, `Not sent` with the cancellation reason), attempts, the last failure reason in words and the time, and SHALL offer requeue for a dead intent (with the 1.7 acknowledgement when the outcome is unknown). State SHALL never be conveyed by colour alone.
-
-2.10 WHEN mail readiness is not `READY` THEN the send action SHALL be shown disabled with the reason and where it is configured, and print or PDF download SHALL remain available. The copy "Issuing does not email the customer" (`apps/web/src/features/money-in/InvoiceIssuedPage.tsx:164`) SHALL be replaced by text that is true for the workspace's configuration.
-
-2.11 WHEN any customer-facing HTML is produced (document cover, reminder) THEN every data-derived string (names, addresses, memo, footer note, document number, amounts) SHALL be HTML-escaped, and the plain-text part SHALL carry the same strings unescaped.
-
-## 3. Email opt-out and manual reminders (F2)
+## 3. Email preferences, unsubscribe and manual reminders (F2)
 
 3.1 WHEN a person with `party:write` records that a customer has asked not to receive email THEN an opt-out event SHALL be appended for scope `REMINDERS` or `ALL`, with a reason, on the family's surviving party. Reversing it (opt back in) SHALL be a new event recorded by a person on the surviving party, never an edit or delete.
 
-3.2 WHEN a party family is blocked for `ALL` (glossary) THEN `document_delivery.dispatch`, `document_delivery.requeue` and `document_delivery.resend_after_unknown` for that party SHALL be refused (`FORBIDDEN`, reason `recipient_opted_out`), the send dialog SHALL say why, and an intent already queued SHALL be cancelled at send time (1.10). WHEN it is blocked only for `REMINDERS` THEN document sends SHALL proceed and reminders SHALL be refused, skipped or cancelled.
+3.2 WHEN a party family is blocked for `ALL` (glossary) THEN `document_delivery.dispatch` and `document_delivery.requeue` for that party SHALL be refused (`FORBIDDEN`, reason `recipient_opted_out`), the send dialog SHALL say why, and an intent already queued SHALL be cancelled at send time (1.5). WHEN it is blocked only for `REMINDERS` THEN document sends SHALL proceed and reminders SHALL be refused, skipped or cancelled.
 
 3.3 WHEN two parties are merged THEN an opt-out on either SHALL keep blocking the family (the merge records no event); only an opt-in recorded on the surviving party after that opt-out SHALL clear it. The party record SHALL show an inherited opt-out with the name of the merged party it came from and offer the opt-in on the survivor.
 
-3.4 Every email SHALL end with a footer that says how to stop reminders (reply to the sender) and names the sending business. No public unsubscribe link or unauthenticated route SHALL be added in this phase.
+3.4 Every reminder SHALL carry a link to stop reminders, and every email SHALL name the sending business and how to reply. Stopping reminders SHALL need a click on the page (a `POST`), never only opening it, because mail scanners open links. It SHALL record a `REMINDERS` opt-out for that customer with the link as its source, SHALL be repeatable without a second event, and SHALL never opt anyone back in.
 
-3.5 WHEN a person with `invoice:issue` sends a payment reminder for one open receivable THEN `receivables.reminder.send` SHALL take the reminder date from the entity's local date in its accounting timezone (no caller-supplied date), check the item is open with a positive open amount, not disputed, and its party family not opted out; SHALL pin the open amount and due date as of the command into the reminder text; SHALL attach the invoice PDF when it can be rendered (2.6); and SHALL record a manual dunning notice. A second reminder for the same item on the same local date SHALL return the first one.
+3.5 WHEN a person with `invoice:issue` sends a payment reminder for one open receivable THEN `receivables.reminder.send` SHALL take the reminder date from the entity's local date in its accounting timezone (no caller-supplied date), check the item is open with a positive open amount, not disputed, and its party family not opted out; SHALL pin the open amount and due date as of the command into the reminder text; SHALL link to the invoice; and SHALL record a manual dunning notice. A second reminder for the same item on the same local date SHALL return the first one.
 
 ## 4. Dunning schedule (F2)
 
-4.1 WHEN a person with `entity:manage` saves a dunning policy THEN a new revision SHALL be appended with: up to six stages, each an offset in days relative to the due date (negative for before due), a message tone (`FRIENDLY`, `FIRM`, `FINAL`), a minimum open amount (exact decimal, non-negative) and the local send hour. A policy SHALL start inactive; activating and deactivating are separate audited commands by a person.
+4.1 WHEN a person with `entity:manage` saves a dunning policy THEN a new revision SHALL be appended with: up to six stages, each a different offset in days relative to the due date (negative for before due; the offset is the stage's identity, so editing a policy never repeats a step), a message tone (`FRIENDLY`, `FIRM`, `FINAL`), a minimum open amount (exact decimal, non-negative) and the local send hour. A policy SHALL start inactive; activating and deactivating are separate audited commands by a person.
 
 4.2 WHEN no policy is active THEN no automatic reminder SHALL be sent.
 
-4.3 WHEN the daily dunning run evaluates an open receivable THEN it SHALL select at most one stage: the highest stage whose send date (due date plus offset) is on or before the run's accounting date and that has not already been sent or skipped for that item.
+4.3 WHEN the daily dunning run evaluates an open receivable THEN it SHALL select at most one stage: the latest stage whose send date (due date plus offset) is on or before the run's accounting date and that is later than every stage already sent or skipped for that item.
 
-4.4 WHEN an item is not `OPEN`, has an open amount at or below the minimum, is disputed, carries a promised date on or after the run date, belongs to an opted-out party family, or its party has no usable email channel THEN no email SHALL be sent for it, and a `SKIPPED` notice SHALL be recorded with the reason only when a stage was otherwise due. WHEN preparing one item's reminder fails for a domain reason (an unsafe header value, an invalid stored address, a render error other than 2.6) THEN that item alone SHALL be recorded `SKIPPED` with `send_failed:<reason>` and a work item, and the other items in the run SHALL proceed.
+4.4 WHEN an item is not `OPEN`, has an open amount at or below the minimum, is disputed, carries a promised date on or after the run date, belongs to an opted-out party family, or its party has no usable email channel THEN no email SHALL be sent for it, and a `SKIPPED` notice SHALL be recorded with the reason only when a stage was otherwise due. WHEN preparing one item's reminder fails for a domain reason (an invalid stored address, a missing snapshot) THEN that item alone SHALL be recorded `SKIPPED` with `send_failed:<reason>`, shown in the reminders list, and the other items in the run SHALL proceed.
 
 4.5 WHEN the run finds several stages due for one item (for example after the worker was down) THEN it SHALL send only the latest due stage and record the earlier unsent stages as `SKIPPED` (`superseded`), so a customer never receives a burst.
 
@@ -135,9 +127,11 @@ Constraints that bind every requirement:
 
 7.1 WHEN a person opens recurring invoices THEN the app SHALL list the workspace's recurring templates (customer, frequency, next period, lifecycle, amount of the current version, generated count) through a new paged read, and each template's occurrences with their state and a link to the generated draft.
 
-7.2 WHEN a person with `policy:manage` creates a recurring invoice THEN the app SHALL call `projects.recurring.create` with generation mode `DRAFT`, a customer picked by name, frequency, start and optional end or cycle count, renewal kind, and lines entered with the invoice line editor. Changing amounts later SHALL add a version effective from a chosen period (`projects.recurring.add_version`), never edit a past occurrence.
+7.2 WHEN a person with `policy:manage` creates a recurring invoice THEN the app SHALL call `projects.recurring.create` with generation mode `DRAFT`, a customer picked by name, frequency, start and optional end or cycle count, renewal kind, and lines entered with the invoice line editor. A version MAY leave out its amount: the server then works it out from the lines. Changing amounts later SHALL add a version effective from a chosen period (`projects.recurring.add_version`), never edit a past occurrence.
 
 7.3 WHEN an occurrence generates its draft THEN each template line's item, tax code, account, unit of measure and discount SHALL carry onto the draft line. Template versions stored before this change (lines without those keys) SHALL generate exactly as they do today (`projects/recurring.rs:1046-1100`).
+
+7.3a WHEN the worker runs the daily recurring scan THEN it SHALL be allowed with the capabilities it holds in production (`DATA_ENTRY`: drafting, not `policy:manage`); a person SHALL still need `policy:manage` to run it.
 
 7.4 WHEN a person suspends, resumes or cancels a template THEN the app SHALL use `projects.recurring.transition` and `projects.recurring.cancel` with a confirmation that states what stops and from which period.
 
@@ -185,7 +179,7 @@ Constraints that bind every requirement:
 
 12.1 Every new person-facing command SHALL be registered in the hand-written v2 surface (`api/v2/suite/mod.rs:22-30` and its router), have an authority row in `finance/commands/authority.rs` (kept sorted; the table is binary-searched), pass through `uow::execute`, and appear in the capabilities report. The dunning run SHALL have an authority row (`invoice:issue`) and appear in the report as internal, but SHALL NOT be mounted on a route.
 
-12.2 Every new command SHALL have exactly one row in `finance/copilot/reach/decisions.rs` (sorted) and the regenerated `reach/catalog.txt`: person-initiated sends and resends (`receivables.reminder.send`, `document_delivery.resend_after_unknown`) and freezing presentation facts (`commercial.document.capture_presentation`) `Always`; dunning policy save, activate and deactivate, sender profile save, and email preference changes `Exclude` (a model never sets up its own outbound mail, its sender identity or a customer's consent); budget and cash-class writes `Always`; the dunning run `NotForModel` and caught by `act_gate::excluded_reason`. No new command is `Offer`.
+12.2 Every new command SHALL have exactly one row in `finance/copilot/reach/decisions.rs` (sorted) and the regenerated `reach/catalog.txt`: person-initiated sends, links and statements (`receivables.reminder.send`, `commercial.document_link.create`, `commercial.document_link.revoke`, `receivables.statement.prepare`) and freezing presentation facts (`commercial.document.capture_presentation`) `Always`; dunning policy save, activate and deactivate, sender profile save, and email preference changes `Exclude` (a model never sets up its own outbound mail, its sender identity or a customer's consent); budget and cash-class writes `Always`; the dunning run `NotForModel` and caught by `act_gate::excluded_reason`. No new command is `Offer`.
 
 12.3 Every new read SHALL check its capability, resolve the entity from the caller's binding, page with a real cursor where it lists, and return money as text.
 
@@ -197,12 +191,29 @@ Constraints that bind every requirement:
 
 13.2 WHEN a person opens reports on mobile THEN the cash-flow statement and budget-vs-actual SHALL be readable.
 
+## 14. Document links
+
+14.1 WHEN a person with `invoice:issue` creates a link for an issued document or a statement THEN the system SHALL return an address holding a token of at least 256 unguessable bits, signed with `DOCUMENT_LINK_SECRET`, and SHALL store only the token's SHA-256. The command's stored receipt SHALL NOT contain the token. A link SHALL expire after 1 to 365 days (90 by default) and MAY be revoked at any time.
+
+14.2 WHEN a token is opened THEN `GET /api/v2/public/documents/{token}` SHALL return a read-only JSON view of that one document and `GET .../pdf` its PDF, with the printed amounts, what is still owed, the bank details and a UPI payload from the frozen facts. The view SHALL contain no internal identifier and nothing else of the workspace. The bank details and UPI payload SHALL be left out for a quote, a credit note and a paid invoice. The PDF is the document as it was issued.
+
+14.3 WHEN a token is malformed, forged, unknown, revoked or expired, or its document was voided, THEN every public route SHALL answer the same status, headers and body.
+
+14.4 Every public answer SHALL carry `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
+
+14.5 The public routes SHALL be rate limited per process: 60 requests a minute per token and 600 a minute over all tokens that fail their signature. Over the limit SHALL answer 429 with `Retry-After`. Client addresses are not used, because the app cannot tell a real one from a forwarded header.
+
+14.6 WHEN a link is opened THEN a view SHALL be recorded (what was opened and when), at most one of each kind per link per minute. No address or browser of the customer SHALL be stored.
+
+14.7 An AI SHALL never create or revoke a link or send a document without a person's decision (`Always`).
+
 ## Out of scope (deferred, with reason)
 
 - Customer statement emails, scheduled report emails: not in the roadmap line for this stream; the transport makes them small later.
 - Bounce, complaint and delivery-status-notification processing: needs an inbound path; `GET /health` must stay the only unauthenticated route and email-in is gated in ai-operator 2c-9.
-- Per-workspace SMTP credentials, custom sending domains and DKIM signing per workspace: needs secret storage and domain verification per tenant; the deployment relay covers the first release.
-- A public one-click unsubscribe link: needs an unauthenticated route (owner decision 4).
+- PDF attachments, a per-workspace sender name and a reply-to header: the mail gateway has no field for them.
+- Per-workspace sending domains: the gateway owns the sending address.
+- A hosted payment page or any bank or payment-provider connection.
 - SMS and WhatsApp reminders: a second channel; the delivery channel enum (`document_delivery/types.rs:57-75`) is ready for it later.
 - Indic-script shaping in PDFs and Hindi or regional templates: needs a shaping-capable renderer and fonts; fail-closed rule 2.6 protects correctness meanwhile, and reminders still go out without the attachment.
 - Per-fiscal-year numbering (for example `INV/2026-27/1`): the issued number today is prefix plus sequence only and the year key column is `VARCHAR(15)` while the key written is a 36-character fiscal-year id (`commercial/documents/issue.rs:187-203`, `m20261002_000125_create_commercial_documents_v2.sql:291, 321`). Fixing it needs a numbering-format decision and a new column, so this phase refuses the mode (5.2) instead of shipping a broken one.

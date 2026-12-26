@@ -55,7 +55,7 @@ fn opt_date(
 
 const SERIES_COLS: &str = "series_id::text, entity_id::text, document_kind, code, label, \
     prefix, fiscal_profile, numbering_scope, next_number_start::text, \
-    requires_approval, is_active, row_version::text";
+    requires_approval, is_active, tax_registration_id::text, row_version::text";
 
 fn series_from(row: &sea_orm::QueryResult) -> Result<DocumentSeries, DocumentError> {
     Ok(DocumentSeries {
@@ -77,6 +77,7 @@ fn series_from(row: &sea_orm::QueryResult) -> Result<DocumentSeries, DocumentErr
         is_active: row
             .try_get::<bool>("", "is_active")
             .map_err(DocumentError::storage)?,
+        tax_registration_id: ru::opt_uuid(row, "tax_registration_id")?,
         row_version: ru::req_i64(row, "row_version")?,
     })
 }
@@ -100,20 +101,33 @@ pub async fn get_series(
 }
 
 /// The single active series for (entity, kind) — ambiguity is an error,
-/// never a guess.
+/// never a guess. A document of a known GST `registration` takes that
+/// registration's own series, else the one that is nobody's.
 pub async fn resolve_active_series(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     kind: DocumentKind,
+    registration: Option<Uuid>,
 ) -> Result<DocumentSeries, DocumentError> {
     let rows = tx
         .query_all(ru::stmt(
             &format!(
                 "SELECT {SERIES_COLS} FROM commercial_document_series \
                  WHERE entity_id = $1::uuid AND document_kind = $2::varchar \
-                 AND is_active ORDER BY code LIMIT 2"
+                 AND is_active AND ($3::uuid IS NULL OR tax_registration_id IS NULL \
+                                    OR tax_registration_id = $3::uuid) \
+                 AND ($3::uuid IS NULL OR tax_registration_id IS NOT NULL \
+                      OR NOT EXISTS (SELECT 1 FROM commercial_document_series own \
+                                     WHERE own.entity_id = $1::uuid \
+                                       AND own.document_kind = $2::varchar AND own.is_active \
+                                       AND own.tax_registration_id = $3::uuid)) \
+                 ORDER BY code LIMIT 2"
             ),
-            vec![entity_id.to_string().into(), kind.as_str().into()],
+            vec![
+                entity_id.to_string().into(),
+                kind.as_str().into(),
+                registration.map(|r| r.to_string()).into(),
+            ],
         ))
         .await
         .map_err(DocumentError::storage)?;
@@ -719,7 +733,9 @@ pub async fn insert_line(
             spec.uom_code.clone().into(),
             spec.source_line_ref.clone().into(),
             spec.dimension_set_id.map(|v| v.to_string()).into(),
-            serde_json::json!({}).to_string().into(),
+            super::input_credit::line_detail(&spec.tax)
+                .to_string()
+                .into(),
             settlement.settled.source.as_str().into(),
             settlement.settled.determined_code.clone().into(),
             settlement.settled.reason.clone().into(),
@@ -791,21 +807,27 @@ pub async fn insert_line_tax(
     stamp: &super::stamp::LineTaxStamp,
     book_tax_amount: &Decimal,
     book_currency: &str,
+    charge_basis: super::calc::ChargeBasis,
 ) -> Result<(), DocumentError> {
     let id = super::digest::line_tax_identity(line_id, component_ordinal);
+    let credit = stamp.credit.as_ref();
     tx.execute(ru::stmt(
         "INSERT INTO commercial_line_taxes \
          (line_tax_id, line_id, header_id, entity_id, component_ordinal, \
           tax_code, component_name, rate, account_number, tax_amount, \
           jurisdiction, registration_id, tax_code_id, pack_id, pack_version, \
           direction, supply, place_of_supply, hsn_sac, tax_category, \
-          tax_source, book_tax_amount, book_currency) \
+          tax_source, book_tax_amount, book_currency, charge_basis, \
+          offset_account_number, itc_eligibility, itc_blocked, itc_rule_key, \
+          itc_reason, itc_unevaluated, itc_overridden, itc_override_reason) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::varchar, \
                  $7::varchar, $8::varchar, $9::varchar, $10::numeric, \
                  $11::varchar, $12::uuid, $13::uuid, $14::varchar, \
                  $15::varchar, $16::varchar, $17::varchar, $18::varchar, \
                  $19::varchar, $20::varchar, $21::varchar, $22::numeric, \
-                 $23::varchar)",
+                 $23::varchar, $24::varchar, $25::varchar, $26::varchar, \
+                 $27::boolean, $28::varchar, $29::varchar, $30::jsonb, \
+                 $31::boolean, $32::varchar)",
         vec![
             id.to_string().into(),
             line_id.to_string().into(),
@@ -830,6 +852,23 @@ pub async fn insert_line_tax(
             stamp.tax_source.map(|s| s.as_str()).into(),
             money(book_tax_amount),
             book_currency.into(),
+            charge_basis.as_str().into(),
+            // Only a self-assessed component has an input side of its own.
+            match charge_basis {
+                super::calc::ChargeBasis::ReverseCharge => {
+                    component.offset_account_number.clone().into()
+                }
+                super::calc::ChargeBasis::Supplier => Option::<String>::None.into(),
+            },
+            credit.map(|c| c.token()).into(),
+            credit.map(|c| c.blocked).into(),
+            credit.and_then(|c| c.rule_key.clone()).into(),
+            credit.and_then(|c| c.reason.clone()).into(),
+            credit
+                .map(|c| serde_json::json!(c.unevaluated).to_string())
+                .into(),
+            credit.is_some_and(|c| c.overridden).into(),
+            credit.and_then(|c| c.override_reason.clone()).into(),
         ],
     ))
     .await
@@ -842,7 +881,9 @@ const LINE_TAX_COLS: &str = "line_tax_id::text, line_id::text, header_id::text, 
     account_number, tax_amount::text, jurisdiction, registration_id::text, \
     tax_code_id::text, pack_id, pack_version, direction, supply, \
     place_of_supply, hsn_sac, tax_category, tax_source, \
-    book_tax_amount::text, book_currency";
+    book_tax_amount::text, book_currency, charge_basis, offset_account_number, \
+    itc_eligibility, itc_blocked, itc_rule_key, itc_reason, itc_overridden, \
+    itc_override_reason";
 
 fn line_tax_from(row: &sea_orm::QueryResult) -> Result<LineTax, DocumentError> {
     Ok(LineTax {
@@ -869,6 +910,18 @@ fn line_tax_from(row: &sea_orm::QueryResult) -> Result<LineTax, DocumentError> {
         tax_source: tax_source_from(row, "tax_source")?,
         book_tax_amount: opt_dec(row, "book_tax_amount")?,
         book_currency: ru::opt_str(row, "book_currency")?,
+        charge_basis: ru::req_str(row, "charge_basis")?,
+        offset_account_number: ru::opt_str(row, "offset_account_number")?,
+        itc_eligibility: ru::opt_str(row, "itc_eligibility")?,
+        itc_blocked: row
+            .try_get::<Option<bool>>("", "itc_blocked")
+            .map_err(DocumentError::storage)?,
+        itc_rule_key: ru::opt_str(row, "itc_rule_key")?,
+        itc_reason: ru::opt_str(row, "itc_reason")?,
+        itc_overridden: row
+            .try_get::<bool>("", "itc_overridden")
+            .map_err(DocumentError::storage)?,
+        itc_override_reason: ru::opt_str(row, "itc_override_reason")?,
     })
 }
 
@@ -1293,7 +1346,7 @@ pub async fn lock_sales_lines_held(
                  FROM sales_order_lines \
                  WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid \
                    AND sales_line_id = ANY($3::uuid[]) \
-                 ORDER BY seq FOR UPDATE",
+                 ORDER BY sales_order_lines.seq FOR UPDATE",
                 vec![
                     entity_id.to_string().into(),
                     order_id.to_string().into(),

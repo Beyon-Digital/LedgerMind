@@ -15,7 +15,9 @@ use std::collections::HashMap;
 
 use crate::tax::itc::{self, ItcRule};
 use crate::tax::rcm::{self, RcmRule};
+use crate::tax::returns::rules::{self as return_rules, DueRule, ReturnFile};
 use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComponentSpec};
+use crate::tax::withholding::{validate_sections, Section};
 
 /// Error when parsing or validating a bundled pack descriptor.
 #[derive(Debug)]
@@ -154,6 +156,34 @@ pub struct JurisdictionSpec {
     pub codes: Vec<CodeTemplate>,
 }
 
+/// The value a consignment must exceed to need an e-way bill.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EwaybillThreshold {
+    /// Rupees as decimal text.
+    pub amount: String,
+    pub source_ref: String,
+}
+
+impl EwaybillThreshold {
+    fn validate(&self, pack: &str) -> Result<(), PackError> {
+        let bad = |what: &str| PackError(format!("pack {pack}: e-way bill threshold: {what}"));
+        let amount: Decimal = self
+            .amount
+            .trim()
+            .parse()
+            .map_err(|_| bad("the amount is not a decimal"))?;
+        if amount <= Decimal::ZERO || amount.normalize().scale() > 4 {
+            return Err(bad("the amount is out of domain"));
+        }
+        let source = self.source_ref.trim();
+        if source.is_empty() || source.chars().count() > 256 {
+            return Err(bad("source_ref must be 1 to 256 characters"));
+        }
+        Ok(())
+    }
+}
+
 /// A complete tax pack descriptor.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,7 +218,43 @@ pub struct PackDescriptor {
     /// Turnover rates of the composition scheme, by category and window.
     #[serde(default)]
     pub composition_rates: Vec<CompositionRate>,
+    /// The consignment value above which goods need an e-way bill. Absent: the
+    /// version does not know it, and an export says nothing about it.
+    #[serde(default)]
+    pub ewaybill_threshold: Option<EwaybillThreshold>,
+    /// When each return form is due. Absent: the version knows no due dates,
+    /// and a calendar shows none.
+    #[serde(default)]
+    pub return_due_rules: Vec<DueRule>,
+    /// The published file formats returns are read and written in.
+    #[serde(default)]
+    pub return_files: Vec<ReturnFile>,
+    /// What the pack holds: tax codes, or withholding sections.
+    #[serde(default)]
+    pub pack_type: PackType,
+    /// The sections of a withholding pack.
+    #[serde(default)]
+    pub withholding_sections: Vec<Section>,
     pub jurisdictions: Vec<JurisdictionSpec>,
+}
+
+/// What a pack holds. A withholding pack has sections and no tax codes, so a
+/// section can never be chosen as a line's tax.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackType {
+    #[default]
+    Tax,
+    Withholding,
+}
+
+impl PackType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PackType::Tax => "tax",
+            PackType::Withholding => "withholding",
+        }
+    }
 }
 
 /// Composition categories a rate may name.
@@ -232,7 +298,12 @@ impl PackDescriptor {
         self.jurisdictions.iter().find(|j| j.id == id)
     }
 
-    fn role(&self, role: &str) -> Option<&AccountRole> {
+    /// The file format pinned under `key`, when the version pins one.
+    pub fn return_file(&self, key: &str) -> Option<&ReturnFile> {
+        self.return_files.iter().find(|f| f.key == key)
+    }
+
+    pub fn role(&self, role: &str) -> Option<&AccountRole> {
         self.account_roles.iter().find(|r| r.role == role)
     }
 }
@@ -410,6 +481,35 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
             pack.pack_id
         )));
     }
+    match pack.pack_type {
+        PackType::Withholding => {
+            if pack.jurisdictions.iter().any(|j| !j.codes.is_empty())
+                || !pack.rcm_rules.is_empty()
+                || !pack.itc_rules.is_empty()
+                || !pack.composition_rates.is_empty()
+                || pack.ewaybill_threshold.is_some()
+                || !pack.return_due_rules.is_empty()
+                || !pack.return_files.is_empty()
+            {
+                return Err(PackError(format!(
+                    "pack {}: a withholding pack holds sections only",
+                    pack.pack_id
+                )));
+            }
+            return validate_sections(
+                &pack.pack_id,
+                &pack.account_roles,
+                &pack.withholding_sections,
+            );
+        }
+        PackType::Tax if !pack.withholding_sections.is_empty() => {
+            return Err(PackError(format!(
+                "pack {}: only a withholding pack holds sections",
+                pack.pack_id
+            )));
+        }
+        PackType::Tax => {}
+    }
     for j in &pack.jurisdictions {
         if j.codes.is_empty() {
             return Err(PackError(format!(
@@ -527,6 +627,10 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
     rcm::validate_rules(&pack.pack_id, &pack.rcm_rules)?;
     itc::validate_rules(&pack.pack_id, &pack.itc_rules)?;
     validate_composition_rates(&pack.pack_id, &pack.composition_rates)?;
+    if let Some(threshold) = &pack.ewaybill_threshold {
+        threshold.validate(&pack.pack_id)?;
+    }
+    return_rules::validate(&pack.pack_id, &pack.return_due_rules, &pack.return_files)?;
     Ok(())
 }
 
@@ -640,7 +744,8 @@ pub fn materialize(
             effective_to: t.effective_to.clone(),
         });
     }
-    if out.is_empty() {
+    // A withholding pack holds sections and never a tax code.
+    if out.is_empty() && pack.pack_type == PackType::Tax {
         return Err(PackError(format!(
             "pack {}: no codes effective for jurisdiction '{jurisdiction}'{date}",
             pack.pack_id,
@@ -700,6 +805,17 @@ pub fn into_code_with_provenance(
 mod tests {
     use super::*;
 
+    /// The refusal says `wanted`; when it does not, the failure shows all it said.
+    #[track_caller]
+    fn assert_says(refusal: &str, wanted: &str) {
+        let said = if refusal.contains(wanted) {
+            wanted
+        } else {
+            refusal
+        };
+        assert_eq!(said, wanted);
+    }
+
     /// `in-gst 2026.1.0`, the revision before rate selection and input
     /// accounts, as it shipped.
     fn previous_india() -> PackDescriptor {
@@ -716,6 +832,16 @@ mod tests {
         parse_pack(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/in-gst-2026.2.0.json"
+        )))
+        .unwrap()
+    }
+
+    /// `in-gst 2026.3.0`, the revision before return due dates and file
+    /// formats, as it shipped.
+    fn revision_2026_3() -> PackDescriptor {
+        parse_pack(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/in-gst-2026.3.0.json"
         )))
         .unwrap()
     }
@@ -805,16 +931,16 @@ mod tests {
 
         cgst(&mut pk).input_account_role = Some("SGST_INPUT".into());
         let err = validate_pack(&pk).unwrap_err().0;
-        assert!(
-            err.contains("input role 'SGST_INPUT' must be a declared ASSET role"),
-            "{err}"
+        assert_says(
+            &err,
+            "input role 'SGST_INPUT' must be a declared ASSET role",
         );
         // A declared LIABILITY role is not an input role either.
         cgst(&mut pk).input_account_role = Some("CGST_PAYABLE".into());
         let err = validate_pack(&pk).unwrap_err().0;
-        assert!(
-            err.contains("input role 'CGST_PAYABLE' must be a declared ASSET role"),
-            "{err}"
+        assert_says(
+            &err,
+            "input role 'CGST_PAYABLE' must be a declared ASSET role",
         );
     }
 
@@ -830,7 +956,7 @@ mod tests {
             );
         }
         let bundled = packs.iter().find(|p| p.pack_id == "in-gst").unwrap();
-        assert_eq!(bundled.version, "2026.3.0");
+        assert_eq!(bundled.version, "2026.4.0");
         assert!(declares_rate_selection(&revision_2026_2()));
         assert!(!declares_rate_selection(&previous_india()));
 
@@ -873,7 +999,7 @@ mod tests {
         let packs = builtin_packs();
         for p in &packs {
             let version = if p.pack_id == "in-gst" {
-                "2026.3.0"
+                "2026.4.0"
             } else {
                 "2026.2.0"
             };
@@ -1137,26 +1263,26 @@ mod tests {
         let err = refusal(&|p| {
             component_of(p, "RC").offset_account_role = Some("NOPE".into());
         });
-        assert!(err.contains("undeclared offset role 'NOPE'"), "{err}");
+        assert_says(&err, "undeclared offset role 'NOPE'");
         // Only a reverse-charge code may name one.
         let err = refusal(&|p| {
             component_of(p, "STD").offset_account_role = Some("INP".into());
         });
-        assert!(err.contains("not a reverse-charge code"), "{err}");
+        assert_says(&err, "not a reverse-charge code");
         let err = refusal(&|p| {
             template_of(p, "RC").applies_when = None;
         });
-        assert!(err.contains("not a reverse-charge code"), "{err}");
+        assert_says(&err, "not a reverse-charge code");
         // A reverse-charge purchase code needs one on every component.
         let err = refusal(&|p| {
             component_of(p, "RC").offset_account_role = None;
         });
-        assert!(err.contains("needs an offset role"), "{err}");
+        assert_says(&err, "needs an offset role");
         // A reverse-charge code is never priced inclusive of tax.
         let err = refusal(&|p| {
             template_of(p, "RC").inclusive = true;
         });
-        assert!(err.contains("cannot be priced inclusive of tax"), "{err}");
+        assert_says(&err, "cannot be priced inclusive of tax");
         // On sales a reverse-charge code needs no offset (nothing is assessed
         // on the seller), and may carry one.
         let mut sale = depth_pack();
@@ -1190,7 +1316,7 @@ mod tests {
             vec!["Regular".into()],
         ] {
             let err = refusal(bad);
-            assert!(err.contains("home_scheme must list values of"), "{err}");
+            assert_says(&err, "home_scheme must list values of");
         }
         let mut ok = depth_pack();
         template_of(&mut ok, "STD")
@@ -1209,6 +1335,26 @@ mod tests {
             effective_to: to.map(str::to_string),
             source_ref: "CGST Rules 2017, rule 7".into(),
         }
+    }
+
+    #[test]
+    fn an_ewaybill_threshold_is_an_amount_with_its_source() {
+        let with = |amount: &str, source: &str| {
+            let mut p = depth_pack();
+            p.ewaybill_threshold = Some(EwaybillThreshold {
+                amount: amount.into(),
+                source_ref: source.into(),
+            });
+            validate_pack(&p)
+        };
+        with("1000.50", "test").unwrap();
+        for (amount, source) in [("0", "test"), ("-1", "test"), ("x", "test"), ("1", " ")] {
+            assert!(with(amount, source).is_err(), "{amount} {source:?}");
+        }
+        // No bundled pack states one until the owner has it reviewed.
+        assert!(builtin_packs()
+            .iter()
+            .all(|p| p.ewaybill_threshold.is_none()));
     }
 
     #[test]
@@ -1265,7 +1411,7 @@ mod tests {
         ];
         for (rates, why) in cases {
             let err = refusal(rates);
-            assert!(err.contains(why), "{err} should mention {why}");
+            assert_says(&err, why);
         }
     }
 
@@ -1420,11 +1566,8 @@ mod tests {
         assert!(previous.composition_rates.is_empty() && !previous.approximate);
         // Everything 2026.3.0 changes is the version, the notes, the flag, the
         // three roles, the two keys on each supplier code, the six new codes
-        // and the data: with those undone, the bundled pack is the previous.
-        let mut bundled = builtin_packs()
-            .into_iter()
-            .find(|p| p.pack_id == "in-gst")
-            .unwrap();
+        // and the data: with those undone, that revision is the previous.
+        let mut bundled = revision_2026_3();
         bundled.version = previous.version.clone();
         bundled.notes = previous.notes.clone();
         bundled.approximate = false;
@@ -1452,6 +1595,31 @@ mod tests {
             rule.home_scheme = None;
         }
         assert_eq!(bundled, previous);
+    }
+
+    /// `2026.4.0` adds return data and nothing else: no code, role or rule of
+    /// a registration changes when it is upgraded.
+    #[test]
+    fn the_return_revision_changes_no_code() {
+        let previous = revision_2026_3();
+        assert_eq!(previous.version, "2026.3.0");
+        assert!(previous.return_due_rules.is_empty() && previous.return_files.is_empty());
+        let mut bundled = builtin_packs()
+            .into_iter()
+            .find(|p| p.pack_id == "in-gst")
+            .unwrap();
+        assert_eq!(bundled.return_due_rules.len(), 4);
+        for key in return_rules::FILE_KEYS {
+            assert!(bundled.return_file(key).is_some(), "{key}");
+        }
+        bundled.version = previous.version.clone();
+        bundled.notes = previous.notes.clone();
+        bundled.return_due_rules.clear();
+        bundled.return_files.clear();
+        assert_eq!(bundled, previous);
+        for p in builtin_packs().iter().filter(|p| p.pack_id != "in-gst") {
+            assert!(p.return_due_rules.is_empty() && p.return_files.is_empty());
+        }
     }
 
     use proptest::prelude::*;

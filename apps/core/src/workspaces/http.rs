@@ -30,12 +30,13 @@ struct PreferenceUpdate {
     expected_version: i32,
 }
 
-fn error(error: WorkspaceError) -> Response {
+pub(crate) fn error(error: WorkspaceError) -> Response {
     let message = error.to_string();
     let (status, code) = match &error {
         WorkspaceError::Invalid(_) => (StatusCode::BAD_REQUEST, "BAD_USER_INPUT"),
         WorkspaceError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
         WorkspaceError::Forbidden => (StatusCode::FORBIDDEN, "FORBIDDEN"),
+        WorkspaceError::Refused { code, .. } => (StatusCode::FORBIDDEN, *code),
         WorkspaceError::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND"),
         WorkspaceError::Storage => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
     };
@@ -46,7 +47,7 @@ fn error(error: WorkspaceError) -> Response {
         .into_response()
 }
 
-fn auth_error(error: AuthError) -> Response {
+pub(crate) fn auth_error(error: AuthError) -> Response {
     let message = error.to_string();
     let (status, code) = match &error {
         AuthError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
@@ -73,7 +74,7 @@ fn bearer(headers: &HeaderMap) -> Result<String, AuthError> {
         .ok_or(AuthError::Unauthorized("missing bearer token"))
 }
 
-async fn external_identity(
+pub(crate) async fn external_identity(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Uuid, String), Response> {
@@ -115,6 +116,12 @@ async fn external_identity(
         .map_err(auth_error)?;
     let id = Uuid::parse_str(user.central_identity_id())
         .map_err(|_| auth_error(AuthError::Unauthorized("malformed bearer subject")))?;
+    // These routes name no workspace, so no membership query says it for them.
+    if let Some(registry) = state.registry.as_ref() {
+        auth::ensure_account_active(registry, id)
+            .await
+            .map_err(auth_error)?;
+    }
     Ok((
         id,
         std::env::var(auth::AUTH_SERVICE_ISSUER_ENV).unwrap_or_else(|_| "external".to_owned()),

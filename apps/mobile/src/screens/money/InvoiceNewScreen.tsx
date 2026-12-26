@@ -27,6 +27,12 @@ import { usePrimaryBook } from "../../lib/finance";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
+import {
+  DeviceDraftList,
+  KeepOnPhone,
+  useDeviceDrafts,
+} from "../../components/device-drafts";
+import { unreachable } from "../../lib/device-drafts";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import {
@@ -50,6 +56,7 @@ import {
   type InvoiceLineInput,
 } from "./model";
 import { DecisionBar, FieldPicker, LaneLoading, LaneNotice } from "./shared";
+import { useEntryKey } from "../../lib/attempt-key";
 
 /** Inline "new customer" — `commercial.party.create` with the customer
  * role; the new party_id is selected in the picker on success. */
@@ -69,13 +76,16 @@ function NewCustomerSheet({
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
   const tenant = activeTenantId() ?? "default";
+  const entry = useEntryKey("customer");
   const create = useMutation({
     meta: { success: "Customer added" },
     mutationFn: () =>
-      createCustomerParty(tenant, {
-        display_name: name.trim(),
-        email: email.trim() || null,
-      }),
+      createCustomerParty(
+        { display_name: name.trim(), email: email.trim() || null },
+        entry.key(),
+      ),
+    onSuccess: () => entry.settle(),
+    onError: (reason) => entry.settle(reason),
   });
   const submit = async () => {
     setError("");
@@ -256,6 +266,7 @@ export function InvoiceNewScreen({
     );
   }
 
+  const entry = useEntryKey("invoice");
   const save = useMutation({
     meta: { success: "Draft saved" },
     mutationFn: () =>
@@ -283,24 +294,60 @@ export function InvoiceNewScreen({
             },
             draft.book_id,
           )
-        : draftInvoice(tenant, bookId ?? "", {
-            kind,
-            party_id: partyId,
-            currency: effectiveCurrency,
-            due_date: dueDate.trim() || null,
-            memo: memo.trim(),
-            source_channel: "API",
-            lines: lines.map((l) => ({
-              description: l.description.trim(),
-              quantity: l.quantity.trim(),
-              unit_price: l.unit_price.trim(),
-            })),
-          }),
-    onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
+        : draftInvoice(
+            bookId ?? "",
+            {
+              kind,
+              party_id: partyId,
+              currency: effectiveCurrency,
+              due_date: dueDate.trim() || null,
+              memo: memo.trim(),
+              source_channel: "API",
+              lines: lines.map((l) => ({
+                description: l.description.trim(),
+                quantity: l.quantity.trim(),
+                unit_price: l.unit_price.trim(),
+              })),
+            },
+            entry.key(),
+          ),
+    onSuccess: () => {
+      // Recorded or refused, this try has its answer.
+      entry.settle();
+      void invalidateMoneyInWrites(queryClient, tenant);
+    },
+    onError: (reason) => entry.settle(reason),
   });
+
+  // A new invoice can wait on this phone; a draft on the server is edited there.
+  const phone = useDeviceDrafts("invoice");
+  const mayKeep = !editing && !quote;
+  const [offline, setOffline] = useState(false);
+  const written =
+    memo.trim() !== "" ||
+    lines.some(
+      (l) => l.description.trim() !== "" || l.unit_price.trim() !== "",
+    );
+  const keep = async () => {
+    const kept = await phone.keep({
+      kind: "invoice",
+      partyId,
+      currency,
+      dueDate,
+      memo,
+      lines: lines.map(({ description, quantity, unit_price }) => ({
+        description,
+        quantity,
+        unit_price,
+      })),
+      attempt: entry.held(),
+    });
+    if (kept) router.replace("/money/incoming" as never);
+  };
 
   const submit = async () => {
     setError("");
+    setOffline(false);
     const invalid = validateInvoiceInput({
       party_id: partyId || null,
       currency: effectiveCurrency,
@@ -332,6 +379,7 @@ export function InvoiceNewScreen({
       const nextHeaderId = editing
         ? draft?.header_id
         : documentResultId(result);
+      await phone.sent();
       if (!nextHeaderId) {
         setError(
           `Draft saved but its id didn't come back — refresh the ${words.noun} list.`,
@@ -343,15 +391,21 @@ export function InvoiceNewScreen({
         router.replace(`/sales/quotes/${nextHeaderId}` as never);
         return;
       }
-      router.push(`/money/invoices/${nextHeaderId}/review` as never);
+      // The form is done with: going back to it could save the invoice again.
+      const review = `/money/invoices/${nextHeaderId}/review` as never;
+      if (editing) router.push(review);
+      else router.replace(review);
     } catch (reason) {
-      setError(queryError(reason));
+      if (mayKeep && unreachable(reason)) setOffline(true);
+      else setError(queryError(reason));
     }
   };
 
   const customers = (contactsQuery.data ?? []).filter(
     (c) => c.party_id != null,
   );
+  // The customers could not be read, but an invoice can still be written down.
+  const cutOff = mayKeep && unreachable(contactsQuery.error);
   const loading =
     contactsQuery.isLoading ||
     profileQuery.isLoading ||
@@ -371,13 +425,13 @@ export function InvoiceNewScreen({
         >
           {loading ? (
             <LaneLoading />
-          ) : contactsQuery.isError ? (
+          ) : contactsQuery.isError && !cutOff ? (
             <ErrorState
               title="Customers unavailable"
               body={queryError(contactsQuery.error)}
               onRetry={() => void contactsQuery.refetch()}
             />
-          ) : customers.length === 0 ? (
+          ) : customers.length === 0 && !cutOff ? (
             <EmptyState
               icon="customers"
               title="No customers yet"
@@ -394,6 +448,30 @@ export function InvoiceNewScreen({
             />
           ) : (
             <>
+              {mayKeep ? (
+                <DeviceDraftList
+                  drafts={phone.drafts}
+                  describe={(draft) =>
+                    draft.memo ||
+                    draft.lines.find((l) => l.description)?.description ||
+                    "Invoice"
+                  }
+                  onOpen={(draft) => {
+                    phone.open(draft);
+                    setPartyId(draft.values.partyId);
+                    setCurrency(draft.values.currency);
+                    setDueDate(draft.values.dueDate);
+                    setMemo(draft.values.memo);
+                    setLines(draft.values.lines);
+                    entry.adopt(draft.values.attempt ?? null);
+                    setError("");
+                    setOffline(false);
+                  }}
+                />
+              ) : null}
+              {offline || (cutOff && written) ? (
+                <KeepOnPhone onKeep={() => void keep()} failed={phone.failed} />
+              ) : null}
               <DataCard icon="customers" title="Customer & terms">
                 <FormField label="Customer">
                   <View

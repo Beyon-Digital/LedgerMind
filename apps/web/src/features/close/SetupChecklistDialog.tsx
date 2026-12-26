@@ -19,6 +19,7 @@ import {
   InlineError,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { workspaceKeys } from "../../lib/query";
 import {
   STARTER_CHECKLIST,
@@ -56,10 +57,13 @@ export function SetupChecklistDialog({
   );
   const [signoffs, setSignoffs] = useState("0");
 
+  const attempt = useAttempt("close.definition.create");
   const save = useMutation({
     meta: { success: "Close checklist saved" },
     mutationFn: (input: { checks: ChecklistCheck[]; requiredSignoffs: number }) =>
-      createAndActivateChecklist(bookId, { name: CHECKLIST_NAME, ...input }),
+      attempt.hold(input, (key) =>
+        createAndActivateChecklist(bookId, { name: CHECKLIST_NAME, ...input }, key),
+      ),
     onSuccess: async () => {
       // The page reads definitions through `workspaceKeys.close`; the suite
       // key is invalidated too so no other reader serves the old answer.

@@ -709,7 +709,8 @@ async fn projection_digest(
         .query_all(rowutil::stmt(
             "SELECT head_seq::text AS head_seq, id::text AS id, \
                source_event_id::text AS source_event_id \
-             FROM book_journals WHERE book_id = $1::uuid ORDER BY head_seq",
+             FROM book_journals WHERE book_id = $1::uuid \
+             ORDER BY book_journals.head_seq",
             vec![book_id.to_string().into()],
         ))
         .await
@@ -737,7 +738,7 @@ pub async fn latest_report(
                checks::text AS checks, source_digest, projection_digest, \
                evidence_id::text AS evidence_id, command_id::text AS command_id, created_at \
              FROM migration_parity_reports WHERE operation_id = $1::uuid \
-             ORDER BY seq DESC LIMIT 1",
+             ORDER BY migration_parity_reports.seq DESC LIMIT 1",
             vec![operation_id.to_string().into()],
         ))
         .await

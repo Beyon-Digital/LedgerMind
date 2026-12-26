@@ -748,8 +748,24 @@ async fn step_membership(
         &scopes,
     )
     .await?;
+    // The platform's worker serves the new entity from its first minute:
+    // without a membership it never claims the entity's imports, mail or
+    // agent runs.
+    if let Some(worker) = platform_worker_principal() {
+        directory::enrol_service_principal(&tx, worker, entity_id).await?;
+    }
     tx.commit().await?;
     Ok(())
+}
+
+/// The service principal the platform's `core-worker` runs as, when this
+/// process is told (`FINANCE_WORKER_PRINCIPAL_ID`, the worker's own setting).
+/// Unset or malformed means no enrolment here: a development or local runtime
+/// registers its own worker.
+fn platform_worker_principal() -> Option<Uuid> {
+    std::env::var(crate::config::WORKER_PRINCIPAL_ID_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse().ok())
 }
 
 /// ACTIVATED — catalog tx flips tenant + entity to ACTIVE. Until this commit

@@ -14,7 +14,6 @@
 
 import type { ItemChoice } from "../suite/ItemPicker";
 import {
-  commandIdempotencyKey,
   financeV2Api,
   isMoneyString,
   scaledMoney,
@@ -212,22 +211,14 @@ function draftPayload(values: BillFormValues, bookId: string): JsonRecord {
   };
 }
 
-/** `commercial.document.draft` with `kind: "BILL"`. The key also covers the
- * vendor reference and invoice date, so two bills with identical lines but a
- * different invoice number are two drafts. */
+/** `commercial.document.draft` with `kind: "BILL"`. */
 export function draftManualBill(
   values: BillFormValues,
   bookId: string,
-  epoch: number,
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload = draftPayload(values, bookId);
-  const key = commandIdempotencyKey("bill.manual.draft", {
-    payload,
-    vendor_reference: values.vendorReference.trim(),
-    vendor_invoice_date: values.invoiceDate,
-    epoch,
-  });
   return financeV2Api.commandWithRecovery("commercial.document.draft", payload, key, {
     ...options,
     headers: { "x-book-id": bookId, ...options.headers },
@@ -243,7 +234,7 @@ export function registerManualBill(
     invoiceDate: string;
     beneficiaryId: string | null;
   },
-  epoch: number,
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const vendorReference = input.vendorReference.trim();
@@ -254,13 +245,7 @@ export function registerManualBill(
       vendor_invoice_date: input.invoiceDate,
       beneficiary_id: input.beneficiaryId,
     },
-    commandIdempotencyKey("bill.manual.register", {
-      header_id: input.headerId,
-      vendor_reference: vendorReference,
-      vendor_invoice_date: input.invoiceDate,
-      beneficiary_id: input.beneficiaryId,
-      epoch,
-    }),
+    key,
     options,
   );
 }
@@ -268,7 +253,7 @@ export function registerManualBill(
 /** `commercial.party.create` with the VENDOR role. Mirrors the customer one. */
 export function createVendorParty(
   input: { displayName: string; email: string },
-  epoch: number,
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const email = input.email.trim();
@@ -291,7 +276,6 @@ export function createVendorParty(
       : [],
     tax_identities: [],
   };
-  const key = commandIdempotencyKey("bill.manual.vendor", { payload, epoch });
   return financeV2Api.commandWithRecovery("commercial.party.create", payload, key, options);
 }
 

@@ -4,15 +4,15 @@
 
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, LogOut, Plus } from "@finops/ui/icons";
-import { Button, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
+import { ArrowLeft, LogOut, Plus } from "@finops/ui/icons";
+import { Button, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { accountingApi } from "../../lib/accounting-api";
 import { selectWorkspace } from "../../lib/active-workspace";
 import { signOut } from "../../lib/auth";
 import { workspaceKeys } from "../../lib/query";
-import { initialsOf } from "../settings/team-roles";
 import { historyDepth, navigate, replace } from "../../lib/router";
+import { WorkspacePicker } from "./WorkspacePicker";
 
 function open(tenantId: string): void {
   selectWorkspace(tenantId);
@@ -69,26 +69,7 @@ export function ChooseWorkspacePage(): React.JSX.Element {
           </div>
         ) : (
           <>
-            <ul className="flex flex-col">
-              {mappings.map((mapping) => (
-                <li key={mapping.tenant_id} className="border-b border-border">
-                  <Button
-                    variant="ghost"
-                    className="h-12 w-full justify-start gap-3"
-                    onClick={() => open(mapping.tenant_id)}
-                  >
-                    <IconChip
-                      initials={initialsOf(mapping.label ?? mapping.name ?? mapping.tenant_id)}
-                      size="sm"
-                    />
-                    <span className="min-w-0 flex-1 truncate text-left">
-                      {mapping.label ?? mapping.name ?? mapping.tenant_id}
-                    </span>
-                    <ChevronRight aria-hidden="true" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
+            <WorkspacePicker mappings={mappings} onChoose={open} />
             <Button onClick={() => navigate("/app/onboarding")}>
               <Plus aria-hidden="true" />
               Create a new workspace

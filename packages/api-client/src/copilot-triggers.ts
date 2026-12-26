@@ -6,6 +6,7 @@ const KIND_WORDS: Record<TriggerKind, string> = {
   DOCUMENT_REGISTERED: "supplier bill uploaded",
   BANK_IMPORT_COMMITTED: "bank import",
   DAILY_SWEEP: "daily review",
+  TAX_RETURN_PREP: "GST return",
 };
 
 export function triggerKindWords(
@@ -41,6 +42,12 @@ const FAILURE_WORDS: Record<string, string> = {
   provider_timeout: "The AI service took too long to answer.",
   model_not_configured: "No AI model is set up for this workspace.",
   invalid_model_response: "The AI gave an answer that could not be used.",
+  ai_record_unavailable:
+    "The AI call could not be recorded, so it was not made.",
+  ai_blocked: "AI has been turned off for the person this runs as.",
+  ai_content_blocked: "A content check stopped the AI call.",
+  ai_check_unavailable:
+    "Content could not be checked, so the AI call was not made.",
   budget_exceeded: "The task used up its allowance before it finished.",
   deadline_exceeded: "The task took too long and was stopped.",
   interrupted: "The task was interrupted before it finished.",

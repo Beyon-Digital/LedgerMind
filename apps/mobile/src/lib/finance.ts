@@ -8,7 +8,6 @@
 
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import {
-  commandIdempotencyKey,
   financeV2,
   financeV2Api,
   unwrapV2Read,
@@ -17,6 +16,7 @@ import {
   type JsonRecord,
 } from "@finops/api-client";
 
+import { Refused } from "./attempt-key";
 import { stale, workspaceKeys } from "./query";
 
 // ---------------------------------------------------------------------------
@@ -26,7 +26,9 @@ import { stale, workspaceKeys } from "./query";
 /** The active primary book for the signed-in entity (per the v2 context
  * read). `null` while the entity is unprovisioned — screens must render the
  * honest empty state, never fabricate an id. */
-export async function activePrimaryBookId(options: CallOptions = {}): Promise<string | null> {
+export async function activePrimaryBookId(
+  options: CallOptions = {},
+): Promise<string | null> {
   // Generated-client calls return the wire envelope — unwrap `{ok,data}`.
   // The handler serializes `Option<Uuid>` → `data` is a bare uuid string
   // (or null), NOT a book row object.
@@ -109,7 +111,11 @@ export async function findAccountByNumber(
     const items = res.items ?? [];
     const hit = items.find((a) => a.account_number === number);
     if (hit) return hit;
-    if (!res.next_cursor || (items.length > 0 && items[0]!.account_number > number)) return null;
+    if (
+      !res.next_cursor ||
+      (items.length > 0 && items[0]!.account_number > number)
+    )
+      return null;
     cursor = res.next_cursor;
   }
   return null;
@@ -176,7 +182,8 @@ export async function listAccountLines(
   return {
     rows: res.rows ?? [],
     page: {
-      next_cursor: typeof res.page?.next_cursor === "string" ? res.page.next_cursor : null,
+      next_cursor:
+        typeof res.page?.next_cursor === "string" ? res.page.next_cursor : null,
       has_more: res.page?.has_more === true,
     },
   };
@@ -192,14 +199,16 @@ export interface JournalPostLineInput {
   credit: string;
 }
 
-/** Post a manual journal through `journal.post` with the content-derived
- * idempotency key and `commandWithRecovery`: a transport failure retries the
- * SAME key once, then resolves the recorded outcome instead of risking a
- * double post. Returns the execution result (receipt + effects). */
+/** Post a manual journal. `key` belongs to the entry on screen: two equal
+ * journals are two journals. Resolves only once it is recorded. */
 export async function postJournalEntry(
-  tenantId: string,
   bookId: string,
-  input: { description: string; accounting_date: string; lines: JournalPostLineInput[] },
+  input: {
+    description: string;
+    accounting_date: string;
+    lines: JournalPostLineInput[];
+  },
+  key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload = {
@@ -212,14 +221,39 @@ export async function postJournalEntry(
       credit: line.credit,
     })),
   };
-  const key = commandIdempotencyKey(`journal.post:${tenantId}`, payload);
   // The command claim binds the book through the `x-book-id` header
   // (RequestSelection) — the payload field alone is not the scope.
-  return financeV2Api.commandWithRecovery("journal.post", payload, key, {
-    ...options,
-    headers: { "x-book-id": bookId, ...options.headers },
-  });
+  return recorded(
+    await financeV2Api.commandWithRecovery("journal.post", payload, key, {
+      ...options,
+      headers: { "x-book-id": bookId, ...options.headers },
+    }),
+  );
 }
+
+/** A command can answer with a recorded refusal: that is not a success. */
+export function recorded(result: ExecutionResult): ExecutionResult {
+  const { receipt } = result;
+  if (receipt?.state === "SUCCEEDED") return result;
+  throw new Refused(
+    receipt?.error_reason ??
+      receipt?.error_code ??
+      "It did not go through. Nothing was recorded.",
+  );
+}
+
+/** Adds an account, or changes the one with that number. */
+export const upsertAccount = async (
+  spec: { account_number: string; account_name: string; account_type: string },
+  key: string,
+): Promise<ExecutionResult> =>
+  recorded(
+    await financeV2Api.commandWithRecovery(
+      "core.accounts.upsert",
+      { ...spec, is_active: true },
+      key,
+    ),
+  );
 
 // ---------------------------------------------------------------------------
 // Copilot automations (v2 read — requires audit:read)
@@ -236,7 +270,9 @@ export interface AutomationRead {
   next_due_at: string | null;
 }
 
-export async function listAutomations(options: CallOptions = {}): Promise<AutomationRead[]> {
+export async function listAutomations(
+  options: CallOptions = {},
+): Promise<AutomationRead[]> {
   const res = unwrapV2Read<{ items?: AutomationRead[] }>(
     await financeV2.reads.readCopilotListAutomations({}, options),
   );

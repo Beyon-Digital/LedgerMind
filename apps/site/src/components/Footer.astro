@@ -1,0 +1,136 @@
+---
+import { APP_SIGN_IN_URL, COPYRIGHT_HOLDER, GITHUB_URL, SITE_NAME } from "../config";
+import { pages } from "../data/pages";
+import Mark from "./Mark.astro";
+
+const year = new Date().getFullYear();
+const columns = [
+  {
+    title: "Product",
+    links: [
+      { label: "For accounting firms", href: pages.firms.path },
+      { label: "Product", href: pages.product.path },
+      { label: "Security and controls", href: pages.security.path },
+      { label: "Pricing", href: pages.pricing.path },
+    ],
+  },
+  {
+    title: "Apps",
+    links: [
+      { label: "Sign in", href: APP_SIGN_IN_URL },
+      { label: "Desktop", href: pages.desktop.path },
+      { label: "Mobile", href: pages.mobile.path },
+    ],
+  },
+  {
+    title: "Company",
+    links: [
+      { label: "Contact", href: pages.contact.path },
+      { label: "GitHub", href: GITHUB_URL },
+      { label: "Privacy", href: pages.privacy.path },
+      { label: "Terms", href: pages.terms.path },
+    ],
+  },
+];
+---
+
+<footer class="site-footer">
+  <div class="wrap inner">
+    <div class="about">
+      <a class="brand" href="/" aria-label={`${SITE_NAME} home`}>
+        <Mark />
+        <span>{SITE_NAME}</span>
+      </a>
+      <p>Good decisions start with clear books.</p>
+    </div>
+    {
+      columns.map((column) => (
+        <nav aria-label={column.title}>
+          <h2>{column.title}</h2>
+          <ul>
+            {column.links.map((link) => (
+              <li>
+                <a href={link.href}>{link.label}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      ))
+    }
+  </div>
+  <div class="wrap legal">
+    <p>© {year} {COPYRIGHT_HOLDER}</p>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    border-top: 1px solid var(--border);
+    font-size: 0.9375rem;
+  }
+
+  .inner {
+    display: grid;
+    gap: 2.5rem 2rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-block: 3.5rem 2.5rem;
+  }
+
+  .about {
+    grid-column: 1 / -1;
+  }
+
+  .about p {
+    margin-top: 0.75rem;
+    color: var(--text-2);
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-weight: 600;
+    font-size: 1.0625rem;
+    text-decoration: none;
+  }
+
+  h2 {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+
+  ul {
+    margin-top: 0.75rem;
+  }
+
+  li a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.25rem;
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  li a:hover {
+    text-decoration: underline;
+  }
+
+  .legal {
+    padding-block: 1.25rem 2rem;
+    border-top: 1px solid var(--border);
+    color: var(--text-2);
+  }
+
+  @media (min-width: 768px) {
+    .inner {
+      grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
+    }
+
+    .about {
+      grid-column: auto;
+    }
+  }
+</style>

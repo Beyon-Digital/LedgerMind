@@ -33,10 +33,12 @@ describe("the standard menu", () => {
     );
     expect(pages.sales).toEqual([
       "Invoices",
+      "Recurring invoices",
       "Quotes",
       "Sales orders",
       "Payments received",
       "Credit notes",
+      "Reminders",
       "Projects",
     ]);
     expect(pages.purchases).toEqual([
@@ -45,15 +47,17 @@ describe("the standard menu", () => {
       "Purchase orders",
       "Payments made",
       "Pay bills",
+      "Payment runs",
       "Vendor credits",
       "Documents",
     ]);
-    expect(pages.banking).toEqual(["Accounts", "To review", "Reconcile"]);
+    expect(pages.banking).toEqual(["Accounts", "To review", "Rules", "Reconcile"]);
     expect(pages.accounting).toEqual([
       "Chart of accounts",
       "Journal entries",
       "Close books",
       "Fixed assets",
+      "Setup",
     ]);
   });
 

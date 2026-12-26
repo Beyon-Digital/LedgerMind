@@ -1,10 +1,11 @@
-//! One thing that waits for a person: who asked, what, when, how much, why it
-//! waits, what it would change, and the actions that are safe from a list. The
+//! One thing that waits for a person: what, why it waits, what it would change,
+//! and the actions that are safe from a list. Who asked, when and how much are
+//! the row's other columns. The
 //! server says how each row can be decided: approve or reject here, reject only
 //! (a held AI approval nothing would run), the record's own screen, or nobody
 //! from here. An accepted suggestion first shows what will happen.
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, MessageSquare } from "@finops/ui/icons";
 import { useEffect, useId, useRef, useState } from "react";
 import {
@@ -31,6 +32,7 @@ import {
 import { openHref } from "../../app/notifications";
 import { useHandToCopilot } from "../../app/copilot-context";
 import { isRecordKind, recordLabel } from "../../app/copilot-record";
+import { useViewport } from "../../app/viewport";
 import { accountingApi } from "../../lib/accounting-api";
 import { dropNeed } from "../../lib/needs-you-hooks";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -42,14 +44,49 @@ import { needIcon } from "../home/rowIcons";
 import { decideNeed, type Verdict } from "./decisions";
 
 /** Whether accepting here posts something that needs a second look first. */
-function isSuggestionAccept(item: NeedItem): boolean {
+export function isSuggestionAccept(item: NeedItem): boolean {
   return item.decide.kind === "inline" && item.decide.approve.via === "copilot.suggestion.accept";
 }
 
-export function NeedRow({ item }: { item: NeedItem }): React.JSX.Element {
+/** Read what a decision moved: the approval or suggestion itself, and the books
+ * where approving posts to them. */
+export function refreshDecided(
+  client: QueryClient,
+  tenant: string,
+  item: NeedItem,
+  verdict: Verdict,
+): void {
+  if (item.kind === "approval") {
+    void client.invalidateQueries({ queryKey: workspaceKeys.approvals("REQUESTED", tenant) });
+    void client.invalidateQueries({ queryKey: workspaceKeys.approval(item.id, tenant) });
+  }
+  if (item.kind === "suggestion") {
+    void client.invalidateQueries({ queryKey: workspaceKeys.suggestions(tenant) });
+  }
+  // A bill decision moves the bill, and an accepted suggestion posts a journal:
+  // balances and book-scoped reads move.
+  if (
+    verdict === "APPROVE" &&
+    (isSuggestionAccept(item) ||
+      (item.decide.kind === "inline" && item.decide.approve.via === "payables.bill.decide"))
+  ) {
+    void client.invalidateQueries({ queryKey: workspaceKeys.overview(tenant) });
+    void client.invalidateQueries({ queryKey: workspaceKeys.books(tenant) });
+  }
+}
+
+export function NeedRow({
+  item,
+  onLeaving,
+}: {
+  item: NeedItem;
+  /** It was decided: the row is about to close up and leave. */
+  onLeaving?: () => void;
+}): React.JSX.Element {
   const tenant = useActiveTenant();
   const client = useQueryClient();
   const titleId = useId();
+  const { compact } = useViewport();
   const { ask } = useHandToCopilot();
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -80,22 +117,8 @@ export function NeedRow({ item }: { item: NeedItem }): React.JSX.Element {
       toast.success(
         verdict === "REJECT" ? "Rejected" : accepting ? "Suggestion accepted" : "Approved",
       );
-      if (item.kind === "approval") {
-        void client.invalidateQueries({ queryKey: workspaceKeys.approvals("REQUESTED", tenant) });
-        void client.invalidateQueries({ queryKey: workspaceKeys.approval(item.id, tenant) });
-      }
-      if (item.kind === "suggestion") {
-        void client.invalidateQueries({ queryKey: workspaceKeys.suggestions(tenant) });
-      }
-      // A bill decision moves the bill, and an accepted suggestion posts a
-      // journal: balances and book-scoped reads move.
-      if (
-        verdict === "APPROVE" &&
-        (accepting || (decide.kind === "inline" && decide.approve.via === "payables.bill.decide"))
-      ) {
-        void client.invalidateQueries({ queryKey: workspaceKeys.overview(tenant) });
-        void client.invalidateQueries({ queryKey: workspaceKeys.books(tenant) });
-      }
+      onLeaving?.();
+      refreshDecided(client, tenant, item, verdict);
     },
     onError: (e) => setError(decisionErrorText(e)),
   });
@@ -146,35 +169,24 @@ export function NeedRow({ item }: { item: NeedItem }): React.JSX.Element {
       )
     : [];
   const amount = item.amount ? formatAmount(item.amount, item.currency) : null;
-  const when = needWhen(item);
 
   return (
-    <CollapsingRow
-      as="li"
-      leaving={leaving !== null}
-      tone={leaving ?? "success"}
-      onCollapsed={drop}
-      className="last:[&>div]:border-b-0"
-    >
-      <div className="flex flex-col gap-3 border-b border-border py-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 gap-3">
-            <IconChip icon={needIcon(item)} />
-            <div className="flex min-w-0 flex-col gap-1">
-              <p id={titleId} className="m-0 break-words text-sm font-medium text-text">
-                {headline ?? item.title}
-              </p>
-              {item.detail ? <p className="m-0 text-sm text-text-2">{item.detail}</p> : null}
-              <p className="m-0 text-xs text-text-3">
-                {[item.who, when].filter(Boolean).join(" · ")}
-              </p>
-            </div>
-          </div>
-          {amount ? (
-            <p className="m-0 shrink-0 text-sm font-medium whitespace-nowrap tabular-nums text-text sm:text-right">
-              {amount}
+    <CollapsingRow leaving={leaving !== null} tone={leaving ?? "success"} onCollapsed={drop}>
+      <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 gap-3">
+          <IconChip icon={needIcon(item)} size="sm" className="hidden md:inline-flex" />
+          <div className="flex min-w-0 flex-col gap-1">
+            <p id={titleId} className="m-0 break-words text-sm font-medium text-text">
+              {headline ?? item.title}
             </p>
-          ) : null}
+            {item.detail ? <p className="m-0 text-sm text-text-2">{item.detail}</p> : null}
+            {/* These have columns of their own where there is room. */}
+            {compact ? (
+              <p className="m-0 text-xs text-text-3">
+                {[item.who, needWhen(item)].filter(Boolean).join(" · ")}
+              </p>
+            ) : null}
+          </div>
         </div>
 
         {/* A change shown in words says more than the general reason. */}

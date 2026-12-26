@@ -96,6 +96,9 @@ fn reveal(window: &WebviewWindow) {
         let _ = window.set_focus();
         close(window.app_handle());
         eprintln!("workspace window shown");
+        // Now, not before: a window opened behind the splash screen would end
+        // up behind this one.
+        crate::runtime::after_opening(window.app_handle());
     });
 }
 

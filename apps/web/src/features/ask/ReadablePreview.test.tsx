@@ -10,7 +10,7 @@ import { ComingRow } from "../home/ComingUp";
 import { DoneRow } from "../home/DoneForYou";
 import { comingItem, doneItem, needItem } from "../home/surfaceWorld";
 import { suiteKeys } from "../suite/api";
-import { NeedRow } from "../tasks/NeedRow";
+import { NeedsYouList } from "../tasks/NeedsYouList";
 import { NoReadableChange, ReadablePreview, readableView } from "./ReadablePreview";
 import { formatMoney } from "@finops/api-client";
 
@@ -322,8 +322,22 @@ describe("Property 29: money is rendered from strings only", () => {
         client.setQueryData(workspaceKeys.suggestions(), []);
         const rows = render(
           <QueryClientProvider client={client}>
+            <NeedsYouList
+              state={{
+                items: [needItem({ amount: net, currency: code })],
+                count: 1,
+                loading: false,
+                failed: false,
+                partial: false,
+                error: null,
+                retry: () => undefined,
+                hasMore: false,
+                loadMore: () => undefined,
+                loadingMore: false,
+              }}
+              emptyMessage="Nothing waiting."
+            />
             <ul>
-              <NeedRow item={needItem({ amount: net, currency: code })} />
               <DoneRow
                 item={doneItem({ amount: total, currency: code })}
                 onUndo={() => undefined}
@@ -347,6 +361,10 @@ describe("Property 29: money is rendered from strings only", () => {
     for (const file of [
       "ReadablePreview.tsx",
       "../tasks/NeedRow.tsx",
+      "../tasks/NeedsYouList.tsx",
+      "../lists/DocumentList.tsx",
+      "../common/list/columns.ts",
+      "../common/list/csv.ts",
       "../home/DoneForYou.tsx",
       "../home/UndoDialog.tsx",
       "../home/ComingUp.tsx",

@@ -17,7 +17,9 @@ import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { CLAIM_WORDS } from "../../lib/changes";
 import { expenseCategoryIcon } from "../../lib/row-icons";
+import { ClaimActions } from "./ClaimActions";
 import { formatMoney } from "@finops/api-client";
 
 const LIFECYCLE_TONES: Record<
@@ -40,7 +42,12 @@ const ACCEPTED_LIFECYCLES = new Set(["SUBMITTED", "APPROVED", "POSTED"]);
 export function ExpenseSubmittedScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
-  const { id: raw } = useLocalSearchParams<{ id: string }>();
+  const { id: raw, from } = useLocalSearchParams<{
+    id: string;
+    from?: string;
+  }>();
+  // Opened from the list it is a record, not a submission just made.
+  const listed = from === "list";
   const claimId = decodeURIComponent(raw ?? "");
   const tenant = useActiveTenant();
   const claim = useQuery({
@@ -97,8 +104,15 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
   const receiptRows = receipts.data?.items ?? [];
 
   return (
-    <ScreenShell route="/tools/expense" title="Expense submitted">
-      {ACCEPTED_LIFECYCLES.has(record.lifecycle) ? (
+    <ScreenShell
+      route="/tools/expense"
+      title={listed ? record.claim_reference : "Expense submitted"}
+    >
+      {listed ? (
+        <Badge tone={LIFECYCLE_TONES[record.lifecycle] ?? "neutral"}>
+          {CLAIM_WORDS[record.lifecycle] ?? record.lifecycle}
+        </Badge>
+      ) : ACCEPTED_LIFECYCLES.has(record.lifecycle) ? (
         <CompletionHero
           title="Expense submitted"
           detail="The claim is in the policy queue. Submitting is not reimbursement."
@@ -122,6 +136,11 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
           </Badge>
         </>
       )}
+      <ClaimActions
+        claim={record}
+        lifecycle={record.lifecycle}
+        reference={record.claim_reference}
+      />
       <CardShell
         icon="expenses"
         title="The claim"

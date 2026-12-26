@@ -1,7 +1,8 @@
 //! Joining from an invite. An invite link opens this with its single-use token,
 //! which is sent once per attempt; a retry is offered only when the server could
 //! not have spent it (a network or server failure, never a 403 or 404). Without
-//! a token, the person pastes the link they were sent.
+//! a token, the person pastes the link they were sent. A firm's member link
+//! pasted here is a different kind of token: it goes to the firm screen unspent.
 
 import React, { useEffect, useState } from "react";
 import { View } from "react-native";
@@ -97,6 +98,13 @@ export function JoinScreen(): React.JSX.Element {
       setInvalid(true);
       return;
     }
+    if (/\/firm\/join\b/.test(pasted)) {
+      router.replace({
+        pathname: "/firm/join",
+        params: { token: next },
+      } as never);
+      return;
+    }
     setToken(next);
     setState({ kind: "loading" });
     setAttempt((n) => n + 1);
@@ -133,6 +141,13 @@ export function JoinScreen(): React.JSX.Element {
           ) : null}
           <Button disabled={!pasted.trim()} onPress={submit}>
             Join
+          </Button>
+          <Button
+            variant="ghost"
+            style={{ alignSelf: "center" }}
+            onPress={() => router.push("/firm/join" as never)}
+          >
+            Join a firm
           </Button>
         </View>
       ) : state.kind === "loading" ? (

@@ -3,15 +3,9 @@
 //! do. The key is the content's own, so a retry never posts twice; it moves only
 //! after the server records a refusal.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import {
-  ApiError,
-  commandIdempotencyKey,
-  formatAmount,
-  taxV2Api,
-  type JsonRecord,
-} from "@finops/api-client";
+import { formatAmount, purchaseCredit, taxV2Api, type JsonRecord } from "@finops/api-client";
 import {
   Button,
   Dialog,
@@ -25,14 +19,25 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { wasRefused } from "../../lib/attempt";
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import type { ReviewLine } from "../lists/api";
-import { command, failureMessage, searchAccounts, searchParties, succeeded } from "../suite/api";
+import { searchAccounts, searchParties } from "../suite/api";
+import { GstToCostNotice } from "../india/GstToCostNotice";
+import {
+  NOTHING_SAID,
+  overrideError,
+  PurchaseCredit,
+  purchaseFacts,
+  type PurchaseChoice,
+} from "../india/PurchaseCredit";
+import { useIndia } from "../india/useIndia";
 import { fetchSession } from "./bankingLib";
 import { EntryRefused } from "./entryWords";
+import { send } from "./send";
 
 const NO_TAX = "none";
 
@@ -85,10 +90,18 @@ export function CategorizeDialog({
   const [taxCode, setTaxCode] = useState(NO_TAX);
   const [memo, setMemo] = useState(line.description ?? line.payee ?? line.reference ?? "");
   const [submitted, setSubmitted] = useState(false);
-  const refusals = useRef(0);
+  // This dialog's own mark: a line whose entry was reversed can be posted again.
+  const [attempt, setAttempt] = useState(() => globalThis.crypto.randomUUID());
   const codes = useTaxCodes(contact != null);
   const money = formatAmount(line.amount, line.currency);
   const incoming = line.direction === "IN";
+  const india = useIndia();
+  const [bought, setBought] = useState<PurchaseChoice>(NOTHING_SAID);
+  const taxed = taxCode !== NO_TAX;
+  // Only money out to a vendor makes a bill, which is where GST is claimed.
+  const buys = !incoming && contact !== null && india.gst !== null;
+  const facts = buys ? purchaseFacts(bought, taxed) : {};
+  const creditError = buys ? overrideError(bought, taxed) : null;
 
   const post = useMutation({
     mutationFn: async () => {
@@ -99,43 +112,23 @@ export function CategorizeDialog({
         memo: memo.trim(),
       };
       if (contact) payload.party_id = contact.id;
-      if (contact && taxCode !== NO_TAX) payload.tax_code = taxCode;
+      if (contact && taxed) payload.tax_code = taxCode;
+      Object.assign(payload, facts);
       if (separate || secondEntry) payload.confirm_separate_entry = true;
-      try {
-        const result = await command(
-          "banking.line.categorize",
-          payload,
-          commandIdempotencyKey("banking.line.categorize", {
-            payload,
-            epoch: refusals.current,
-          }),
-          {},
-          bookId,
-        );
-        if (!succeeded(result)) {
-          refusals.current += 1;
-          throw new EntryRefused(
-            `${result.receipt?.error_code ?? ""} ${failureMessage(result)}`,
-            failureMessage(result),
-          );
-        }
-      } catch (error) {
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-          refusals.current += 1;
-          throw new EntryRefused(`${error.code ?? ""} ${error.message}`, error.message);
-        }
-        throw error;
-      }
+      await send("banking.line.categorize", payload, bookId, attempt);
     },
     meta: { success: "Posted" },
     onSuccess: onDone,
+    onError: (error) => {
+      if (wasRefused(error)) setAttempt(globalThis.crypto.randomUUID());
+    },
   });
 
   const refusal = post.error instanceof EntryRefused ? post.error : null;
 
   const submit = () => {
     setSubmitted(true);
-    if (!account || !memo.trim() || !bookId || post.isPending) return;
+    if (!account || !memo.trim() || !bookId || creditError || post.isPending) return;
     post.mutate();
   };
 
@@ -196,7 +189,10 @@ export function CategorizeDialog({
                 value={contact}
                 onChange={(next) => {
                   setContact(next);
-                  if (!next) setTaxCode(NO_TAX);
+                  if (!next) {
+                    setTaxCode(NO_TAX);
+                    setBought(NOTHING_SAID);
+                  }
                 }}
                 search={async (q, signal) => {
                   const page = await searchParties(
@@ -224,6 +220,29 @@ export function CategorizeDialog({
               )}
             </Field>
           ) : null}
+          {incoming ? null : contact && india.gst ? (
+            <PurchaseCredit
+              choice={bought}
+              onChange={setBought}
+              taxed={taxed}
+              request={{
+                bank_line_id: line.bank_line_id,
+                party_id: contact.id,
+                tax_code: taxCode,
+                ...facts,
+              }}
+              ask={(request, signal) =>
+                purchaseCredit.previewLine(
+                  request as unknown as Parameters<typeof purchaseCredit.previewLine>[0],
+                  { signal },
+                )
+              }
+              touched={submitted}
+              disabled={post.isPending}
+            />
+          ) : (
+            <GstToCostNotice />
+          )}
           <Field label="Memo" required error={submitted && !memo.trim() ? "Enter a memo." : null}>
             {(control) => (
               <Input

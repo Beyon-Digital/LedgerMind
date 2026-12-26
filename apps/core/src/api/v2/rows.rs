@@ -1713,6 +1713,9 @@ impl RowJson for crate::finance::receivables::types::SettlementSource {
 impl RowJson for crate::finance::settlements::types::PaymentRecord {
     fn into_json(self) -> Value {
         let mut o = Map::new();
+        // What a person calls them; `channel` and `source_ref` stay as recorded.
+        o.insert("method".to_string(), Value::from(self.method()));
+        o.insert("reference".to_string(), Value::from(self.reference()));
         o.insert("payment_id".to_string(), wire::uuid_json(&self.payment_id));
         o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
         o.insert(
@@ -1832,8 +1835,10 @@ impl RowJson for crate::finance::settlements::types::PaymentIntent {
             "party_id": wire::uuid_json(&self.party_id),
             "book_id": wire::uuid_json(&self.book_id),
             "currency": Value::String(self.currency),
-            "beneficiary_id": wire::uuid_json(&self.beneficiary_id),
+            "beneficiary_id": match self.beneficiary_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
             "beneficiary_revision": Value::from(self.beneficiary_revision),
+            "paid_by": Value::from(self.paid_by.map(|x| x.as_str())),
+            "paid_reference": Value::from(self.paid_reference),
             "funding_account_id": wire::uuid_json(&self.funding_account_id),
             "value_date": wire::date_json(&self.value_date),
             "connector": Value::String(self.connector.as_str().to_string()),
@@ -2415,6 +2420,7 @@ impl RowJson for crate::finance::banking::types::BankImportRow {
             "assumptions": self.assumptions,
             "unmapped_fields": self.unmapped_fields,
             "evidence_id": match self.evidence_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
+            "posted_by_rules": Value::from(self.posted_by_rules),
             "row_version": Value::from(self.row_version)
         })
     }
@@ -2593,6 +2599,7 @@ impl RowJson for crate::finance::commercial::documents::types::DocumentSeries {
             "next_number_start": Value::from(self.next_number_start),
             "requires_approval": Value::Bool(self.requires_approval),
             "is_active": Value::Bool(self.is_active),
+            "tax_registration_id": wire::opt_uuid_json(&self.tax_registration_id),
             "row_version": Value::from(self.row_version)
         })
     }
@@ -3467,6 +3474,13 @@ impl RowJson for crate::finance::expenses::types::ClaimLine {
             "rate_id": match self.rate_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
             "account_id": match self.account_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
             "tax_code": match self.tax_code { Some(x) => Value::String(x), None => Value::Null },
+            "catalog_item_id": wire::opt_uuid_json(&self.purchase.catalog_item_id),
+            "hsn_sac": self.purchase.hsn_sac,
+            "itc_override": self.purchase.itc_override.map(|o| json!({
+                "outcome": crate::tax::itc::outcome_token(o.outcome),
+                "reason": o.reason,
+            })),
+            "supplier_invoice": self.supplier_invoice,
             "row_version": Value::from(self.row_version)
         })
     }

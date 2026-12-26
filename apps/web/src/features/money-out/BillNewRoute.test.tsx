@@ -18,13 +18,13 @@ const mount = (path: string) =>
     </QueryClientProvider>,
   );
 
-it("opens the entry form at /app/money/bills/new, not the review page for a bill called new", () => {
+it("opens the entry form at /app/money/bills/new, not the review page for a bill called new", async () => {
   mount("/app/money/bills/new");
-  expect(screen.getByText("bill entry form")).toBeVisible();
+  expect(await screen.findByText("bill entry form")).toBeVisible();
   expect(screen.queryByText("review new")).toBeNull();
 });
 
-it("still opens a bill's review page by id", () => {
+it("still opens a bill's review page by id", async () => {
   mount("/app/money/bills/bill-7");
-  expect(screen.getByText("review bill-7")).toBeVisible();
+  expect(await screen.findByText("review bill-7")).toBeVisible();
 });

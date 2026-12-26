@@ -1,0 +1,237 @@
+---
+import ApprovalCard from "../components/ApprovalCard.astro";
+import ClientSwitcher from "../components/ClientSwitcher.astro";
+import Coming from "../components/Coming.astro";
+import CtaBand from "../components/CtaBand.astro";
+import Icon from "../components/Icon.astro";
+import { APP_SIGN_IN_URL, SITE_NAME, SITE_URL } from "../config";
+import { MOBILE_IN_STORES } from "../data/coming";
+import { pages } from "../data/pages";
+import Base from "../layouts/Base.astro";
+import { latestDesktopRelease } from "../lib/releases";
+
+const page = pages.home;
+const release = await latestDesktopRelease();
+
+const product = [
+  {
+    title: "Copilot and approvals",
+    text: "Proposes entries from documents and bank lines. Your policy decides what waits for a person.",
+    href: `${pages.product.path}#copilot`,
+  },
+  {
+    title: "Books",
+    text: "Invoices, bills, journals, stock and period close, with money held to four decimal places.",
+    href: `${pages.product.path}#books`,
+  },
+  {
+    title: "GST and tax",
+    text: "Six tax packs, India GST the deepest. Returns work is exported as files, never filed for you.",
+    href: `${pages.product.path}#tax`,
+  },
+  {
+    title: "Banking",
+    text: "Import statements as CSV, OFX or QFX, then match and reconcile. No bank feeds.",
+    href: `${pages.product.path}#banking`,
+  },
+];
+
+const places = [
+  {
+    title: "Cloud",
+    text: "For firms and their clients, in any browser.",
+    href: APP_SIGN_IN_URL,
+    more: "Sign in",
+    coming: false,
+  },
+  {
+    title: "Desktop",
+    text: "Free Local books, kept on your own computer. A connected Copilot sends what it needs to the AI service.",
+    href: pages.desktop.path,
+    more: "Desktop app",
+    coming: release === null,
+  },
+  {
+    title: "Mobile",
+    text: "Approve, ask and record from your phone.",
+    href: pages.mobile.path,
+    more: "Mobile app",
+    coming: !MOBILE_IN_STORES,
+  },
+];
+
+const limits = [
+  {
+    title: "Connect to your bank",
+    text: "Statements come in as files. There are no bank feeds and no payment-provider connections.",
+  },
+  {
+    title: "File a return",
+    text: "Tax work is exported as files for you to check and submit. Nothing is uploaded to a tax portal.",
+  },
+  {
+    title: "Release a payment on its own",
+    text: "That needs a person, whatever the workspace’s policy says.",
+  },
+];
+
+const schema = [
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    name: SITE_NAME,
+    url: SITE_URL,
+    publisher: { "@id": `${SITE_URL}/#organization` },
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    name: SITE_NAME,
+    url: SITE_URL,
+    description: page.description,
+    applicationCategory: "BusinessApplication",
+    applicationSubCategory: "Accounting software",
+    operatingSystem: release ? "Web, macOS, Windows, Linux" : "Web",
+    publisher: { "@id": `${SITE_URL}/#organization` },
+  },
+];
+---
+
+<Base page={page} schema={schema}>
+  <section class="hero">
+    <div class="wrap split">
+      <div class="hero-copy">
+        <p class="eyebrow rise-fade" style="--i:0">Accounting for firms</p>
+        <h1 class="display hero-title rise">Good decisions start with clear books.</h1>
+        <p class="lede rise-fade" style="--i:1">
+          {SITE_NAME} keeps exact books for every company your firm looks after. Its Copilot prepares
+          the entries. A person approves each one, until you decide otherwise.
+        </p>
+        <div class="actions rise-fade" style="--i:2">
+          <a class="btn btn--primary" href={APP_SIGN_IN_URL}>
+            Create workspace<Icon name="arrow" nudge />
+          </a>
+          <a class="btn btn--quiet" href={pages.firms.path}>For accounting firms</a>
+        </div>
+      </div>
+      <div class="rise-fade" style="--i:3">
+        <ApprovalCard />
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--tinted">
+    <div class="wrap split split--even">
+      <ClientSwitcher />
+      <div class="stack" style="--stack:1.25rem">
+        <h2 class="h2">One sign-in. Every client’s books.</h2>
+        <p class="lede">
+          Each client company has its own workspace, kept apart from the rest. Search for a client,
+          pin the ones you open every day, and find the last few you worked on at the top.
+        </p>
+        <a class="text-link" href={pages.firms.path}>
+          For accounting firms<Icon name="arrow" size={16} nudge />
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <h2 class="h2">The whole picture. Room for the detail.</h2>
+      <div class="grid grid--4 below">
+        {
+          product.map((item) => (
+            <a class="card" href={item.href}>
+              <h3 class="h3">{item.title}</h3>
+              <p>{item.text}</p>
+              <span class="card__more">
+                See more
+                <Icon name="arrow" size={16} nudge />
+              </span>
+            </a>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--ruled">
+    <div class="wrap">
+      <h2 class="h2">Where it runs</h2>
+      <div class="grid grid--3 below">
+        {
+          places.map((place) => (
+            <a class="card" href={place.href}>
+              <div class="card-top">
+                <h3 class="h3">{place.title}</h3>
+                {place.coming && <Coming label="Coming soon" />}
+              </div>
+              <p>{place.text}</p>
+              <span class="card__more">
+                {place.more}
+                <Icon name="arrow" size={16} nudge />
+              </span>
+            </a>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--ruled">
+    <div class="wrap limits">
+      <h2 class="h2">What it won’t do</h2>
+      <dl class="rows">
+        {
+          limits.map((limit) => (
+            <div>
+              <dt class="h3">{limit.title}</dt>
+              <dd>{limit.text}</dd>
+            </div>
+          ))
+        }
+      </dl>
+    </div>
+  </section>
+
+  <CtaBand title="Clear books for every client." />
+</Base>
+
+<style>
+  .hero {
+    padding-block: clamp(3.5rem, 1.5rem + 7vw, 7.5rem) var(--section);
+  }
+
+  .hero-copy > * + * {
+    margin-top: 1.5rem;
+  }
+
+  .hero-copy .actions {
+    margin-top: 2.25rem;
+  }
+
+  .below {
+    margin-top: 2.5rem;
+  }
+
+  .card-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .limits {
+    display: grid;
+    gap: 2.5rem;
+  }
+
+  @media (min-width: 1024px) {
+    .limits {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+      gap: 4rem;
+    }
+  }
+</style>

@@ -3,10 +3,10 @@
 //! declared vs allocated vs residual, each APPLY leg. "Match bank transfer"
 //! routes to the banking lane (lane D — placeholder link).
 
-import React from "react";
+import React, { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   CompletionHero,
@@ -18,9 +18,17 @@ import {
 } from "@finops/ui-native";
 import { radius } from "@finops/design-tokens";
 
-import { stale, workspaceKeys } from "../../lib/query";
+import {
+  CommandSheet,
+  ReasonAndDate,
+  today,
+} from "../../components/command-sheet";
+import { paymentOfSettlement, reversePayment } from "../../lib/changes";
+import { useCan } from "../../lib/items";
+import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { useSalesCommand } from "../sales/parts";
 import { getSettlementDetail, listCommercialContacts } from "./api";
 import { isZeroMoney } from "./model";
 import {
@@ -49,6 +57,40 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
     staleTime: stale.accounts,
     queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
   });
+
+  const queryClient = useQueryClient();
+  const can = useCan();
+  const [reversing, setReversing] = useState(false);
+  const [reason, setReason] = useState("");
+  const [date, setDate] = useState(() => today());
+  const payment = useQuery({
+    queryKey: [
+      ...workspaceKeys.moneySettlement(settlementId, tenant),
+      "payment",
+    ],
+    staleTime: stale.feed,
+    enabled: can("corrections.payment.reverse"),
+    queryFn: ({ signal }) => paymentOfSettlement(settlementId, { signal }),
+  });
+  const reverse = useSalesCommand({
+    prefix: "receipt-reverse",
+    run: (key) =>
+      reversePayment(
+        payment.data!,
+        { reason: reason.trim() || null, accounting_date: date },
+        key,
+      ),
+    fallback: "The payment was not reversed.",
+    success: "Payment reversed",
+    onDone: () => {
+      setReversing(false);
+      return Promise.all([
+        payment.refetch(),
+        invalidateMoneyInWrites(queryClient, tenant),
+      ]);
+    },
+  });
+  const reversed = payment.data?.lifecycle === "REVERSED";
 
   if (detailQuery.isLoading) {
     return (
@@ -101,7 +143,10 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
           </Button>
         }
       >
-        <StatusPill label="Recorded" tone="success" />
+        <StatusPill
+          label={reversed ? "Reversed" : "Recorded"}
+          tone={reversed ? "neutral" : "success"}
+        />
       </CompletionHero>
 
       <DataCard icon="money-in" title="Settlement">
@@ -163,6 +208,35 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
           Open Banking to match this transfer
         </NText>
       </Pressable>
+      {payment.data && !reversed ? (
+        <Button
+          variant="ghost"
+          style={{ alignSelf: "center" }}
+          onPress={() => setReversing(true)}
+        >
+          Reverse this payment
+        </Button>
+      ) : null}
+      <CommandSheet
+        open={reversing}
+        title={`Reverse payment ${settlement.source_ref}`}
+        detail="What it paid becomes owed again."
+        confirm="Reverse payment"
+        destructive
+        command={reverse}
+        onClose={() => setReversing(false)}
+      >
+        {(locked) => (
+          <ReasonAndDate
+            reason={reason}
+            onReason={setReason}
+            date={date}
+            onDate={setDate}
+            locked={locked}
+            optionalReason
+          />
+        )}
+      </CommandSheet>
     </ScreenShell>
   );
 }

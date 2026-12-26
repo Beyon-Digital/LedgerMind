@@ -14,6 +14,38 @@ use crate::finance::identity::types::IdentityError;
 use crate::finance::identity::{ddl, defaults, ids, map_existing_tenant};
 use crate::workspaces::{sql, Preferences};
 
+/// What the person chose when they made this workspace, handed over by the
+/// desktop shell. Read only while the books are not open yet.
+const NAME_ENV: &str = "LEDGERMIND_WORKSPACE_NAME";
+const COUNTRY_ENV: &str = "LEDGERMIND_WORKSPACE_COUNTRY";
+const CURRENCY_ENV: &str = "LEDGERMIND_WORKSPACE_CURRENCY";
+const YEAR_START_ENV: &str = "LEDGERMIND_WORKSPACE_YEAR_START";
+
+/// The setup chosen for new books, if a complete and valid one was given.
+fn chosen(get: impl Fn(&str) -> Option<String>) -> Option<Preferences> {
+    let value = |name: &str| get(name).map(|v| v.trim().to_string());
+    let preferences = Preferences {
+        country: value(COUNTRY_ENV)?,
+        base_currency: value(CURRENCY_ENV)?,
+        fiscal_year_start_month: value(YEAR_START_ENV)?.parse().ok()?,
+        business_type: "service".to_string(),
+    };
+    match preferences.validate() {
+        Ok(()) => Some(preferences),
+        Err(error) => {
+            tracing::warn!(?error, "the workspace setup given at start is not usable");
+            None
+        }
+    }
+}
+
+/// The business's name, which the books carry onto documents.
+fn chosen_name(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    get(NAME_ENV)
+        .map(|name| name.trim().chars().take(80).collect::<String>())
+        .filter(|name| !name.is_empty())
+}
+
 /// Open the books if they are not open and return the legal entity's id.
 pub async fn open(registry: &DbRegistry, tenant_id: Uuid) -> Result<Uuid, IdentityError> {
     let tenant = registry
@@ -33,15 +65,30 @@ pub async fn open(registry: &DbRegistry, tenant_id: Uuid) -> Result<Uuid, Identi
     tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
         .await?;
     tx.execute_unprepared(ddl::TENANT_DDL).await?;
-    // The bootstrap seed schema carries no `workspace_preferences` row. The
-    // desktop workspace is Indian, whose financial year starts in April.
-    tx.execute_unprepared(
+    // The bootstrap seed schema carries no `workspace_preferences` row. With no
+    // setup given (a runtime started by hand) the workspace is Indian, whose
+    // financial year starts in April.
+    let chosen = chosen(|name| std::env::var(name).ok());
+    let first = chosen.clone().unwrap_or_else(|| Preferences {
+        base_currency: "INR".to_string(),
+        country: "IN".to_string(),
+        fiscal_year_start_month: 4,
+        business_type: "service".to_string(),
+    });
+    tx.execute(sql(
         "INSERT INTO workspace_preferences \
          (base_currency,country,fiscal_year_start_month,business_type) \
-         VALUES ('INR','IN',4,'service') ON CONFLICT (singleton) DO NOTHING",
-    )
+         VALUES ($1,$2,$3,$4) ON CONFLICT (singleton) DO NOTHING",
+        vec![
+            first.base_currency.into(),
+            first.country.into(),
+            first.fiscal_year_start_month.into(),
+            first.business_type.into(),
+        ],
+    ))
     .await?;
-    if needs_books(&tx, tenant_id).await? {
+    let needs_books = needs_books(&tx, tenant_id).await?;
+    if needs_books && chosen.is_none() {
         // Earlier versions wrote January without asking. No books depend on it
         // yet; a year the person saved in Settings (version above 0) stays.
         tx.execute_unprepared(
@@ -49,11 +96,25 @@ pub async fn open(registry: &DbRegistry, tenant_id: Uuid) -> Result<Uuid, Identi
              WHERE country = 'IN' AND fiscal_year_start_month = 1 AND version = 0",
         )
         .await?;
-        seed_books(&tx, tenant_id, &name).await?;
+    }
+    // The catalog's own row keeps its name: the next start finds the tenant by it.
+    let business = chosen_name(|name| std::env::var(name).ok()).filter(|_| needs_books);
+    if needs_books {
+        seed_books(&tx, tenant_id, business.as_deref().unwrap_or(&name)).await?;
     }
     tx.commit().await?;
 
     let mapped = map_existing_tenant(registry, tenant_id).await?;
+    if let Some(business) = business {
+        registry
+            .catalog
+            .execute(sql(
+                "UPDATE global_catalog.legal_entity_directory \
+                 SET display_name = $2, updated_at = NOW() WHERE entity_id = $1",
+                vec![mapped.entity_id.into(), business.into()],
+            ))
+            .await?;
+    }
     // Best effort, as for every workspace: the next start tries again.
     if let Err(error) = defaults::apply(registry, tenant_id).await {
         tracing::warn!(%error, "local workspace defaults were not applied");
@@ -123,4 +184,56 @@ async fn seed_books(
     ))
     .await?;
     seed::seed_tenant_context(tx, &profile, &preferences, tenant_id, chrono::Utc::now()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn given(country: &str, currency: &str, month: &str) -> Option<Preferences> {
+        chosen(|name: &str| match name {
+            COUNTRY_ENV => Some(country.to_string()),
+            CURRENCY_ENV => Some(currency.to_string()),
+            YEAR_START_ENV => Some(month.to_string()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_complete_setup_is_used_as_given() {
+        let preferences = given("AU", "AUD", "7").unwrap();
+        assert_eq!(preferences.country, "AU");
+        assert_eq!(preferences.base_currency, "AUD");
+        assert_eq!(preferences.fiscal_year_start_month, 7);
+        // January in India is a choice too, when somebody makes it.
+        assert_eq!(given("IN", "INR", "1").unwrap().fiscal_year_start_month, 1);
+    }
+
+    #[test]
+    fn the_books_take_the_business_name_when_there_is_one() {
+        let named = |name: &str| {
+            let name = name.to_string();
+            chosen_name(move |key| (key == NAME_ENV).then(|| name.clone()))
+        };
+        assert_eq!(named(" Corner shop ").as_deref(), Some("Corner shop"));
+        assert_eq!(named("  "), None);
+        assert_eq!(named(&"x".repeat(90)).unwrap().len(), 80);
+        assert_eq!(chosen_name(|_| None), None);
+    }
+
+    #[test]
+    fn a_partial_or_odd_setup_is_no_setup() {
+        assert!(chosen(|_| None).is_none());
+        for (country, currency, month) in [
+            ("au", "AUD", "7"),
+            ("AU", "XXX", "7"),
+            ("AU", "AUD", "13"),
+            ("AU", "AUD", ""),
+        ] {
+            assert!(
+                given(country, currency, month).is_none(),
+                "{country} {currency} {month}"
+            );
+        }
+    }
 }

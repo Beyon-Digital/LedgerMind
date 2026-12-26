@@ -33,7 +33,9 @@ use crate::finance::copilot::grounding::GroundingError;
 use crate::finance::copilot::readable::{
     undo_sentence, AccountLine, Accounts, Change, ReadableChange, Tax,
 };
-use crate::finance::quick_entry::{self, CategorizeSpec, ExpenseSpec, OP_CATEGORIZE, OP_EXPENSE};
+use crate::finance::quick_entry::{
+    self, CategorizeSpec, ExpenseSpec, PurchaseFacts, OP_CATEGORIZE, OP_EXPENSE,
+};
 use crate::finance::reconciliation::service::{categorized, rows as recon_rows};
 use crate::render::format_money;
 
@@ -412,6 +414,7 @@ fn expense_spec(payload: &Value, book_id: Uuid, currency: String) -> Option<Expe
         account_id: id("account_id")?,
         vendor_party_id: None,
         tax_code: None,
+        purchase: PurchaseFacts::default(),
         reference: payload
             .get("reference")
             .and_then(Value::as_str)
@@ -593,10 +596,12 @@ fn categorize_spec(payload: &Value, book_id: Uuid) -> Option<CategorizeSpec> {
         account_id: Some(id("account_id")?),
         party_id: None,
         tax_code: None,
+        purchase: PurchaseFacts::default(),
         memo: payload.get("memo")?.as_str()?.to_string(),
         accounting_date: None,
         match_journal_id: None,
         confirm_separate_entry: false,
+        payment_run_line_id: None,
     })
 }
 

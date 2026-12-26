@@ -27,6 +27,7 @@ import {
   haptic,
   useTheme,
   type ApprovalDecision,
+  slopFor,
 } from "@finops/ui-native";
 import { radius } from "@finops/design-tokens";
 import {
@@ -57,7 +58,9 @@ import type {
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/workspace";
 import { askRecordFromParams } from "../../lib/ask-context";
-import { pickDocument, uploadDocument } from "../../lib/documents";
+import { askError } from "../../lib/ai-credits";
+import { uploadDocument } from "../../lib/documents";
+import { useDocumentSource } from "../../components/document-source";
 import { queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { chooseChat, useChatChoice } from "../../lib/chat-choice";
@@ -339,9 +342,12 @@ export function CopilotScreen(): React.JSX.Element {
   >([]);
   const [attaching, setAttaching] = useState(false);
 
-  /** AIUX composerAttach — pick + upload, chip shown as context until sent. */
+  const source = useDocumentSource("Attach");
+
+  /** AIUX composerAttach — a photo, a library image or a file, uploaded and
+   * shown as a chip until sent. */
   const attach = async () => {
-    const picked = await pickDocument();
+    const picked = await source.choose();
     if (!picked) return;
     setAttaching(true);
     setSendError("");
@@ -409,7 +415,7 @@ export function CopilotScreen(): React.JSX.Element {
         setActiveId(result.conversation.id);
         setPendingRunId(null);
       },
-      onError: (error) => setSendError(queryError(error)),
+      onError: (error) => setSendError(askError(error)),
     });
   };
   const sendNow = (text: string) => {
@@ -443,7 +449,7 @@ export function CopilotScreen(): React.JSX.Element {
           });
           setPendingRunId(started.id);
         })
-        .catch((error) => setSendError(queryError(error)));
+        .catch((error) => setSendError(askError(error)));
     if (selectedId) {
       void send
         .sendMode(message, mode, {
@@ -452,7 +458,7 @@ export function CopilotScreen(): React.JSX.Element {
           context_refs,
         })
         .then(({ run: started }) => setPendingRunId(started.id))
-        .catch((error) => setSendError(queryError(error)));
+        .catch((error) => setSendError(askError(error)));
       return;
     }
     // No conversation yet — start one so prompt chips / send work from the
@@ -463,7 +469,7 @@ export function CopilotScreen(): React.JSX.Element {
         setPendingRunId(null);
         void deliver(result.conversation.id);
       },
-      onError: (error) => setSendError(queryError(error)),
+      onError: (error) => setSendError(askError(error)),
     });
   };
 
@@ -494,7 +500,7 @@ export function CopilotScreen(): React.JSX.Element {
         setRetries((previous) => ({ ...previous, [runId]: started.id }));
         if (openId.current === conversationId) setPendingRunId(started.id);
       })
-      .catch((error) => setSendError(queryError(error)))
+      .catch((error) => setSendError(askError(error)))
       .finally(() => {
         retryInFlight.current = false;
         setRetrying(false);
@@ -767,6 +773,9 @@ export function CopilotScreen(): React.JSX.Element {
             </NText>
             {liveRunId ? (
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Stop this answer"
+                hitSlop={16}
                 onPress={() => cancelRun.mutate()}
                 disabled={cancelRun.isPending}
               >
@@ -796,7 +805,7 @@ export function CopilotScreen(): React.JSX.Element {
         {stream.error ? (
           <EmptyState
             icon="refresh"
-            title="Live updates paused"
+            title="Updates paused"
             body="The event stream dropped; results still appear once the run settles."
           />
         ) : null}
@@ -851,6 +860,7 @@ export function CopilotScreen(): React.JSX.Element {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Remove ${contextRecord.label} from this question`}
+            hitSlop={slopFor(32)}
             onPress={() =>
               setRemovedContext(`${contextRecord.kind}:${contextRecord.id}`)
             }
@@ -890,6 +900,7 @@ export function CopilotScreen(): React.JSX.Element {
               key={a.id}
               accessibilityRole="button"
               accessibilityLabel={`Remove ${a.name}`}
+              hitSlop={slopFor(32)}
               onPress={() =>
                 setAttachments((prev) => prev.filter((x) => x.id !== a.id))
               }
@@ -970,6 +981,7 @@ export function CopilotScreen(): React.JSX.Element {
         }
         prompts={PROMPTS}
       />
+      {source.sheet}
     </ScreenShell>
   );
 }

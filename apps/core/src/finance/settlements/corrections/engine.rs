@@ -40,6 +40,7 @@ use crate::finance::settlements::payments::{self, PaymentOutcome};
 use crate::finance::settlements::rows;
 use crate::finance::settlements::rowutil as ru;
 use crate::finance::settlements::types::*;
+use crate::finance::settlements::withholding::{self, WithholdingInput};
 
 // ---------------------------------------------------------------------------
 // shared lookups (copied private from C05's payments.rs — this subtree may
@@ -912,6 +913,8 @@ async fn ap_vendor_refund(
         beneficiary_revision: None,
         linked_payment_id: Some(original.payment_id),
         intent_id: None,
+        paid_by: None,
+        paid_reference: None,
         journal_id: Some(journal_id),
         unapplied_amount: Decimal::ZERO,
         lifecycle: PaymentLifecycle::Recorded,
@@ -1011,6 +1014,9 @@ async fn reverse_payment_core(
     original: &PaymentRecord,
     spec: &PaymentReverseSpec,
 ) -> Result<ReversalCore, SettlementError> {
+    // Tax a bill still uses keeps its advance in place.
+    withholding::refuse_if_consumed(tx, &original.entity_id, &original.payment_id).await?;
+
     // Reopen the exact applied balances — lane `allocations::reverse`
     // per standing allocation under §11.3 stable order.
     let (reversed, _residual_after) = reverse_standing_allocations(
@@ -1038,6 +1044,7 @@ async fn reverse_payment_core(
     .await?;
     let mirror_journal_id =
         post_money_mirror(tx, inv, original, residual, spec.accounting_date).await?;
+    withholding::on_reversed(tx, ctx, inv, original, &spec.accounting_date).await?;
 
     // The reversals already bumped row_version/event_seq — the close
     // must CAS against the row as it now stands.
@@ -1136,8 +1143,14 @@ pub async fn correct_payment(
     ctx: &ResolvedExecutionContext,
     inv: &Invocation,
     spec: &PaymentCorrectSpec,
+    corrected_withholding: Option<&Option<WithholdingInput>>,
 ) -> Result<PaymentOutcome, SettlementError> {
     let entity = ctx.entity_id();
+    // Said nothing about the tax: the corrected record carries it forward.
+    let tax = match corrected_withholding {
+        Some(stated) => stated.clone(),
+        None => withholding::carried(tx, &spec.original_payment_id).await?,
+    };
     if spec.reason.trim().is_empty() {
         return Err(SettlementError::forbidden("reason_required"));
     }
@@ -1185,7 +1198,8 @@ pub async fn correct_payment(
         beneficiary_id: spec.corrected_beneficiary_id.or(original.beneficiary_id),
         targets: spec.corrected_targets.clone(),
     };
-    let corrected = payments::record(tx, ctx, inv, original.kind, &corrected_spec).await?;
+    let corrected =
+        withholding::record(tx, ctx, inv, original.kind, &corrected_spec, tax.as_ref()).await?;
 
     cor_rows::append_event(
         tx,

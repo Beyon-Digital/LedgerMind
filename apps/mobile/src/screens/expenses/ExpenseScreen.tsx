@@ -1,43 +1,43 @@
-import React, { useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-
+import { taxV2Api, type MediaObject } from "@finops/api-client";
 import {
   Button,
   CardShell,
   ErrorState,
   FormField,
   NText,
-  Segmented,
-  Surface,
+  Notice,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
-import { pickDocument, uploadDocument } from "../../lib/documents";
-import { usePrimaryBook } from "../../lib/finance";
+import { DateField } from "../../components/date-field";
+import { useDocumentSource } from "../../components/document-source";
+import { EmployeePicker } from "../../components/employee-picker";
+import { ScreenShell } from "../../components/shell";
+import { useEntryKey } from "../../lib/attempt-key";
+import { uploadDocument, type PickedDocument } from "../../lib/documents";
+import { recorded, usePrimaryBook } from "../../lib/finance";
+import { useIndia } from "../../lib/india-tax";
 import {
+  extractMediaText,
   moneyOutReads,
   registerClaim,
-  submissionKey,
   submitClaim,
-  type ClaimLineInput,
   type ClaimReceiptInput,
 } from "../../lib/money-out";
+import { claimRefusal } from "../../lib/purchase-facts";
 import { stale, workspaceKeys } from "../../lib/query";
+import { fillSupplier, receiptFacts } from "../../lib/receipt-facts";
 import { useActiveTenant } from "../../lib/ui-hooks";
-import { ScreenShell } from "../../components/shell";
-import { expenseCategoryIcon } from "../../lib/row-icons";
-
-const CATEGORIES = ["TRAVEL", "MEALS", "SUPPLIES", "SOFTWARE", "OTHER"];
-
-interface DraftLine {
-  description: string;
-  expense_date: string;
-  category: string;
-  paid_by: "PERSONAL" | "COMPANY_CARD";
-  amount: string;
-}
+import {
+  ClaimLineCard,
+  lineAmount,
+  newLine,
+  type ClaimLine,
+} from "./ClaimLineCard";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -50,6 +50,7 @@ export function ExpenseScreen(): React.JSX.Element {
   const router = useRouter();
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
+  const india = useIndia() === true;
   const entity = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "money-out", "entity"],
     queryFn: () => moneyOutReads.entityProfile(),
@@ -61,114 +62,180 @@ export function ExpenseScreen(): React.JSX.Element {
     staleTime: stale.accounts,
     retry: false,
   });
-  // Contract gap: no v2 read lists PAYEE-role parties (the employee
-  // directory), so the claimant field is a free-text party id for now.
+  // A receipt may carry our own GSTIN beside the supplier's.
+  const registrations = useQuery({
+    queryKey: [...workspaceKeys.taxRegistrations(tenant), "active"],
+    staleTime: stale.accounts,
+    enabled: india,
+    queryFn: ({ signal }) => taxV2Api.registrations({}, { signal }),
+  });
   const [employeePartyId, setEmployeePartyId] = useState("");
   const [claimReference, setClaimReference] = useState(
     `EXP-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
   );
   const [reportDate, setReportDate] = useState(today());
   const [memo, setMemo] = useState("");
-  const [lines, setLines] = useState<DraftLine[]>([
-    {
-      description: "",
-      expense_date: today(),
-      category: "TRAVEL",
-      paid_by: "PERSONAL",
-      amount: "",
-    },
+  const nextId = useRef(1);
+  const [lines, setLines] = useState<ClaimLine[]>(() => [
+    newLine(0, today(), "TRAVEL"),
   ]);
-  const [receiptName, setReceiptName] = useState("");
+  /** The lines whose GST has been shown as it will be sent. */
+  const [shown, setShown] = useState<Record<number, boolean>>({});
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const pickedRef = React.useRef<{
-    uri: string;
-    name: string;
-    mimeType?: string;
-  } | null>(null);
+  const [problem, setProblem] = useState("");
 
   const currency = entity.data?.functional_currency ?? "INR";
-  const lineComplete = (line: DraftLine) =>
-    line.description.trim().length > 0 && line.amount.trim().length > 0;
+  const missing: string[] = [];
+  if (!employeePartyId.trim()) missing.push("claimant");
+  lines.forEach((line, i) => {
+    const parts = [
+      line.description.trim() ? null : "description",
+      lineAmount(line) ? null : "amount",
+    ].filter(Boolean);
+    if (parts.length) missing.push(`line ${i + 1} ${parts.join(" and ")}`);
+  });
   const canSubmit =
     !!book.data &&
-    employeePartyId.trim().length > 0 &&
-    lines.every(lineComplete) &&
+    missing.length === 0 &&
+    lines.every((line) => shown[line.id]) &&
     !busy;
-  const missing: string[] = [];
-  if (!employeePartyId.trim()) missing.push("claimant party id");
-  lines.forEach((line, i) => {
-    if (!lineComplete(line)) {
-      const parts = [
-        !line.description.trim() ? "description" : null,
-        !line.amount.trim() ? "amount" : null,
-      ].filter(Boolean);
-      missing.push(`line ${i + 1} ${parts.join(" and ")}`);
-    }
-  });
 
-  const setLine = (index: number, patch: Partial<DraftLine>) =>
+  const setLine = (id: number, patch: Partial<ClaimLine>) =>
     setLines((prev) =>
-      prev.map((line, i) => (i === index ? { ...line, ...patch } : line)),
+      prev.map((line) => (line.id === id ? { ...line, ...patch } : line)),
     );
+  const setLineShown = useCallback(
+    (id: number, now: boolean) =>
+      setShown((prev) => (prev[id] === now ? prev : { ...prev, [id]: now })),
+    [],
+  );
 
-  const attachReceipt = async () => {
-    const picked = await pickDocument();
-    if (!picked) return;
-    pickedRef.current = picked;
-    setReceiptName(picked.name);
+  // One upload for each receipt, however often it is read or sent.
+  const uploads = useRef(new Map<PickedDocument, Promise<MediaObject>>());
+  const upload = (file: PickedDocument): Promise<MediaObject> => {
+    const under = uploads.current.get(file);
+    if (under) return under;
+    const next = uploadDocument(file).catch((error: unknown) => {
+      uploads.current.delete(file);
+      throw error;
+    });
+    uploads.current.set(file, next);
+    return next;
   };
 
+  const source = useDocumentSource("Receipt");
+  const addReceipt = async (id: number) => {
+    const receipt = await source.choose();
+    if (!receipt) return;
+    setLine(id, { receipt, reading: true });
+    let read = {};
+    try {
+      const media = await upload(receipt);
+      const { text } = await extractMediaText(media.id);
+      read = receiptFacts(text, {
+        own: (registrations.data?.registrations ?? []).map(
+          (each) => each.registration_number,
+        ),
+        by: reportDate,
+      });
+    } catch {
+      // Nothing could be read off it: it is still the receipt, and the person
+      // types what it says. Sending the claim uploads it if this did not.
+    }
+    setLines((prev) =>
+      prev.map((line) =>
+        line.id !== id || line.receipt !== receipt
+          ? line
+          : {
+              ...line,
+              reading: false,
+              read,
+              bought: {
+                ...line.bought,
+                supplier: fillSupplier(line.bought.supplier!, read, line.read),
+              },
+            },
+      ),
+    );
+  };
+
+  const receiptOf = async (
+    line: ClaimLine,
+    index: number,
+  ): Promise<ClaimReceiptInput[]> => {
+    if (!line.receipt) return [];
+    const media = await upload(line.receipt);
+    // Only what was on screen: without a tax code its supplier was not.
+    const supplier = line.bought.taxCode ? line.bought.supplier : undefined;
+    return [
+      {
+        line_ordinal: index + 1,
+        media_object_id: media.id,
+        checksum_sha256: media.checksum_sha256,
+        receipt_number: supplier?.number.trim() || undefined,
+        issued_date: supplier?.date || line.expense_date,
+      },
+    ];
+  };
+
+  const entry = useEntryKey("expense-claim");
+  const saved = useRef<{ content: string; claimId: string } | null>(null);
   const submit = async () => {
     if (!book.data) return;
     setBusy(true);
-    setNotice("");
+    setProblem("");
     try {
-      let receipts: ClaimReceiptInput[] = [];
-      if (pickedRef.current) {
-        const media = await uploadDocument(pickedRef.current);
-        receipts = [
-          {
-            media_object_id: media.id,
-            checksum_sha256: media.checksum_sha256,
-            issued_date: reportDate,
-          },
-        ];
+      const receipts = (await Promise.all(lines.map(receiptOf))).flat();
+      const spec = {
+        employee_party_id: employeePartyId.trim(),
+        book_id: book.data,
+        claim_reference: claimReference.trim(),
+        report_date: reportDate,
+        currency,
+        memo: memo || null,
+        lines: lines.map((line) => ({
+          description: line.description,
+          expense_date: line.expense_date,
+          category: line.category,
+          paid_by: line.paid_by,
+          amount: line.amount.trim(),
+          bought: line.bought,
+        })),
+        receipts,
+      };
+      // Registered but not submitted yet: only the second step is left.
+      const content = JSON.stringify(spec);
+      if (saved.current?.content !== content) {
+        const registered = recorded(
+          await registerClaim(spec, entry.key("register")),
+        );
+        entry.settle(undefined, "register");
+        const claimId = (
+          registered.receipt.result as { claim?: { claim_id?: string } } | null
+        )?.claim?.claim_id;
+        if (!claimId)
+          throw new Error("The claim was saved. Find it in Expenses.");
+        saved.current = { content, claimId };
       }
-      const claimLines: ClaimLineInput[] = lines.map((line) => ({
-        description: line.description,
-        expense_date: line.expense_date,
-        category: line.category,
-        paid_by: line.paid_by,
-        amount: line.amount,
-      }));
-      const registered = await registerClaim(
-        {
-          employee_party_id: employeePartyId.trim(),
-          book_id: book.data,
-          claim_reference: claimReference.trim(),
-          report_date: reportDate,
-          currency,
-          memo: memo || null,
-          lines: claimLines,
-          receipts,
-        },
-        submissionKey("expenses.claim.register", { ref: claimReference }),
+      const { claimId } = saved.current!;
+      recorded(
+        await submitClaim(
+          claimId,
+          policy.data?.name ?? "DEFAULT",
+          reportDate,
+          entry.key("submit"),
+        ),
       );
-      const claim =
-        (registered.receipt.result as { claim?: { claim_id?: string } })
-          ?.claim ?? {};
-      const claimId = claim.claim_id ?? "";
-      if (!claimId) throw new Error("Claim registered without an id");
-      await submitClaim(
-        claimId,
-        policy.data?.name ?? "DEFAULT",
-        reportDate,
-        submissionKey("expenses.claim.submit", { claimId }),
-      );
-      router.push(`/tools/expense/${claimId}/submitted` as never);
+      entry.settle(undefined, "submit");
+      saved.current = null;
+      router.replace(`/tools/expense/${claimId}/submitted` as never);
     } catch (reason) {
-      setNotice(reason instanceof Error ? reason.message : "Submit failed.");
+      entry.settle(reason, "register");
+      entry.settle(reason, "submit");
+      setProblem(
+        claimRefusal(reason) ??
+          (reason instanceof Error ? reason.message : "It was not submitted."),
+      );
     } finally {
       setBusy(false);
     }
@@ -184,46 +251,34 @@ export function ExpenseScreen(): React.JSX.Element {
         onPress: () => router.push("/purchases/expenses/new" as never),
       }}
     >
-      {notice ? (
-        <Surface tone="secondary" bordered={false} style={{ padding: 12 }}>
-          <NText variant="small" color={colors.textPrimary}>
-            {notice}
-          </NText>
-        </Surface>
-      ) : null}
       {!book.data ? (
-        <ErrorState
-          title="No primary book"
-          body="This workspace has no accounting book bound yet — expenses can't be recorded until provisioning finishes."
-        />
+        <ErrorState title="No primary book" />
       ) : (
         <>
-          <CardShell
-            icon="expenses"
-            title="The claim"
-            subtitle={`Amounts in ${currency}`}
-          >
-            <FormField
-              label="Claimant"
-              hint="The employee's party id — the directory read is a pending contract gap"
-            >
-              <TextField
+          <CardShell icon="expenses" title="The claim">
+            <FormField label="Claimant">
+              <EmployeePicker
                 value={employeePartyId}
-                placeholder="Party id of the employee (PAYEE role)"
-                onChangeText={setEmployeePartyId}
+                onChange={setEmployeePartyId}
               />
             </FormField>
             <FormField label="Claim reference">
               <TextField
+                accessibilityLabel="Claim reference"
                 value={claimReference}
                 onChangeText={setClaimReference}
               />
             </FormField>
-            <FormField label="Report date" hint="YYYY-MM-DD">
-              <TextField value={reportDate} onChangeText={setReportDate} />
+            <FormField label="Report date">
+              <DateField
+                label="Report date"
+                value={reportDate}
+                onChange={setReportDate}
+              />
             </FormField>
             <FormField label="Memo">
               <TextField
+                accessibilityLabel="Memo"
                 value={memo}
                 placeholder="What is this claim for?"
                 onChangeText={setMemo}
@@ -231,132 +286,57 @@ export function ExpenseScreen(): React.JSX.Element {
             </FormField>
           </CardShell>
           {lines.map((line, index) => (
-            <CardShell icon="receipt" key={index} title={`Line ${index + 1}`}>
-              <FormField label="Description">
-                <TextField
-                  value={line.description}
-                  placeholder="Taxi to client site"
-                  onChangeText={(text) => setLine(index, { description: text })}
-                />
-              </FormField>
-              <FormField label="Date" hint="YYYY-MM-DD">
-                <TextField
-                  value={line.expense_date}
-                  onChangeText={(text) =>
-                    setLine(index, { expense_date: text })
-                  }
-                />
-              </FormField>
-              <FormField label="Category">
-                <Segmented
-                  options={CATEGORIES.map((category) => ({
-                    value: category,
-                    label: category.charAt(0) + category.slice(1).toLowerCase(),
-                    icon: expenseCategoryIcon(category),
-                  }))}
-                  value={line.category}
-                  onChange={(value) => setLine(index, { category: value })}
-                />
-              </FormField>
-              <FormField label="Paid by">
-                <Segmented
-                  options={[
-                    { value: "PERSONAL", label: "Personal", icon: "wallet" },
-                    {
-                      value: "COMPANY_CARD",
-                      label: "Company card",
-                      icon: "payments",
-                    },
-                  ]}
-                  value={line.paid_by}
-                  onChange={(value) =>
-                    setLine(index, { paid_by: value as DraftLine["paid_by"] })
-                  }
-                />
-              </FormField>
-              <FormField label={`Amount (${currency})`}>
-                <TextField
-                  value={line.amount}
-                  placeholder="0.00"
-                  keyboardType="decimal-pad"
-                  onChangeText={(text) => setLine(index, { amount: text })}
-                />
-              </FormField>
-              {lines.length > 1 ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onPress={() =>
-                    setLines((prev) => prev.filter((_, i) => i !== index))
-                  }
-                >
-                  Remove line
-                </Button>
-              ) : null}
-            </CardShell>
+            <ClaimLineCard
+              key={line.id}
+              line={line}
+              title={`Line ${index + 1}`}
+              currency={currency}
+              claimantId={employeePartyId.trim()}
+              reportDate={reportDate}
+              disabled={busy}
+              onChange={(patch) => setLine(line.id, patch)}
+              onReceipt={() => void addReceipt(line.id)}
+              onRemove={
+                lines.length > 1
+                  ? () =>
+                      setLines((prev) =>
+                        prev.filter((each) => each.id !== line.id),
+                      )
+                  : undefined
+              }
+              onShown={setLineShown}
+            />
           ))}
           <Button
             variant="secondary"
             icon="plus"
-            onPress={() =>
-              setLines((prev) => [
-                ...prev,
-                {
-                  description: "",
-                  expense_date: today(),
-                  category: "OTHER",
-                  paid_by: "PERSONAL",
-                  amount: "",
-                },
-              ])
-            }
             block
+            disabled={busy}
+            onPress={() => {
+              const id = nextId.current++;
+              setLines((prev) => [...prev, newLine(id, today())]);
+            }}
           >
             Add a line
           </Button>
-          <CardShell
-            icon="attachment"
-            title="Receipt"
-            subtitle="Optional — attaches the upload to the claim"
+          {problem ? <Notice tone="danger">{problem}</Notice> : null}
+          <Button
+            block
+            size="lg"
+            loading={busy}
+            disabled={!canSubmit}
+            onPress={() => void submit()}
           >
-            <Button
-              variant="secondary"
-              icon="upload"
-              onPress={() => void attachReceipt()}
-              block
-            >
-              {receiptName || "Pick a receipt"}
-            </Button>
-          </CardShell>
-          <CardShell
-            icon="check"
-            title="Review"
-            subtitle={`Recording to book ${book.data.slice(0, 8)}…`}
-          >
-            <NText variant="small" color={colors.textSecondary}>
-              The claim registers as a draft, then submits for policy check —
-              nothing posts to the books here.
+            Submit expense
+          </Button>
+          {!busy && missing.length > 0 ? (
+            <NText variant="caption" color={colors.warningDefault}>
+              Still needed: {missing.join("; ")}
             </NText>
-            <Button
-              onPress={() => void submit()}
-              loading={busy}
-              disabled={!canSubmit}
-              block
-            >
-              Submit expense
-            </Button>
-            {!canSubmit && !busy && missing.length > 0 ? (
-              <NText variant="caption" color={colors.warningDefault}>
-                Still needed: {missing.join("; ")}
-              </NText>
-            ) : null}
-            <NText variant="caption" color={colors.textTertiary}>
-              Entity {entity.data?.display_name ?? "…"} · policy{" "}
-              {policy.data?.name ?? "DEFAULT"} checks the claim on submit
-            </NText>
-          </CardShell>
+          ) : null}
         </>
       )}
+      {source.sheet}
     </ScreenShell>
   );
 }

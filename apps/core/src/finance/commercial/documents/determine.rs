@@ -511,6 +511,13 @@ pub struct LineFacts<'a> {
     pub party: &'a PartyFacts,
     pub item: Option<&'a ItemFacts>,
     pub place_override: Option<&'a PosOverride>,
+    /// A person's answer to whether reverse charge applies (requirement 4.7 of
+    /// `india-tax-depth`). It replaces the pack rules' answer, and only for a
+    /// version that lists such rules.
+    pub reverse_charge: Option<bool>,
+    /// The scheme the workspace is taxed under on the date, as a supplier:
+    /// `regular` or `composition`. Read on sales only.
+    pub home_scheme: &'a str,
     /// The date determination runs for, `YYYY-MM-DD` (requirement 1.8).
     pub tax_date: &'a str,
 }
@@ -589,13 +596,13 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
     );
     // A version that lists reverse-charge rules says whether the supply is on
     // reverse charge (requirement 4.7 of `india-tax-depth`), and its outward
-    // codes are limited by the workspace's scheme: every workspace is
-    // regular, because no registration can record another yet. A version
-    // that lists none is asked neither, so it resolves as it always did.
+    // codes are limited by the workspace's scheme on the date. A version that
+    // lists none is asked neither, so it resolves as it always did.
     let depth = resolver
         .descriptor_for(&registration.id)
         .is_some_and(|d| d.declared_rcm_rules().is_some());
-    let reverse_charge = resolver.descriptor_for(&registration.id).and_then(|d| {
+    let stated = facts.reverse_charge.filter(|_| depth);
+    let by_rule = resolver.descriptor_for(&registration.id).and_then(|d| {
         rcm::reverse_charge(
             d.declared_rcm_rules(),
             &RcmFacts {
@@ -609,8 +616,9 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
             },
         )
     });
+    let reverse_charge = stated.or(by_rule);
     let home_scheme =
-        (depth && facts.direction == TaxDirection::Output).then(|| "regular".to_string());
+        (depth && facts.direction == TaxDirection::Output).then(|| facts.home_scheme.to_string());
     let request = ResolveRequest {
         registration_id: None,
         jurisdiction: None,
@@ -653,6 +661,11 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
         if depth {
             map.insert("reverse_charge".into(), json!(reverse_charge));
             map.insert("home_scheme".into(), json!(home_scheme));
+        }
+        if stated.is_some() {
+            // The rule's own answer stays readable beside the person's.
+            map.insert("reverse_charge_source".into(), json!("person"));
+            map.insert("reverse_charge_by_rule".into(), json!(by_rule));
         }
         map.insert(
             "place_of_supply".into(),
@@ -928,7 +941,7 @@ mod tests {
     const REG_ID: &str = "11111111-1111-1111-1111-111111111111";
     const OTHER_REG_ID: &str = "22222222-2222-2222-2222-222222222222";
 
-    /// The bundled `in-gst 2026.3.0` descriptor (input roles, slab category
+    /// The bundled `in-gst 2026.4.0` descriptor (input roles, slab category
     /// rules and the reverse-charge and composition data).
     fn bundled_india() -> PackDescriptor {
         crate::tax::pack::builtin_packs()
@@ -961,10 +974,13 @@ mod tests {
             pack_version: pack.version.clone(),
             jurisdiction: "IN".to_string(),
             registration_number: number.to_string(),
+            code_suffix: String::new(),
+            is_default: true,
             account_map: HashMap::new(),
             is_active: true,
             display_name: None,
             registration_label: None,
+            pack_type: None,
             active_code_count: 0,
             enabled_at: "2026-11-19T00:00:00+00:00".to_string(),
             disabled_at: None,
@@ -1041,6 +1057,8 @@ mod tests {
                 party,
                 item,
                 place_override,
+                reverse_charge: None,
+                home_scheme: "regular",
                 tax_date,
             },
         )
@@ -1700,7 +1718,7 @@ mod tests {
         let pack = bundled_india();
         validate_pack(&pack).unwrap();
         assert!(crate::tax::pack::declares_rate_selection(&pack));
-        assert_eq!(pack.version, "2026.3.0");
+        assert_eq!(pack.version, "2026.4.0");
         let roles: Vec<&str> = pack.account_roles.iter().map(|r| r.role.as_str()).collect();
         assert!(["CGST_INPUT", "SGST_INPUT", "IGST_INPUT"]
             .iter()
@@ -2052,7 +2070,7 @@ mod tests {
         assert_eq!(inter.outcome.code(), Some("IGST18"));
         // The record keeps the facts, the registration and the date.
         assert_eq!(inter.record["registration_id"], json!(REG_ID));
-        assert_eq!(inter.record["pack_version"], json!("2026.3.0"));
+        assert_eq!(inter.record["pack_version"], json!("2026.4.0"));
         assert_eq!(inter.record["tax_date"], json!("2026-11-19"));
         assert_eq!(inter.record["item_category"], json!("gst-18"));
         assert_eq!(inter.record["place_of_supply"]["source"], json!("gstin"));

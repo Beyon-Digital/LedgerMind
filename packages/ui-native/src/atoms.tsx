@@ -42,6 +42,7 @@ import {
 } from "./motion";
 import { SuccessMark } from "./success-mark";
 import { useTheme } from "./theme";
+import { slopFor, useFieldName, useLargeText } from "./access";
 
 /** A slightly darker shade of a hex colour; anything else is returned as is. */
 function darken(color: string, amount: number): string {
@@ -134,6 +135,7 @@ export function NIcon({
 
 export interface NTextProps extends React.ComponentProps<typeof RNText> {
   variant?: Variant;
+  /** A colour, or one of the theme's quieter text colours by name. */
   color?: string;
 }
 
@@ -141,16 +143,23 @@ export function NText({
   variant = "body",
   color,
   style,
+  numberOfLines,
   ...props
 }: NTextProps): React.JSX.Element {
   const { colors, typography } = useTheme();
+  const large = useLargeText();
   const token = typography[variant];
   const themed: TextStyle = {
     fontSize: token.fontSize,
     lineHeight: token.lineHeight,
     fontWeight: token.fontWeight as TextStyle["fontWeight"],
     letterSpacing: token.letterSpacing ?? 0,
-    color: color ?? colors.textPrimary,
+    color:
+      color === "secondary"
+        ? colors.textSecondary
+        : color === "tertiary"
+          ? colors.textTertiary
+          : (color ?? colors.textPrimary),
     fontVariant: ["tabular-nums"],
   };
   // Text follows the system size up to double; headlines, already large, stop
@@ -158,6 +167,13 @@ export function NText({
   return (
     <RNText
       maxFontSizeMultiplier={token.fontSize >= 20 ? 1.4 : 2}
+      // Larger text needs more lines for the same words. A figure that shrinks
+      // to its one line is left to do that.
+      numberOfLines={
+        numberOfLines && large && !props.adjustsFontSizeToFit
+          ? numberOfLines * 2 + 1
+          : numberOfLines
+      }
       style={[themed, style]}
       {...props}
     />
@@ -184,7 +200,17 @@ export function MoneyText({
       ? amount.replace(/^-(?=0+(\.0+)?$)/, "")
       : formatMoney(amount, currency);
   return (
-    <NText variant={variant} color={color} style={style} {...props}>
+    // One line, whole: a figure too long for its place gets smaller. It is
+    // never wrapped between its digits and never cut.
+    <NText
+      variant={variant}
+      color={color}
+      style={[{ flexShrink: 1 }, style]}
+      numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.5}
+      {...props}
+    >
       {display}
     </NText>
   );
@@ -289,6 +315,7 @@ export function Button({
         busy: loading,
       }}
       disabled={isDisabled || succeeded}
+      hitSlop={slopFor(heights[size])}
       onLayout={handleLayout}
       style={({ pressed }) => [
         styles.button,
@@ -374,7 +401,9 @@ export function IconButton({
   return (
     <PressableScale
       accessibilityRole="button"
+      accessibilityState={{ disabled: Boolean(disabled) }}
       disabled={disabled}
+      hitSlop={slopFor(size, size)}
       style={[
         {
           width: size,
@@ -410,8 +439,12 @@ export function TextField({
   ...props
 }: NTextFieldProps): React.JSX.Element {
   const { colors, typography } = useTheme();
+  const field = useFieldName();
   return (
     <RNTextInput
+      accessibilityLabel={field?.label}
+      accessibilityHint={field?.hint}
+      maxFontSizeMultiplier={2}
       placeholderTextColor={colors.textTertiary}
       style={[
         styles.field,
@@ -422,9 +455,7 @@ export function TextField({
           color: colors.textPrimary,
           fontSize: typography.body.fontSize,
           // A line height pushes a single-line iOS input's text below centre.
-          lineHeight: props.multiline
-            ? typography.body.lineHeight
-            : undefined,
+          lineHeight: props.multiline ? typography.body.lineHeight : undefined,
         },
         style,
       ]}
@@ -441,6 +472,9 @@ export function SearchField(props: NTextFieldProps): React.JSX.Element {
     >
       <NIcon name="search" size={16} color={colors.textTertiary} />
       <RNTextInput
+        accessibilityRole="search"
+        accessibilityLabel={props.placeholder ?? "Search"}
+        maxFontSizeMultiplier={2}
         placeholderTextColor={colors.textTertiary}
         style={[
           styles.searchInput,
@@ -524,66 +558,6 @@ export function Avatar({
   );
 }
 
-/** Width the thumb travels: track 44, minus the 2px border and 1px padding on
- * both sides, minus the 18px thumb. */
-const SWITCH_TRAVEL = 20;
-
-export function NSwitch({
-  value,
-  onValueChange,
-}: {
-  value: boolean;
-  onValueChange: (next: boolean) => void;
-}): React.JSX.Element {
-  const { colors } = useTheme();
-  const reduced = useReducedMotion();
-  const thumbX = useSharedValue(value ? SWITCH_TRAVEL : 0);
-  useEffect(() => {
-    thumbX.value = springTo(value ? SWITCH_TRAVEL : 0, "lively", reduced);
-  }, [value, reduced, thumbX]);
-  const thumbMotion = useAnimatedStyle(() => ({
-    transform: [{ translateX: thumbX.value }],
-  }));
-  /** The off track is outlined in the tertiary text colour and the thumb takes
-   * it too, so both clear 3:1 against the page in either theme; the specification's
-   * border tones are decorative and do not. The thumb's side carries the state
-   * as well as the colours. */
-  const track = value ? colors.accentDefault : colors.textTertiary;
-  return (
-    <Pressable
-      accessibilityRole="switch"
-      accessibilityState={{ checked: value }}
-      onPress={() => {
-        haptic.selection();
-        onValueChange(!value);
-      }}
-      style={{
-        width: 44,
-        height: 26,
-        borderRadius: radiusTokens.full,
-        borderWidth: 2,
-        borderColor: track,
-        backgroundColor: value ? colors.accentDefault : colors.surfaceSecondary,
-        padding: 1,
-        justifyContent: "center",
-      }}
-    >
-      <Animated.View
-        style={[
-          {
-            width: 18,
-            height: 18,
-            borderRadius: radiusTokens.full,
-            backgroundColor: value ? colors.textInverse : colors.textTertiary,
-            alignSelf: "flex-start",
-          },
-          thumbMotion,
-        ]}
-      />
-    </Pressable>
-  );
-}
-
 interface SegmentBox {
   x: number;
   y: number;
@@ -605,6 +579,7 @@ export function Segmented<T extends string>({
 }): React.JSX.Element {
   const { colors } = useTheme();
   const reduced = useReducedMotion();
+  const large = useLargeText();
   const [boxes, setBoxes] = useState<Partial<Record<T, SegmentBox>>>({});
   const active = boxes[value];
   const left = useSharedValue(0);
@@ -680,6 +655,8 @@ export function Segmented<T extends string>({
             }}
             style={[
               opt.icon ? styles.segmentWithIcon : styles.segment,
+              // Two to a row, so that no large word is broken.
+              large && styles.segmentWide,
               selected && !active && raised,
             ]}
           >
@@ -694,6 +671,7 @@ export function Segmented<T extends string>({
               variant="label"
               color={selected ? colors.textPrimary : colors.textTertiary}
               numberOfLines={1}
+              style={{ textAlign: "center" }}
             >
               {opt.label}
             </NText>
@@ -853,7 +831,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   field: {
-    height: sizing.input,
+    // A floor: larger text grows it.
+    minHeight: sizing.input,
     borderRadius: radiusTokens.control,
     borderWidth: 1,
     paddingHorizontal: 16,
@@ -861,7 +840,7 @@ const styles = StyleSheet.create({
   // Less than a pill, so wrapped text clears the curve.
   multiline: { borderRadius: radiusTokens.lg, paddingVertical: 10 },
   searchWrap: {
-    height: sizing.input,
+    minHeight: sizing.input,
     borderRadius: radiusTokens.control,
     flexDirection: "row",
     alignItems: "center",
@@ -893,16 +872,19 @@ const styles = StyleSheet.create({
   segment: {
     flexGrow: 1,
     flexBasis: "30%",
-    minHeight: 28,
+    // With the 3 points of the frame around it, a full target.
+    minHeight: 40,
     borderRadius: radiusTokens.card - 3,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 4,
   },
+  segmentWide: { flexBasis: "45%" },
   segmentWithIcon: {
     flexGrow: 1,
     flexBasis: "30%",
-    minHeight: 28,
+    // With the 3 points of the frame around it, a full target.
+    minHeight: 40,
     borderRadius: radiusTokens.card - 3,
     alignItems: "center",
     justifyContent: "center",

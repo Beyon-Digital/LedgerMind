@@ -8,6 +8,8 @@ import { useNeedsYouPages } from "../../lib/needs-you-hooks";
 import { ScreenShell } from "../../components/shell";
 import { DoneForYou } from "../home/DoneForYou";
 import { NeedsYouList } from "./NeedsYouList";
+import { SetupNeeds, useSetupNeeds } from "./SetupNeeds";
+import { WaitingPayments, useWaitingPayments } from "./WaitingToRecord";
 
 /** Inbox (requirement 2.3) — two tabs. "Needs you" is the full list from the
  * one server read: approvals the person may decide, work they can act on, their
@@ -24,6 +26,8 @@ export function TasksScreen(): React.JSX.Element {
     params?.tab === "done" ? "done" : "needs",
   );
   const needs = useNeedsYouPages();
+  const setup = useSetupNeeds();
+  const waiting = useWaitingPayments();
   const inbox = useInboxState();
   const markSeen = useMarkSeen();
   const { refetch: refetchInbox } = inbox;
@@ -70,19 +74,27 @@ export function TasksScreen(): React.JSX.Element {
               <Badge tone="neutral">{`${needs.count} waiting`}</Badge>
             </View>
           ) : null}
-          <NeedsYouList
-            state={needs}
-            seenThrough={seenAtOpen}
-            emptyTitle="You’re all caught up"
-            emptyAction={
-              <Button
-                variant="secondary"
-                onPress={() => router.push("/money/documents/new" as never)}
-              >
-                Add a document
-              </Button>
-            }
-          />
+          {/* With steps still to do, nobody is all caught up. */}
+          {setup.length + waiting.items.length > 0 &&
+          !needs.loading &&
+          !needs.failed &&
+          needs.items.length === 0 ? null : (
+            <NeedsYouList
+              state={needs}
+              seenThrough={seenAtOpen}
+              emptyTitle="You’re all caught up"
+              emptyAction={
+                <Button
+                  variant="secondary"
+                  onPress={() => router.push("/money/documents/new" as never)}
+                >
+                  Add a document
+                </Button>
+              }
+            />
+          )}
+          <WaitingPayments state={waiting} />
+          <SetupNeeds needs={setup} />
         </>
       )}
     </ScreenShell>

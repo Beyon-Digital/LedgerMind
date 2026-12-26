@@ -1,10 +1,11 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
+import { gstRegistration } from "../suite/lineTaxFixtures";
 import { ExpensePage } from "./ExpensePage";
 
 const TENANT = "expense-form-tenant";
@@ -27,7 +28,10 @@ const party = (id: string, name: string) => ({
 type Call = { path: string; url: URL; body: Record<string, unknown> | null };
 let calls: Call[];
 let employees: ReturnType<typeof party>[];
+let registered: { state: string; error_reason?: string };
 let submitState: "SUCCEEDED" | "DENIED";
+/** The workspace is in India and has a GST registration. */
+let gst: boolean;
 let createState: "SUCCEEDED" | "FAILED";
 let client: QueryClient;
 
@@ -36,6 +40,8 @@ const commandCalls = (op: string) => calls.filter((c) => c.path.endsWith(`/comma
 beforeEach(() => {
   calls = [];
   employees = [party("emp-1", "Asha Rao"), party("emp-3", "Meera Nair")];
+  registered = { state: "SUCCEEDED" };
+  gst = false;
   submitState = "SUCCEEDED";
   createState = "SUCCEEDED";
   clearWorkspace();
@@ -72,7 +78,7 @@ beforeEach(() => {
       }
       if (path.endsWith("/commands/expenses.claim.register"))
         return json({
-          receipt: { state: "SUCCEEDED", result: { claim: { claim_id: "claim-77" } } },
+          receipt: { ...registered, result: { claim: { claim_id: "claim-77" } } },
           effects: [],
         });
       if (path.endsWith("/commands/expenses.claim.submit"))
@@ -84,6 +90,39 @@ beforeEach(() => {
           },
           effects: [],
         });
+      if (path.endsWith("/v1/preferences"))
+        return json({ base_currency: "INR", country: gst ? "IN" : "US" });
+      if (gst && path.endsWith("/tax/registrations"))
+        return json({
+          ok: true,
+          data: { can_configure: true, registrations: [gstRegistration()] },
+        });
+      if (gst && path.endsWith("/tax/profile"))
+        return json({
+          ok: true,
+          data: { profile: { codes: [{ code: "GST18", name: "GST 18%", is_active: true }] } },
+        });
+      if (path.endsWith("/expenses/preview_claim_line")) {
+        const claimed = Boolean(body.supplier_invoice);
+        return json({
+          ok: true,
+          data: {
+            makes: "BILL",
+            currency: "INR",
+            amount: "1180.0000",
+            net: "1000.0000",
+            tax_code: body.tax_code,
+            tax: "180.0000",
+            self_assessed: "0.0000",
+            components: [],
+            claimed: claimed ? "180.0000" : "0.0000",
+            to_cost: claimed ? "0.0000" : "180.0000",
+            cost: claimed ? "1000.0000" : "1180.0000",
+            why: claimed ? "NO_RULE_BLOCKS" : "NO_SUPPLIER_INVOICE",
+            input_credit: null,
+          },
+        });
+      }
       throw new Error(`Unexpected transport call: ${path}`);
     }),
   });
@@ -267,5 +306,95 @@ describe("claim form", () => {
     );
     expect(commandCalls("expenses.claim.register")).toHaveLength(1);
     expect(commandCalls("expenses.claim.submit")).toHaveLength(2);
+  });
+});
+
+describe("the GST on a claim line", () => {
+  const preview = () =>
+    calls.filter((c) => c.path.endsWith("/expenses/preview_claim_line")).at(-1)!.body;
+  const chooseCode = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole("combobox", { name: "GST to claim" }));
+    await user.click(await screen.findByRole("option", { name: /GST18/ }));
+  };
+
+  it("is not asked about where there is no GST, and the amount says it includes tax", async () => {
+    employees = [party("emp-1", "Asha Rao")];
+    mount();
+    expect(await screen.findByText("Including tax")).toBeVisible();
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/v1/preferences"))).toBe(true));
+    expect(screen.queryByRole("combobox", { name: "GST to claim" })).toBeNull();
+  });
+
+  it("goes to cost until the supplier's invoice is given, and is then claimed", async () => {
+    const user = userEvent.setup();
+    gst = true;
+    employees = [party("emp-1", "Asha Rao")];
+    mount();
+    await fillLine(user);
+    // Nothing about an invoice until the person wants the GST back.
+    expect(screen.queryByLabelText(/GSTIN/)).toBeNull();
+    await chooseCode(user);
+    expect(
+      await screen.findByText(
+        "Added to the cost. To claim it, enter the supplier's GSTIN, invoice number and date.",
+      ),
+    ).toBeVisible();
+    // Without it the claim can still be sent.
+    expect(screen.getByRole("button", { name: "Submit expense" })).toBeEnabled();
+
+    await user.type(screen.getByLabelText(/GSTIN/), "27aapfu0939f1zv");
+    expect(screen.getByRole("button", { name: "Submit expense" })).toBeDisabled();
+    expect(screen.getByText(/line 1 the rest of the supplier’s invoice/)).toBeVisible();
+    await user.type(screen.getByLabelText("Invoice number"), " UB/77 ");
+    fireEvent.change(screen.getByLabelText("Invoice date"), { target: { value: "2026-01-15" } });
+    expect(await screen.findByText("Claimed as input credit.")).toBeVisible();
+    const supplier_invoice = { gstin: "27AAPFU0939F1ZV", number: "UB/77", date: "2026-01-15" };
+    expect(preview()).toMatchObject({
+      party_id: "emp-1",
+      amount: "420.50",
+      tax_code: "GST18",
+      supplier_invoice,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Submit expense" }));
+    await waitFor(() => expect(commandCalls("expenses.claim.submit")).toHaveLength(1));
+    const { lines } = commandCalls("expenses.claim.register")[0]!.body!.payload as {
+      lines: Record<string, unknown>[];
+    };
+    expect(lines[0]).toMatchObject({ tax_code: "GST18", supplier_invoice });
+  });
+
+  it("sends nothing about an invoice once the GST is not claimed", async () => {
+    const user = userEvent.setup();
+    gst = true;
+    employees = [party("emp-1", "Asha Rao")];
+    mount();
+    await fillLine(user);
+    await chooseCode(user);
+    await user.type(screen.getByLabelText(/GSTIN/), "27");
+    await user.click(screen.getByRole("combobox", { name: "GST to claim" }));
+    await user.click(await screen.findByRole("option", { name: "None" }));
+    await user.click(screen.getByRole("button", { name: "Submit expense" }));
+    await waitFor(() => expect(commandCalls("expenses.claim.register")).toHaveLength(1));
+    const { lines } = commandCalls("expenses.claim.register")[0]!.body!.payload as {
+      lines: Record<string, unknown>[];
+    };
+    expect(lines[0]).not.toHaveProperty("supplier_invoice");
+    expect(lines[0]!.tax_code).toBeNull();
+  });
+
+  it("names the line a refusal is about", async () => {
+    const user = userEvent.setup();
+    employees = [party("emp-1", "Asha Rao")];
+    registered = { state: "DENIED", error_reason: "supplier_gstin_is_your_own:2" };
+    mount();
+    await fillLine(user);
+    await user.click(screen.getByRole("button", { name: "Add a line" }));
+    await user.type(screen.getAllByPlaceholderText("Taxi to client site")[1]!, "Hotel");
+    await user.type(screen.getAllByPlaceholderText("0.00")[1]!, "10");
+    await user.click(screen.getByRole("button", { name: "Submit expense" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Line 2: That is your own GSTIN. Enter the supplier’s, from their invoice.",
+    );
   });
 });

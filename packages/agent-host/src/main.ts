@@ -64,7 +64,12 @@ function boot(line: string): Host {
     async () => (await (guard ??= startGuardProxy())).url,
   );
   const account = start.server
-    ? new ServerSession({ server: start.server, dataDir: start.dataDir, openBrowser })
+    ? new ServerSession({
+        server: start.server,
+        dataDir: start.dataDir,
+        key: start.sessionKey,
+        openBrowser,
+      })
     : undefined;
   const created = new Host({
     api: new CoreClient(account ?? new LocalAuth(...local(start))),

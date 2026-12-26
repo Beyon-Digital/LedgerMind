@@ -75,6 +75,7 @@ beforeEach(() => {
           },
         });
       }
+      if (path.endsWith("/banking/list_accounts")) return json({ ok: true, data: { items: [] } });
       if (path.endsWith("/treasury/list_cash_accounts"))
         return json({
           ok: true,

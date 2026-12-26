@@ -377,8 +377,8 @@ mod tests {
             format!("{sealed:?}"),
             format!("{secret:?}"),
         ] {
-            assert!(rendered.contains("redacted"), "{rendered}");
-            assert!(!rendered.contains("plaintext-secret"), "{rendered}");
+            assert!(rendered.contains("redacted"));
+            assert!(!rendered.contains("plaintext-secret"));
         }
     }
 

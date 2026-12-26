@@ -696,7 +696,7 @@ export function BankSheet({
   const show = (problem: string | null) => (submitted ? problem : null);
   // Changing anything sealed starts a new attempt.
   const sealed = (set: (v: string) => void) => (v: string) => {
-    attempt.settle();
+    attempt.settle(undefined, "details");
     set(v);
   };
 
@@ -713,17 +713,25 @@ export function BankSheet({
               : {}),
             ...(holder.trim() ? { account_holder: holder.trim() } : {}),
           },
-          attempt.key(),
+          attempt.key("details"),
         );
+        attempt.settle(undefined, "details");
         setNumber("");
         setStored(ref);
       }
-      await registerBeneficiary({
-        party_id: partyId,
-        label: label.trim(),
-        currency,
-        ...ref,
-      });
+      await registerBeneficiary(
+        {
+          party_id: partyId,
+          label: label.trim(),
+          currency,
+          ...ref,
+        },
+        attempt.key("payee"),
+      );
+    },
+    onError: (error) => {
+      attempt.settle(error, "details");
+      attempt.settle(error, "payee");
     },
     onSuccess: async () => {
       await refresh();

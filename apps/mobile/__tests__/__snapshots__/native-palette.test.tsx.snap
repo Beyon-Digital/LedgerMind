@@ -24,6 +24,14 @@ exports[`dark theme renders the shared components in the specification's palette
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -114,6 +122,14 @@ exports[`dark theme renders the shared components in the specification's palette
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -204,6 +220,14 @@ exports[`dark theme renders the shared components in the specification's palette
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -507,12 +531,13 @@ exports[`dark theme renders the shared components in the specification's palette
     </Text>
   </View>,
   <View
+    accessibilityLabel="On"
     accessibilityRole="switch"
     accessibilityState={
       {
         "busy": undefined,
         "checked": true,
-        "disabled": undefined,
+        "disabled": false,
         "expanded": undefined,
         "selected": undefined,
       }
@@ -538,38 +563,72 @@ exports[`dark theme renders the shared components in the specification's palette
     onResponderTerminationRequest={[Function]}
     onStartShouldSetResponder={[Function]}
     style={
-      {
-        "backgroundColor": "#de7e56",
-        "borderColor": "#de7e56",
-        "borderRadius": 999,
-        "borderWidth": 2,
-        "height": 26,
-        "justifyContent": "center",
-        "padding": 1,
-        "width": 44,
-      }
+      [
+        [
+          {
+            "alignItems": "center",
+            "alignSelf": "stretch",
+            "flexDirection": "row",
+            "gap": 12,
+            "minHeight": 44,
+            "minWidth": 44,
+          },
+          false,
+          undefined,
+        ],
+        {
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
+        },
+      ]
     }
   >
     <View
       style={
         [
           {
-            "alignSelf": "flex-start",
-            "backgroundColor": "#1a1917",
             "borderRadius": 999,
-            "height": 18,
-            "width": 18,
+            "borderWidth": 2,
+            "height": 26,
+            "justifyContent": "center",
+            "padding": 1,
+            "width": 44,
           },
           {
-            "transform": [
-              {
-                "translateX": 20,
-              },
-            ],
+            "backgroundColor": "#de7e56",
+            "borderColor": "#de7e56",
           },
         ]
       }
-    />
+      testID="switch-track"
+    >
+      <View
+        style={
+          [
+            {
+              "alignSelf": "flex-start",
+              "borderRadius": 999,
+              "height": 18,
+              "width": 18,
+            },
+            {
+              "backgroundColor": "#1a1917",
+            },
+            {
+              "transform": [
+                {
+                  "translateX": 20,
+                },
+              ],
+            },
+          ]
+        }
+        testID="switch-thumb"
+      />
+    </View>
   </View>,
   <View
     style={
@@ -628,9 +687,10 @@ exports[`dark theme renders the shared components in the specification's palette
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           {
             "backgroundColor": "#232220",
             "shadowColor": "#000",
@@ -659,7 +719,9 @@ exports[`dark theme renders the shared components in the specification's palette
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >
@@ -706,9 +768,10 @@ exports[`dark theme renders the shared components in the specification's palette
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           false,
         ]
       }
@@ -728,7 +791,9 @@ exports[`dark theme renders the shared components in the specification's palette
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >
@@ -763,6 +828,14 @@ exports[`light theme renders the shared components in the specification's palett
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -853,6 +926,14 @@ exports[`light theme renders the shared components in the specification's palett
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -943,6 +1024,14 @@ exports[`light theme renders the shared components in the specification's palett
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -1246,12 +1335,13 @@ exports[`light theme renders the shared components in the specification's palett
     </Text>
   </View>,
   <View
+    accessibilityLabel="On"
     accessibilityRole="switch"
     accessibilityState={
       {
         "busy": undefined,
         "checked": true,
-        "disabled": undefined,
+        "disabled": false,
         "expanded": undefined,
         "selected": undefined,
       }
@@ -1277,38 +1367,72 @@ exports[`light theme renders the shared components in the specification's palett
     onResponderTerminationRequest={[Function]}
     onStartShouldSetResponder={[Function]}
     style={
-      {
-        "backgroundColor": "#b0502d",
-        "borderColor": "#b0502d",
-        "borderRadius": 999,
-        "borderWidth": 2,
-        "height": 26,
-        "justifyContent": "center",
-        "padding": 1,
-        "width": 44,
-      }
+      [
+        [
+          {
+            "alignItems": "center",
+            "alignSelf": "stretch",
+            "flexDirection": "row",
+            "gap": 12,
+            "minHeight": 44,
+            "minWidth": 44,
+          },
+          false,
+          undefined,
+        ],
+        {
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
+        },
+      ]
     }
   >
     <View
       style={
         [
           {
-            "alignSelf": "flex-start",
-            "backgroundColor": "#ffffff",
             "borderRadius": 999,
-            "height": 18,
-            "width": 18,
+            "borderWidth": 2,
+            "height": 26,
+            "justifyContent": "center",
+            "padding": 1,
+            "width": 44,
           },
           {
-            "transform": [
-              {
-                "translateX": 20,
-              },
-            ],
+            "backgroundColor": "#b0502d",
+            "borderColor": "#b0502d",
           },
         ]
       }
-    />
+      testID="switch-track"
+    >
+      <View
+        style={
+          [
+            {
+              "alignSelf": "flex-start",
+              "borderRadius": 999,
+              "height": 18,
+              "width": 18,
+            },
+            {
+              "backgroundColor": "#ffffff",
+            },
+            {
+              "transform": [
+                {
+                  "translateX": 20,
+                },
+              ],
+            },
+          ]
+        }
+        testID="switch-thumb"
+      />
+    </View>
   </View>,
   <View
     style={
@@ -1367,9 +1491,10 @@ exports[`light theme renders the shared components in the specification's palett
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           {
             "backgroundColor": "#ffffff",
             "shadowColor": "#000",
@@ -1398,7 +1523,9 @@ exports[`light theme renders the shared components in the specification's palett
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >
@@ -1445,9 +1572,10 @@ exports[`light theme renders the shared components in the specification's palett
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           false,
         ]
       }
@@ -1467,7 +1595,9 @@ exports[`light theme renders the shared components in the specification's palett
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >

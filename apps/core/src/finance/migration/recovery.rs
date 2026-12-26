@@ -334,7 +334,7 @@ pub async fn latest_set(
                evidence_id::text AS evidence_id, command_id::text AS command_id, \
                rehearsed_at, rehearsal_count::text AS rehearsal_count, created_at \
              FROM migration_recovery_sets WHERE operation_id = $1::uuid \
-             ORDER BY seq DESC LIMIT 1",
+             ORDER BY migration_recovery_sets.seq DESC LIMIT 1",
             vec![op.to_string().into()],
         ))
         .await

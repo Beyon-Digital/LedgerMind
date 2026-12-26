@@ -11,16 +11,14 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  NativeButton,
-  NativeHost,
-  NativeList,
-  NativeRow,
   NText,
   SearchField,
   StatusTabs,
   useTheme,
+  useWideLayout,
 } from "@finops/ui-native";
 
+import { RecordRows } from "../../components/record-rows";
 import { ScreenShell } from "../../components/shell";
 import { usePrimaryBook } from "../../lib/finance";
 import { getCapabilityScope } from "../../lib/preferences";
@@ -35,6 +33,9 @@ import type { DisplayStatus } from "../../lib/standard";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { STATUS_LOOK } from "../money/StatusDocumentList";
 import { Loading } from "./shared";
+import { DOCUMENT_SORTS, type DocumentSort } from "@finops/api-client";
+import { OrderPicker } from "../../components/order-picker";
+import { documentOrders, useListOrder } from "../../lib/list-order";
 
 const ORDER: DisplayStatus[] = [
   "DRAFT",
@@ -66,6 +67,11 @@ export function VendorCreditsScreen(): React.JSX.Element {
   const [filter, setFilter] = useState<Filter>("ALL");
   const [search, setSearch] = useState("");
   const q = search.trim();
+  const wide = useWideLayout();
+  const ordering = useListOrder<DocumentSort>(
+    DOCUMENT_SORTS,
+    documentOrders("Vendor"),
+  );
   const root = purchaseKeys.vendorCredits(tenant, bookId);
 
   const scope = useQuery({
@@ -82,7 +88,7 @@ export function VendorCreditsScreen(): React.JSX.Element {
     queryFn: ({ signal }) => vendorCreditTotals(bookId, { signal }),
   });
   const list = useInfiniteQuery({
-    queryKey: [...root, "list", filter, q],
+    queryKey: [...root, "list", filter, q, ordering.params],
     staleTime: stale.feed,
     enabled: book.data !== undefined,
     initialPageParam: "",
@@ -91,6 +97,7 @@ export function VendorCreditsScreen(): React.JSX.Element {
         {
           bucket: filter === "ALL" ? null : filter,
           q,
+          ...ordering.params,
           cursor: pageParam || null,
         },
         bookId,
@@ -158,6 +165,7 @@ export function VendorCreditsScreen(): React.JSX.Element {
           value={search}
           onChangeText={setSearch}
         />
+        {wide ? null : <OrderPicker ordering={ordering} />}
       </View>
       {list.isLoading || book.isLoading ? (
         <Loading />
@@ -180,37 +188,62 @@ export function VendorCreditsScreen(): React.JSX.Element {
           }
         />
       ) : (
-        <NativeHost>
-          <NativeList onRefresh={refresh}>
-            {rows.map((row) => (
-              <NativeRow
-                key={row.header_id}
-                title={row.party_name ?? refOf(row)}
-                subtitle={[
-                  refOf(row),
-                  row.issue_date ? shortDate(row.issue_date) : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                amount={amountOf(row)}
-                value={STATUS_LOOK[row.display_status]?.label ?? "Issued"}
-                onPress={() =>
-                  router.push(`/money/invoices/${row.header_id}` as never)
-                }
-              />
-            ))}
-            {list.hasNextPage ? (
-              <NativeButton
-                variant="plain"
-                label={
-                  list.isError ? "Couldn’t load more. Try again" : "Show more"
-                }
-                disabled={list.isFetchingNextPage}
-                onPress={() => void list.fetchNextPage()}
-              />
-            ) : null}
-          </NativeList>
-        </NativeHost>
+        <RecordRows
+          label="Vendor credits"
+          rows={rows}
+          more={list}
+          onRefresh={refresh}
+          rowId={(row) => row.header_id}
+          onPressRow={(row) => () =>
+            router.push(`/money/invoices/${row.header_id}` as never)
+          }
+          row={(row) => ({
+            title: row.party_name ?? refOf(row),
+            subtitle: [
+              refOf(row),
+              row.issue_date ? shortDate(row.issue_date) : null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            amount: amountOf(row),
+            value: STATUS_LOOK[row.display_status]?.label ?? "Issued",
+          })}
+          columns={[
+            {
+              id: "party",
+              label: "Vendor",
+              ...ordering.heading("contact"),
+              flex: 2,
+              cell: (row) => row.party_name ?? refOf(row),
+            },
+            {
+              id: "number",
+              label: "Number",
+              ...ordering.heading("number"),
+              cell: refOf,
+            },
+            {
+              id: "date",
+              label: "Date",
+              ...ordering.heading("issued"),
+              cell: (row) =>
+                row.issue_date ? shortDate(row.issue_date) : null,
+            },
+            {
+              id: "status",
+              label: "Status",
+              ...ordering.heading("status"),
+              cell: (row) => STATUS_LOOK[row.display_status]?.label ?? "Issued",
+            },
+            {
+              id: "amount",
+              label: "Amount",
+              ...ordering.heading("total"),
+              numeric: true,
+              cell: amountOf,
+            },
+          ]}
+        />
       )}
     </ScreenShell>
   );

@@ -14,12 +14,19 @@ import {
 } from "@finops/ui-native";
 
 import { accountingApi, type Contact } from "../../lib/api";
-import { duplicateReasons, findPartyDuplicates } from "../../lib/contacts";
+import {
+  duplicateReasons,
+  createContact,
+  findPartyDuplicates,
+  partyRefusal,
+} from "../../lib/contacts";
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
+import { decide, useEntryKey } from "../../lib/attempt-key";
+import { recorded } from "../../lib/finance";
 
 interface EditorState {
   contact: Contact | null;
@@ -63,15 +70,21 @@ function ContactEditor({
     enabled: !editing && (probe.name.length >= 2 || probe.email.includes("@")),
     queryFn: ({ signal }) => findPartyDuplicates(probe, { signal }),
   });
+  const entry = useEntryKey("contact");
   const save = useMutation({
-    mutationFn: () =>
+    onError: (reason) => entry.settle(reason),
+    mutationFn: (): Promise<unknown> =>
       editing
-        ? accountingApi.updateContact(editing, { name, email, phone, notes })
-        : accountingApi.createContact({ kind, name, email, phone, notes }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({
+        ? accountingApi
+            .updateContact(editing, { name, email, phone, notes }, entry.key())
+            .then(recorded)
+        : createContact({ kind, name, email, phone, notes }, entry.key()),
+    onSuccess: () => {
+      entry.settle();
+      return queryClient.invalidateQueries({
         queryKey: workspaceKeys.contacts(activeTenantId() ?? "default"),
-      }),
+      });
+    },
   });
   const submit = async () => {
     setError("");
@@ -200,7 +213,12 @@ export function ContactsScreen({
   });
   const queryClient = useQueryClient();
   const deactivate = useMutation({
-    mutationFn: (contact: Contact) => accountingApi.deactivateContact(contact),
+    mutationFn: (contact: Contact) =>
+      decide(
+        "commercial.party.deactivate",
+        [tenant, contact.party_id, contact.row_version],
+        (key) => accountingApi.deactivateContact(contact, key).then(recorded),
+      ),
     onSuccess: () =>
       queryClient.invalidateQueries({
         queryKey: workspaceKeys.contacts(tenant),
@@ -234,6 +252,11 @@ export function ContactsScreen({
         onPress: () => setEditor({ contact: null, open: true }),
       }}
     >
+      {deactivate.error ? (
+        <Notice tone="danger">
+          {`${deactivate.variables?.name ?? "That contact"} is still active. ${partyRefusal(deactivate.error)}`}
+        </Notice>
+      ) : null}
       <DataCard
         icon={kind === "VENDOR" ? "vendors" : "customers"}
         title={plural}

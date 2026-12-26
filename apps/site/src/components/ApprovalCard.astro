@@ -1,0 +1,271 @@
+---
+/**
+ * The approval moment: a Copilot proposal that a person approves. One of the
+ * site's three peaks. It plays once when it scrolls into view (pending, then
+ * approved); without script or with reduced motion it shows the approved state.
+ * The figures are sample data and never animate.
+ */
+import Icon from "./Icon.astro";
+import Mark from "./Mark.astro";
+
+const lines = [
+  { account: "Office supplies", side: "Dr", amount: "18,400.0000" },
+  { account: "Input GST", side: "Dr", amount: "3,312.0000" },
+  { account: "Accounts payable", side: "Cr", amount: "21,712.0000" },
+];
+---
+
+<figure
+  class="approval"
+  data-play
+  role="img"
+  aria-label="Sample: the Copilot proposes recording a supplier bill for 21,712 rupees as a three-line journal entry. Meera Shah approves it."
+>
+  <div class="panel" aria-hidden="true">
+    <div class="top">
+      <span class="who"><Mark size={22} />Copilot proposes</span>
+      <span class="tag">Review everything</span>
+    </div>
+
+    <p class="what">Record bill from Sunrise Stationers</p>
+    <p class="source"><Icon name="file" size={14} /><span class="mono">bill-0142.pdf</span></p>
+
+    <table class="entry num">
+      <thead>
+        <tr><th>Account</th><th></th><th>INR</th></tr>
+      </thead>
+      <tbody>
+        {
+          lines.map((line) => (
+            <tr>
+              <td>{line.account}</td>
+              <td class="side">{line.side}</td>
+              <td class="amount">{line.amount}</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+
+    <div class="foot">
+      <div class="pending">
+        <span class="fake fake--primary">Approve</span>
+        <span class="fake">Reject</span>
+      </div>
+      <div class="done">
+        <span class="seal"><Icon name="check" size={18} /></span>
+        <span class="done-text">
+          <strong>Approved by Meera Shah</strong>
+          <span>Recorded before it was posted</span>
+        </span>
+      </div>
+    </div>
+  </div>
+</figure>
+
+<style>
+  .approval {
+    width: 100%;
+    max-width: 27rem;
+    margin-inline: auto;
+  }
+
+  .panel {
+    padding: 1.5rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+  }
+
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .who {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-2);
+  }
+
+  .what {
+    margin-top: 1.25rem;
+    font-size: 1.1875rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .source {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-top: 0.375rem;
+    color: var(--text-2);
+  }
+
+  .entry {
+    width: 100%;
+    margin-top: 1.25rem;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+  }
+
+  .entry th {
+    padding-bottom: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-align: left;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  .entry th:last-child,
+  .amount {
+    text-align: right;
+  }
+
+  .entry td {
+    padding-block: 0.625rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .side {
+    width: 2.5rem;
+    color: var(--text-2);
+  }
+
+  .amount {
+    font-weight: 500;
+  }
+
+  .foot {
+    display: grid;
+    align-items: center;
+    margin-top: 1.25rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .foot > * {
+    grid-area: 1 / 1;
+  }
+
+  .pending {
+    display: flex;
+    gap: 0.5rem;
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .fake {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 1.25rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+
+  .fake--primary {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .done {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 2.75rem;
+  }
+
+  .seal {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: var(--radius-pill);
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .done-text {
+    display: grid;
+    font-size: 0.875rem;
+    line-height: 1.35;
+    color: var(--text-2);
+  }
+
+  .done-text strong {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  /* Waiting to play: show the pending state. */
+  .approval[data-play="ready"] .pending,
+  .approval[data-play="run"] .pending {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .approval[data-play="ready"] .done {
+    opacity: 0;
+  }
+
+  .approval[data-play="run"] .fake--primary {
+    animation: press var(--motion-spring-lively-dur) var(--motion-spring-lively) 700ms;
+  }
+
+  .approval[data-play="run"] .pending {
+    animation: leave var(--motion-dur-effect) var(--motion-ease-out) 1050ms forwards;
+  }
+
+  .approval[data-play="run"] .done {
+    animation: arrive var(--motion-spring-lively-dur) var(--motion-spring-lively) 1200ms both;
+  }
+
+  .approval[data-play="run"] .seal :global(path) {
+    stroke-dasharray: 24;
+    animation: draw 260ms var(--motion-ease-out) 1320ms both;
+  }
+
+  @keyframes press {
+    35% {
+      transform: scale(var(--motion-press-scale));
+    }
+  }
+
+  @keyframes leave {
+    to {
+      opacity: 0;
+      visibility: hidden;
+    }
+  }
+
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+
+  @keyframes draw {
+    from {
+      stroke-dashoffset: 24;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+</style>

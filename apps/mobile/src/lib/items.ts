@@ -5,9 +5,7 @@
 //!
 //! `read`, `run` and the attempt keys here are also used by Contacts.
 
-import { useRef } from "react";
 import {
-  ApiError,
   financeV2Api,
   requestJson,
   unwrapV2Read,
@@ -16,7 +14,7 @@ import {
   type JsonValue,
 } from "@finops/api-client";
 
-import { attemptKey } from "./attempt-key";
+import { answered } from "./attempt-key";
 import { workspaceKeys } from "./query";
 import { useDeniedOperations } from "./settings";
 import { CommandRefused } from "./standard";
@@ -99,27 +97,10 @@ export async function run(
 }
 
 /** A lost answer is not a refusal: the same key must go again. */
-export function outcomeUnknown(error: unknown): boolean {
-  if (error instanceof CommandRefused) return false;
-  return !(
-    error instanceof ApiError &&
-    error.status >= 400 &&
-    error.status < 500
-  );
-}
+export const outcomeUnknown = (error: unknown): boolean => !answered(error);
 
-/** One idempotency key per attempt: kept while the outcome is unknown, replaced
- * once the server has answered. */
-export function useAttempt(prefix: string) {
-  const ref = useRef<string | null>(null);
-  return {
-    key: (): string => (ref.current ??= attemptKey(prefix)),
-    /** Call with nothing on success, with the error on failure. */
-    settle: (error?: unknown): void => {
-      if (error === undefined || !outcomeUnknown(error)) ref.current = null;
-    },
-  };
-}
+/** One key per attempt: kept while the outcome is unknown. */
+export { useEntryKey as useAttempt } from "./attempt-key";
 
 /** Whether this person's role may run an operation. */
 export function useCan(): (operation: string) => boolean {
@@ -423,6 +404,8 @@ export interface StockDefaults {
     inventory: StockAccount | null;
     cogs: StockAccount | null;
     stock_adjustment: StockAccount | null;
+    /** Goods received and not invoiced yet. */
+    grni?: StockAccount | null;
   };
   costing_policy: { method: string; effective_from: string } | null;
 }

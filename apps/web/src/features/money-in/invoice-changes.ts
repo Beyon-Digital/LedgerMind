@@ -20,7 +20,7 @@ import {
   type JsonValue,
 } from "@finops/api-client";
 
-import { newAttemptKey } from "../suite/api";
+import { Refused } from "../../lib/attempt";
 import { receiptSucceeded } from "./api";
 
 // ---------------------------------------------------------------------------
@@ -41,22 +41,16 @@ function resultField(result: ExecutionResult, key: string): string | null {
   return null;
 }
 
-/** One user click is one attempt: a fresh key per click, reused by
- * `commandWithRecovery` for its own transport retries only. A person who
- * fixes the date or reason and tries again is a different attempt. */
+/** `key` is the dialog's own: trying again after a lost answer must not credit
+ * or void twice. */
 async function run(
   operation: string,
-  prefix: string,
+  key: string,
   payload: JsonRecord,
   bookId: string | null,
   options: CallOptions,
 ): Promise<ExecutionResult> {
-  return financeV2Api.commandWithRecovery(
-    operation,
-    payload,
-    newAttemptKey(prefix),
-    scopeHeaders(bookId, options),
-  );
+  return financeV2Api.commandWithRecovery(operation, payload, key, scopeHeaders(bookId, options));
 }
 
 // ---------------------------------------------------------------------------
@@ -96,7 +90,7 @@ export function changeErrorMessage(error: unknown): string {
 }
 
 /** A change that did not go through, with the server's code when there is one. */
-export class ChangeError extends Error {
+export class ChangeError extends Refused {
   constructor(
     message: string,
     readonly code: string | null = null,
@@ -137,6 +131,7 @@ export interface InvoiceTarget {
 export async function voidInvoice(
   target: InvoiceTarget,
   input: { reason: string; accounting_date: string },
+  key: string,
   options: CallOptions = {},
 ): Promise<{ void_journal_id: string | null }> {
   const payload: JsonRecord = {
@@ -148,7 +143,7 @@ export async function voidInvoice(
     approval_id: null,
   };
   const result = requireSucceeded(
-    await run("commercial.document.void", "invoice-void", payload, target.book_id, options),
+    await run("commercial.document.void", key, payload, target.book_id, options),
   );
   return { void_journal_id: resultField(result, "void_journal_id") };
 }
@@ -159,6 +154,7 @@ export async function voidInvoice(
 export async function creditInvoice(
   target: InvoiceTarget,
   input: { reason: string; accounting_date: string },
+  key: string,
   options: CallOptions = {},
 ): Promise<{ correction_header_id: string | null; document_number: string | null }> {
   const payload: JsonRecord = {
@@ -173,7 +169,7 @@ export async function creditInvoice(
     approval_id: null,
   };
   const result = requireSucceeded(
-    await run("commercial.document.correct", "invoice-credit", payload, target.book_id, options),
+    await run("commercial.document.correct", key, payload, target.book_id, options),
   );
   return {
     correction_header_id: resultField(result, "correction_header_id"),
@@ -186,6 +182,7 @@ export async function creditInvoice(
 export async function cancelAndReplaceInvoice(
   target: InvoiceTarget,
   input: { reason: string; accounting_date: string },
+  key: string,
   options: CallOptions = {},
 ): Promise<{ replacement_header_id: string | null }> {
   const payload: JsonRecord = {
@@ -197,13 +194,7 @@ export async function cancelAndReplaceInvoice(
     approval_id: null,
   };
   const result = requireSucceeded(
-    await run(
-      "commercial.document.cancel_replace",
-      "invoice-replace",
-      payload,
-      target.book_id,
-      options,
-    ),
+    await run("commercial.document.cancel_replace", key, payload, target.book_id, options),
   );
   return { replacement_header_id: resultField(result, "replacement_header_id") };
 }
@@ -249,6 +240,7 @@ export async function reverseReceipt(
     accounting_date: string;
     reason: string | null;
   },
+  key: string,
   options: CallOptions = {},
 ): Promise<void> {
   const payload: JsonRecord = {
@@ -257,9 +249,7 @@ export async function reverseReceipt(
     accounting_date: input.accounting_date,
     reason: input.reason,
   };
-  requireSucceeded(
-    await run("corrections.payment.reverse", "receipt-reverse", payload, input.book_id, options),
-  );
+  requireSucceeded(await run("corrections.payment.reverse", key, payload, input.book_id, options));
 }
 
 // ---------------------------------------------------------------------------
@@ -277,9 +267,14 @@ export function previewTotals(headerId: string, options: CallOptions = {}): Prom
 
 /** Tax by component across a preview's lines, grouped by name and rate, each
  * group showing the server's per-line amounts in order. No sums: when a
- * component appears on several lines the lines are listed separately. */
+ * component appears on several lines the lines are listed separately.
+ *
+ * `basis` picks the lines: the supplier's tax (the default, which sits under
+ * "Tax"), or reverse-charge tax the business assesses on itself, which is not
+ * part of what the supplier is owed. */
 export function previewComponentRows(
   preview: TotalsPreview,
+  basis: "SUPPLIER" | "REVERSE_CHARGE" = "SUPPLIER",
 ): { key: string; line_key: string; name: string; rate: string | null; tax_amount: string }[] {
   const rows: {
     key: string;
@@ -289,6 +284,7 @@ export function previewComponentRows(
     tax_amount: string;
   }[] = [];
   preview.lines.forEach((line, lineIndex) => {
+    if ((line.charge_basis ?? "SUPPLIER") !== basis) return;
     line.components.forEach((component, componentIndex) => {
       rows.push({
         key: `${line.line_key}-${lineIndex}-${componentIndex}`,

@@ -46,7 +46,14 @@ on:
       - 'scripts/local-lan-gateway*.mjs'
       - 'scripts/*suite*counted*'
       - '.github/workflows/desktop-*.yml'
+  # A manual run can be narrowed. Pushes, pull requests and releases run it all.
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'all; shell: compile, lint and test the Rust on one Linux machine, no installers; macos-aarch64: both apps for Apple silicon only'
+        type: choice
+        options: [all, shell, macos-aarch64]
+        default: all
   workflow_call:
     inputs:
       source_sha:
@@ -71,12 +78,17 @@ on:
         required: false
       APPLE_TEAM_ID:
         required: false
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.workflow }}-${{ inputs.source_sha || github.ref }}
+  # A shell run and a full one on the same branch do not wait for each other.
+  group: desktop-build-${{ github.workflow }}-${{ inputs.source_sha || github.ref }}${{ inputs.scope && inputs.scope != 'all' && format('-{0}', inputs.scope) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -87,6 +99,7 @@ env:
 jobs:
   contracts:
     name: Desktop packaging contracts
+    if: inputs.scope != 'shell'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -115,7 +128,7 @@ jobs:
           "$RUNNER_TEMP/postgres-path-tests"
       - name: Check portable shell scripts
         run: |
-          for script in scripts/prepare-desktop.sh scripts/prepare-desktop-dev.sh scripts/stage-desktop-agent.sh scripts/fetch-agent-node.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do
+          for script in scripts/desktop-bundle.sh scripts/check-desktop-links.sh scripts/prepare-desktop.sh scripts/prepare-desktop-dev.sh scripts/stage-desktop-agent.sh scripts/fetch-agent-node.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do
             bash -n "$script"
           done
       - name: Check OCR model integrity and atomic downloads
@@ -151,8 +164,79 @@ jobs:
         working-directory: packages/ui
         run: npx --no-install vitest run
 
+  shell:
+    name: Desktop Rust on Linux, no installers
+    if: inputs.scope == 'shell'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+      - name: Install what the shell and the runtime compile against
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev pkg-config
+      # Kept with the branch that made it, so a second run after a fix is short.
+      - name: Restore the shell's dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-desktop-shell
+          shared-key: linux
+          workspaces: apps/desktop/src-tauri -> target
+      # The settings of rust-release.yml, whose builds on main fill this one.
+      - name: Restore the runtime's dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-complete-core
+          shared-key: core-build
+          workspaces: apps/core -> ../../target
+          cache-workspace-crates: true
+          save-if: 'false'
+      # The build script wants every bundled file to be there. Nothing here is
+      # run or packaged, so empty ones do; the bundle jobs prove the real ones.
+      - name: Stand in for the bundled files
+        working-directory: apps/desktop/src-tauri
+        run: |
+          mkdir -p binaries web agent-host books
+          for name in ledgermind-local ledgermind-agent-node agent-browser; do
+            touch "binaries/$name-x86_64-unknown-linux-gnu"
+          done
+          touch web/index.html agent-host/agent-host.mjs books/books.mjs
+      - name: Check formatting
+        run: |
+          cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
+          cargo fmt --manifest-path apps/core/Cargo.toml --check
+      # One failure must not hide the others: each part costs a run to see.
+      - name: Lint the shell
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --locked --keep-going --all-targets -- -D warnings
+      - name: Test the shell (counted)
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: >-
+          python3 ../../../scripts/run-suite-counted.py
+          --min-executed 20 --max-ignored 0 --timeout-seconds 1500
+          -- cargo test --locked
+      # `local/embedded.rs` and the two programs that use it exist only with this
+      # feature, which rust-release.yml never turns on.
+      - name: Compile the local runtime
+        if: ${{ !cancelled() }}
+        working-directory: apps/core
+        run: >-
+          cargo check --locked --keep-going --features local
+          --bin ledgermind-local --bin ledgermind-mcp
+
   bundle:
     name: Bundle desktop (${{ matrix.platform }})
+    if: inputs.scope != 'shell'
     needs: contracts
     runs-on: ${{ matrix.os }}
     # A run with no build cache compiles from scratch: about 106 minutes on the
@@ -161,19 +245,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-22.04
-            platform: linux-x86_64
-            target: x86_64-unknown-linux-gnu
-          - os: windows-latest
-            platform: windows-x86_64
-            target: x86_64-pc-windows-msvc
-          - os: macos-15
-            platform: macos-aarch64
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            platform: macos-x86_64
-            target: x86_64-apple-darwin
+        # Whole lists, not an `include` beside a filter: an entry that matches
+        # nothing would start a job of its own.
+        include: >-
+          ${{ fromJSON(inputs.scope == 'macos-aarch64' && '[
+            {"os": "macos-15", "platform": "macos-aarch64", "target": "aarch64-apple-darwin"}
+          ]' || '[
+            {"os": "ubuntu-22.04", "platform": "linux-x86_64", "target": "x86_64-unknown-linux-gnu"},
+            {"os": "windows-latest", "platform": "windows-x86_64", "target": "x86_64-pc-windows-msvc"},
+            {"os": "macos-15", "platform": "macos-aarch64", "target": "aarch64-apple-darwin"},
+            {"os": "macos-15-intel", "platform": "macos-x86_64", "target": "x86_64-apple-darwin"}
+          ]') }}
     env:
       CARGO_BUILD_TARGET: ${{ matrix.target }}
       POSTGRESQL_VERSION: '=18.6.0'
@@ -255,7 +337,8 @@ jobs:
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}-runtime
 
       - name: Boot the built runtime against a temporary database
-        timeout-minutes: 8
+        # Boots five times: twice for itself, three times for the backup it restores.
+        timeout-minutes: 15
         env:
           DESKTOP_TARGET: ${{ matrix.target }}
         shell: bash
@@ -299,7 +382,7 @@ jobs:
             test -n "$APPLE_CERTIFICATE"
           fi
 
-      - name: Build desktop installers (locked dependencies)
+      - name: Build and check every expected installer (locked dependencies)
         env:
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
@@ -308,37 +391,22 @@ jobs:
           APPLE_PASSWORD: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_TEAM_ID || '' }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" != "macOS" ]]; then
-            exec npm -w @finops/desktop run build
-          fi
-          # On a macOS runner the disk image step can fail with hdiutil
-          # "Resource busy" while Spotlight is still indexing the build volume,
-          # or a previous attempt's image is still mounted. Stop indexing, and
-          # when that is the only thing that went wrong, detach and try again.
-          sudo mdutil -a -i off || true
-          for attempt in 1 2 3; do
-            if npm -w @finops/desktop run build 2>&1 | tee "$RUNNER_TEMP/desktop-build.log"; then
-              exit 0
-            fi
-            if ! grep -q "Resource busy" "$RUNNER_TEMP/desktop-build.log"; then
-              exit 1
-            fi
-            echo "::warning::hdiutil reported 'Resource busy' (attempt $attempt of 3); detaching and retrying"
-            for volume in /Volumes/dmg.* /Volumes/LedgerMind*; do
-              [[ -e "$volume" ]] && hdiutil detach -force "$volume" || true
-            done
-            sleep 20
-          done
-          exit 1
-
-      - name: Validate and stage every expected installer
-        env:
+          # Only the official app of a release gets these; `desktop-build.mjs`
+          # keeps them from the open source one. Unset, it has no sign-in and
+          # does not look for updates.
+          LEDGERMIND_AUTH_ISSUER_URL: ${{ inputs.release_tag != '' && vars.LEDGERMIND_AUTH_ISSUER_URL || '' }}
+          LEDGERMIND_AUTH_CLIENT_ID: ${{ inputs.release_tag != '' && vars.LEDGERMIND_AUTH_CLIENT_ID || '' }}
+          LEDGERMIND_AUTH_AUDIENCE: ${{ inputs.release_tag != '' && vars.LEDGERMIND_AUTH_AUDIENCE || '' }}
+          DESKTOP_UPDATE_PUBLIC_KEY: ${{ inputs.release_tag != '' && vars.DESKTOP_UPDATE_PUBLIC_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release_tag != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release_tag != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           DESKTOP_PLATFORM: ${{ matrix.platform }}
           DESKTOP_TARGET: ${{ matrix.target }}
+          EDITIONS: ${{ (inputs.release_tag != '' || inputs.scope == 'macos-aarch64') && 'official community' || 'official' }}
         shell: bash
-        run: node scripts/desktop-artifacts.mjs collect "$DESKTOP_PLATFORM" "$DESKTOP_TARGET"
+        run: |
+          read -ra editions <<< "$EDITIONS"
+          bash scripts/desktop-bundle.sh "$DESKTOP_PLATFORM" "$DESKTOP_TARGET" "${editions[@]}"
 
       - name: Save complete desktop build cache
         if: steps.rust-cache.outputs.cache-hit != 'true'

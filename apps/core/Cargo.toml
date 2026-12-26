@@ -40,12 +40,14 @@ local-bundled = ["local", "postgresql_embedded/bundled"]
 # On-device OCR (ocrs/rten engine + image decoding). Model files are embedded
 # when apps/core/models/{text-detection,text-recognition}.rten exist at build
 # time (see scripts/fetch-ocr-models.sh); otherwise extraction returns 503.
-ocr = ["dep:ocrs", "dep:image", "dep:rten", "dep:hayro", "dep:zip", "dep:quick-xml", "dep:tempfile"]
+ocr = ["dep:ocrs", "dep:image", "dep:rten", "dep:hayro", "dep:zip", "dep:tempfile"]
 
 [dependencies]
 base64 = "=0.22.1"
 zip = { version = "=8.6.0", optional = true, default-features = false, features = ["deflate"] }
-quick-xml = { version = "=0.38.4", optional = true }
+# Also read by the CAMT.053 statement parser (finance/banking/xml.rs), so it is
+# not optional.
+quick-xml = "=0.38.4"
 tempfile = { version = "=3.27.0", optional = true }
 tokio = { version = "1.47.1", features = ["macros", "rt-multi-thread", "signal", "sync", "net", "time"] }
 axum = { version = "0.8.4", features = ["ws"] }
@@ -86,6 +88,13 @@ pdf-extract = "=0.12.1"
 aes-gcm = "=0.10.3"
 # Email-in (2c-9): parses each message the mail gateway hands over.
 mail-parser = "=0.11.5"
+# Customer documents (finance/documents_out). All three were already in the tree:
+# lopdf and ttf-parser under pdf-extract, png under the OCR image stack.
+lopdf = { version = "=0.42.0", default-features = false }
+ttf-parser = "=0.25.1"
+png = "=0.18.1"
+# Signs document links; already in the tree.
+hmac = "=0.12.1"
 
 # --- local desktop runtime (optional) -------------------------------------
 postgresql_embedded = { version = "0.21.0", optional = true, default-features = false, features = ["tokio", "theseus"] }

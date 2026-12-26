@@ -125,7 +125,7 @@ async fn void_invoice(
     // cash), a consumed credit's residual returns to its settlement.
     let events = rows::list_allocations_for_item(tx, &item.open_item_id).await?;
     for allocation_id in standing_allocations(&events) {
-        let outcome = allocations::reverse(
+        let outcome = allocations::reverse_with_document(
             tx,
             ctx,
             inv,

@@ -18,6 +18,7 @@ import {
   InlineError,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { workspaceKeys } from "../../lib/query";
 import { openNextFiscalYear, suiteKeys } from "../suite/api";
 import {
@@ -52,8 +53,10 @@ export function FiscalYearsSection({
     ]);
   }
 
+  const attempt = useAttempt("close.fiscal_year.open");
   const openYear = useMutation({
-    mutationFn: (start: string) => openNextFiscalYear(bookId, start),
+    mutationFn: (start: string) =>
+      attempt.hold({ bookId, start }, (key) => openNextFiscalYear(bookId, start, key)),
     onSuccess: async (year) => {
       setOpened(`${fiscalYearLabel(year.start_date || nextStart || "")} is open.`);
       setOpen(false);

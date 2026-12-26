@@ -5,7 +5,13 @@
 
 import React from "react";
 import { View } from "react-native";
-import { Button, EmptyState, Notice, RowSkeleton } from "@finops/ui-native";
+import {
+  Button,
+  EmptyState,
+  Notice,
+  RowSkeleton,
+  PaginationLoadMore,
+} from "@finops/ui-native";
 
 import type { NeedsYouState } from "../../lib/needs-you-hooks";
 import { queryError } from "../../lib/ui-hooks";
@@ -81,15 +87,12 @@ export function NeedsYouList({
           unseen={seenThrough !== undefined && isUnseen(item, seenThrough)}
         />
       ))}
-      {state.hasMore && !state.partial ? (
-        <Button
-          variant="secondary"
-          loading={state.loadingMore}
-          onPress={state.loadMore}
-        >
-          Show more
-        </Button>
-      ) : null}
+      <PaginationLoadMore
+        hasMore={state.hasMore && !state.partial}
+        pending={state.loadingMore}
+        onLoadMore={state.loadMore}
+        label="Show more"
+      />
     </View>
   );
 }

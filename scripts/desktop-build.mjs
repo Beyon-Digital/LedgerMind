@@ -14,6 +14,60 @@ export const targets = Object.freeze({
   'macos-x86_64': 'x86_64-apple-darwin',
 });
 
+/** The official app, and the open source one: the same code under its own name
+ * and identifier, with none of our services set up. */
+export const editions = Object.freeze(['official', 'community']);
+
+/** Values only the official app may be built with. */
+const OFFICIAL_ONLY = [
+  'LEDGERMIND_AUTH_ISSUER_URL', 'LEDGERMIND_AUTH_CLIENT_ID', 'LEDGERMIND_AUTH_AUDIENCE',
+  'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'DESKTOP_UPDATE_PUBLIC_KEY',
+];
+
+/** Where installed apps look for a newer version: a file on a release of its own
+ * that every desktop release replaces. */
+export const updateAddress = (repository) =>
+  `https://github.com/${repository}/releases/download/desktop-updates/latest.json`;
+
+/** Take `--edition` out of the arguments; the rest is Tauri's. */
+export function takeEdition(args) {
+  const rest = [];
+  let edition = 'official';
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '--edition') edition = args[++index];
+    else rest.push(args[index]);
+  }
+  if (!editions.includes(edition)) throw new Error(`Unknown edition: ${edition}`);
+  return { edition, rest };
+}
+
+/** What an edition is built with. The official app updates itself only when both
+ * halves of the update key are there: one alone would make a broken promise. */
+export function editionBuild(edition, environment) {
+  const env = { ...environment };
+  if (edition === 'community') {
+    for (const name of OFFICIAL_ONLY) delete env[name];
+    return { env, configs: ['src-tauri/community.conf.json'], updates: false };
+  }
+  const key = (env.DESKTOP_UPDATE_PUBLIC_KEY || '').trim();
+  const updates = Boolean(key && env.TAURI_SIGNING_PRIVATE_KEY);
+  if (!updates && (key || env.TAURI_SIGNING_PRIVATE_KEY)) {
+    throw new Error('The update key is incomplete: both the public and the private half are needed.');
+  }
+  if (!updates) return { env, configs: [], updates };
+  if (!/^[\w.-]+\/[\w.-]+$/.test(env.GITHUB_REPOSITORY || '')) {
+    throw new Error('GITHUB_REPOSITORY must name the repository that publishes updates.');
+  }
+  return {
+    env,
+    configs: [JSON.stringify({
+      bundle: { createUpdaterArtifacts: true },
+      plugins: { updater: { pubkey: key, endpoints: [updateAddress(env.GITHUB_REPOSITORY)] } },
+    })],
+    updates,
+  };
+}
+
 export function resolveTarget(args, environmentTarget, host) {
   const explicit = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -66,7 +120,7 @@ export function desktopBuildEnvironment(environment) {
   const result = { ...environment };
   for (const name of [
     'APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD', 'APPLE_SIGNING_IDENTITY',
-    'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID',
+    'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID', ...OFFICIAL_ONLY,
   ]) {
     if (result[name] === '') delete result[name];
   }
@@ -76,7 +130,8 @@ export function desktopBuildEnvironment(environment) {
 export function build() {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const desktop = join(root, 'apps', 'desktop');
-  const args = process.argv.slice(2);
+  const { edition, rest: args } = takeEdition(process.argv.slice(2));
+  const { env, configs } = editionBuild(edition, desktopBuildEnvironment(process.env));
   const host = execFileSync('rustc', ['--print', 'host-tuple'], {
     cwd: desktop, encoding: 'utf8',
   }).trim();
@@ -86,13 +141,14 @@ export function build() {
   if (!args.some((arg) => arg === '--target' || arg.startsWith('--target='))) {
     args.push('--target', target);
   }
+  for (const config of configs) args.push('--config', config);
   const require = createRequire(join(desktop, 'package.json'));
   const cli = require.resolve('@tauri-apps/cli/tauri.js');
   const result = spawnSync(process.execPath, [cli, 'build', ...args, '--', '--locked'], {
     cwd: desktop,
     stdio: 'inherit',
     env: {
-      ...desktopBuildEnvironment(process.env),
+      ...env,
       CARGO_INCREMENTAL: '0',
       CARGO_TARGET_DIR: join(desktop, 'src-tauri', 'target'),
     },

@@ -1,0 +1,37 @@
+[
+  {
+    "key": "partner",
+    "id": "7a1d0000-0000-4000-8000-000000000001",
+    "name": "Asha Verma",
+    "email": "asha@tamarind.example",
+    "about": "Partner at Tamarind Accounts"
+  },
+  {
+    "key": "manager",
+    "id": "7a1d0000-0000-4000-8000-000000000002",
+    "name": "Rohan Pillai",
+    "email": "rohan@tamarind.example",
+    "about": "Manager at Tamarind Accounts"
+  },
+  {
+    "key": "staff",
+    "id": "7a1d0000-0000-4000-8000-000000000003",
+    "name": "Meera Iyer",
+    "email": "meera@tamarind.example",
+    "about": "Staff at Tamarind Accounts"
+  },
+  {
+    "key": "client",
+    "id": "7a1d0000-0000-4000-8000-000000000004",
+    "name": "Dev Kapoor",
+    "email": "dev@saffronstreet.example",
+    "about": "Owns Saffron Street Foods, a client in India"
+  },
+  {
+    "key": "operator",
+    "id": "7a1d0000-0000-4000-8000-000000000005",
+    "name": "Olive Grant",
+    "email": "olive@operator.example",
+    "about": "Runs the platform (operator screens)"
+  }
+]

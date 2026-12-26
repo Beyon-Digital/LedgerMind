@@ -142,6 +142,7 @@ export const X = own("close", "x");
 export {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   AtSign,
   Bot,
   Box,

@@ -3,9 +3,9 @@
 //! a local run, Connections), Team, Tax, AI, Email-in, Appearance and the audit
 //! log. Tabs that are screens of their own elsewhere are mounted as they are.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LogOut } from "@finops/ui/icons";
+import { ChevronRight, LogOut } from "@finops/ui/icons";
 
 import {
   Badge,
@@ -28,7 +28,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@finops/ui/primitives";
-import { ApiError } from "@finops/api-client";
+import { ApiError, capabilityLabel } from "@finops/api-client";
 import {
   getCapabilityScope,
   getEntityProfile,
@@ -38,21 +38,28 @@ import {
 } from "../../lib/preferences";
 import { signOut } from "../../lib/auth";
 import { stale, workspaceKeys } from "../../lib/query";
-import { replace, useSearch } from "../../lib/router";
+import { Link, replace, useSearch } from "../../lib/router";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useTheme, type ThemeMode } from "../../design-system/theme";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
 import { HeaderAction } from "../../app/HeaderAction";
 import { SETTINGS_TABS, settingsHref, type AiView, type SettingsTab } from "../../app/nav";
 import { AiActivityPage } from "../ask/AiActivityPage";
+import { AiRecordsPage } from "../ai-records/AiRecordsPage";
 import { AiSettingsPage } from "../ask/AiSettingsPage";
 import { AuditLog } from "../audit/AuditPage";
 import { AutomationsPage } from "../automations/AutomationsPage";
 import { TaxSetupPanel } from "../tax/TaxSetupPanel";
 import "../tax/tax.css";
 import { AiModelCard } from "./AiModelCard";
+import { BooksOnThisComputer } from "../desktop/BooksOnThisComputer";
 import { EmbeddedPage } from "./EmbeddedPage";
 import { InboundEmailPanel, useEmailInAvailable } from "./InboundEmailPanel";
+import { DataAccessTab } from "../enterprise/DataAccessTab";
+import { DutyConflicts } from "../enterprise/DutyConflicts";
+import { RolesSection } from "../enterprise/RolesSection";
+import { useEnterpriseAccess } from "../enterprise/api";
+import { WorkspaceFirmsCard } from "../firm/WorkspaceFirmsCard";
 import { TeamPanel } from "./TeamPanel";
 import { initialsOf, roleLabel } from "./team-roles";
 import "./settings-studio.css";
@@ -71,6 +78,42 @@ const MONTHS = [
   "November",
   "December",
 ] as const;
+
+type Known = ReadonlyArray<[code: string, label: string]>;
+
+const CURRENCIES: Known = [
+  ["INR", "INR · Indian rupee"],
+  ["USD", "USD · US dollar"],
+  ["EUR", "EUR · Euro"],
+  ["GBP", "GBP · Pound sterling"],
+  ["AUD", "AUD · Australian dollar"],
+  ["AED", "AED · UAE dirham"],
+  ["SGD", "SGD · Singapore dollar"],
+];
+
+const COUNTRIES: Known = [
+  ["IN", "India"],
+  ["US", "United States"],
+  ["GB", "United Kingdom"],
+  ["AU", "Australia"],
+  ["AE", "United Arab Emirates"],
+  ["SG", "Singapore"],
+];
+
+/** The options of a preference. A stored value that is not on the list shows as
+ * itself: a select would otherwise show its first option, which is not true. */
+function Choices({ stored, known }: { stored: string; known: Known }): React.JSX.Element {
+  return (
+    <>
+      {known.some(([code]) => code === stored) ? null : <option value={stored}>{stored}</option>}
+      {known.map(([code, label]) => (
+        <option key={code} value={code}>
+          {label}
+        </option>
+      ))}
+    </>
+  );
+}
 
 /** Company profile — the legal entity this workspace's books belong to: its
  * name up front, the rest of what is on file one tap away. */
@@ -204,12 +247,7 @@ function PreferencesCard(): React.JSX.Element {
                   onChange={(e) => field({ base_currency: e.currentTarget.value })}
                   aria-label="Base currency"
                 >
-                  <option value="INR">INR · Indian rupee</option>
-                  <option value="USD">USD · US dollar</option>
-                  <option value="EUR">EUR · Euro</option>
-                  <option value="GBP">GBP · Pound sterling</option>
-                  <option value="AED">AED · UAE dirham</option>
-                  <option value="SGD">SGD · Singapore dollar</option>
+                  <Choices stored={current.base_currency} known={CURRENCIES} />
                 </Select>
               </FormField>
               <FormField label="Country">
@@ -218,12 +256,7 @@ function PreferencesCard(): React.JSX.Element {
                   onChange={(e) => field({ country: e.currentTarget.value })}
                   aria-label="Country"
                 >
-                  <option value="IN">India</option>
-                  <option value="US">United States</option>
-                  <option value="GB">United Kingdom</option>
-                  <option value="AU">Australia</option>
-                  <option value="AE">United Arab Emirates</option>
-                  <option value="SG">Singapore</option>
+                  <Choices stored={current.country} known={COUNTRIES} />
                 </Select>
               </FormField>
             </div>
@@ -358,12 +391,11 @@ function YourRole(): React.JSX.Element | null {
         </p>
       </div>
       {data.granted_capabilities.length > 0 ? (
-        // Permission codes are for whoever is debugging access.
         <Disclosure summary="Permissions">
           <div className="flex flex-wrap gap-2">
             {data.granted_capabilities.map((cap) => (
               <Badge key={cap} tone="neutral">
-                {cap}
+                {capabilityLabel(cap)}
               </Badge>
             ))}
           </div>
@@ -385,6 +417,17 @@ function BusinessTab({ tenant }: { tenant: string }): React.JSX.Element {
       <section aria-label="Company" className="flex flex-col gap-4">
         <CompanyProfile />
         <PreferencesCard key={tenant} />
+        {/* What customers see on documents: name, address, logo, how to pay. */}
+        <Link
+          href="/app/settings/sender"
+          className="flex min-h-11 items-center justify-between gap-3 border-y border-border py-2 text-text no-underline"
+        >
+          <span className="flex min-w-0 items-center gap-3">
+            <IconChip icon="document" size="sm" />
+            <span className="text-base font-medium">Sender details</span>
+          </span>
+          <ChevronRight aria-hidden="true" className="size-4 shrink-0 stroke-icon text-text-3" />
+        </Link>
       </section>
       {isLocalRuntime() ? (
         <section aria-labelledby="settings-connections" className="flex flex-col gap-4">
@@ -394,6 +437,7 @@ function BusinessTab({ tenant }: { tenant: string }): React.JSX.Element {
           <AiModelCard />
         </section>
       ) : null}
+      <BooksOnThisComputer />
     </div>
   );
 }
@@ -420,12 +464,16 @@ function AppearanceTab(): React.JSX.Element {
   );
 }
 
-const AI_VIEWS: Array<{ value: AiView; label: string; icon: "settings" | "clock" | "automation" }> =
-  [
-    { value: "settings", label: "Settings", icon: "settings" },
-    { value: "activity", label: "Activity", icon: "clock" },
-    { value: "automations", label: "Automations", icon: "automation" },
-  ];
+const AI_VIEWS: Array<{
+  value: AiView;
+  label: string;
+  icon: "settings" | "clock" | "ask" | "automation";
+}> = [
+  { value: "settings", label: "Settings", icon: "settings" },
+  { value: "activity", label: "Activity", icon: "clock" },
+  { value: "requests", label: "Requests", icon: "ask" },
+  { value: "automations", label: "Automations", icon: "automation" },
+];
 
 function AiTab({ view }: { view: AiView }): React.JSX.Element {
   return (
@@ -440,6 +488,8 @@ function AiTab({ view }: { view: AiView }): React.JSX.Element {
       <EmbeddedPage key={view}>
         {view === "activity" ? (
           <AiActivityPage />
+        ) : view === "requests" ? (
+          <AiRecordsPage />
         ) : view === "automations" ? (
           <AutomationsPage />
         ) : (
@@ -456,9 +506,19 @@ export function SettingsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const query = new URLSearchParams(useSearch());
   const emailIn = useEmailInAvailable();
-  const tabs = SETTINGS_TABS.filter((entry) => entry.id !== "email" || emailIn);
+  const access = useEnterpriseAccess();
+  const tabs = SETTINGS_TABS.filter(
+    (entry) => (entry.id !== "email" || emailIn) && (entry.id !== "data" || access.owner),
+  );
   const tab = tabs.find((entry) => entry.id === query.get("tab"))?.id ?? "business";
   const view = AI_VIEWS.find((entry) => entry.value === query.get("view"))?.value ?? "settings";
+  const tabList = useRef<HTMLDivElement>(null);
+  // On a phone the tabs scroll sideways: bring the open one into view.
+  useEffect(() => {
+    tabList.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView?.({ inline: "center", block: "nearest" });
+  }, [tab]);
 
   return (
     <div className="lm-page">
@@ -477,7 +537,7 @@ export function SettingsPage(): React.JSX.Element {
         }
       />
       <Tabs value={tab} onValueChange={(next) => replace(settingsHref(next as SettingsTab))}>
-        <TabsList aria-label="Settings">
+        <TabsList ref={tabList} aria-label="Settings">
           {tabs.map((entry) => (
             <TabsTrigger key={entry.id} value={entry.id}>
               {entry.label}
@@ -491,6 +551,9 @@ export function SettingsPage(): React.JSX.Element {
             <div className="flex max-w-reading flex-col gap-6">
               <YourRole />
               <TeamPanel key={tenant} />
+              {access.owner ? <RolesSection key={`roles-${tenant}`} /> : null}
+              {access.duties ? <DutyConflicts key={`duties-${tenant}`} /> : null}
+              <WorkspaceFirmsCard key={`firms-${tenant}`} />
             </div>
           ) : tab === "tax" ? (
             <div className="lm-tax-page">
@@ -502,6 +565,8 @@ export function SettingsPage(): React.JSX.Element {
             <div className="max-w-reading">
               <InboundEmailPanel key={tenant} />
             </div>
+          ) : tab === "data" ? (
+            <DataAccessTab key={tenant} />
           ) : tab === "appearance" ? (
             <AppearanceTab />
           ) : (

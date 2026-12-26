@@ -204,7 +204,7 @@ proptest! {
             .map(|(i, (role, scopes, is_user, caller))| EntityMember {
                 membership_id: membership(i),
                 user_id: is_user.then(|| if *caller { caller_user } else { Uuid::from_u128(200 + i as u128) }),
-                role: ROLES[*role].to_string(),
+                access: crate::finance::authorization::roles::Source::BuiltIn(ROLES[*role].to_string()),
                 granted_scopes: scopes_of(*scopes),
             })
             .collect();
@@ -226,7 +226,7 @@ proptest! {
         } else {
             let mut users: Vec<Uuid> = members
                 .iter()
-                .filter(|m| admits(m.membership_id, &m.role, &m.granted_scopes))
+                .filter(|m| admits(m.membership_id, m.access.role(), &m.granted_scopes))
                 .filter_map(|m| m.user_id)
                 .collect();
             users.sort_unstable();
@@ -272,5 +272,65 @@ fn members_matter_only_to_the_waiver() {
         eligibility_with(&ctx, &own, &[], true),
         Eligibility::SodBlocked,
         "no member list means the waiver cannot be proven"
+    );
+}
+
+/// Whatever a caller writes, they cannot approve their own request, except in a
+/// workspace where nobody else could.
+#[test]
+fn a_caller_cannot_let_themselves_approve() {
+    let caller = Uuid::from_u128(7);
+    let ctx = context(
+        Principal::User(caller),
+        membership(0),
+        "COMPANY_OWNER",
+        scopes_of(0b1111),
+    );
+    let member = |i: usize, user: Uuid| EntityMember {
+        membership_id: membership(i),
+        user_id: Some(user),
+        access: crate::finance::authorization::roles::Source::BuiltIn("COMPANY_OWNER".to_string()),
+        granted_scopes: scopes_of(0b1111),
+    };
+    let alone = [member(0, caller)];
+    let with_another = [member(0, caller), member(1, Uuid::from_u128(8))];
+    let only_me = json!({
+        "kind": "memberships",
+        "membership_ids": [membership(0).to_string()],
+        "sole_approver_waiver": true,
+    });
+    for asked in [
+        json!({}),
+        Value::Null,
+        json!({"kind": "any_member", "quorum": 1, "sod": "none", "decider": "policy"}),
+        only_me.clone(),
+        json!({"kind": "capability", "capability": "payment:approve", "sod": "none"}),
+    ] {
+        let spec = caller_spec(asked.clone());
+        assert!(spec.get("decider").is_none());
+        assert_eq!(
+            eligibility_with(&ctx, &approval(spec, Some(caller)), &with_another, true),
+            Eligibility::SodBlocked,
+            "{asked}"
+        );
+    }
+    let mine = |spec| approval(caller_spec(spec), Some(caller));
+    assert!(matches!(
+        eligibility_with(&ctx, &mine(json!({})), &alone, true),
+        Eligibility::Eligible { waiver: Some(_) }
+    ));
+    assert_eq!(
+        eligibility_with(&ctx, &mine(only_me), &alone, true),
+        Eligibility::SodBlocked
+    );
+    // Somebody else still decides it.
+    assert_eq!(
+        eligibility_with(
+            &ctx,
+            &approval(caller_spec(json!({})), Some(Uuid::from_u128(8))),
+            &with_another,
+            true
+        ),
+        Eligibility::Eligible { waiver: None }
     );
 }

@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { financeV2 } from "@finops/api-client";
 
+import { useFirms } from "../src/lib/firm";
 import { MENU_SECTIONS } from "../src/lib/nav";
 import { getPreferences } from "../src/lib/preferences";
 import { MenuScreen } from "../src/screens/more/MenuScreen";
@@ -17,13 +18,21 @@ jest.mock("../src/lib/preferences", () => ({ getPreferences: jest.fn() }));
 jest.mock("../src/lib/ui-hooks", () => ({
   useActiveTenant: () => "fixture-tenant",
 }));
+jest.mock("../src/lib/firm", () => ({ useFirms: jest.fn() }));
+
+const inFirms = (
+  firms: { id: string; name: string; firm_role: string; clients: number }[],
+) => jest.mocked(useFirms).mockReturnValue({ data: firms } as never);
 
 const emailIn = (enabled: boolean) =>
   jest
     .spyOn(financeV2.reads, "readEvidenceInboundEmail")
     .mockResolvedValue({ enabled, route: null, senders: [] });
 
-beforeEach(() => emailIn(true));
+beforeEach(() => {
+  emailIn(true);
+  inFirms([]);
+});
 afterEach(() => {
   stopQueries();
   jest.restoreAllMocks();
@@ -83,9 +92,43 @@ describe("MenuScreen", () => {
     emailIn(false);
     mountScreen(<MenuScreen />);
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Email-in" })).toBeNull(),
+      // A boolean: printing the element on each failed poll outlasts the wait.
+      expect(screen.queryByRole("button", { name: "Email-in" }) === null).toBe(
+        true,
+      ),
     );
     expect(screen.getByRole("button", { name: "Team" })).toBeTruthy();
+  });
+
+  it("offers Clients only to a person who belongs to a firm", () => {
+    workspaceIn("US");
+    const first = mountScreen(<MenuScreen />);
+    expect(screen.queryByRole("button", { name: "Clients" })).toBeNull();
+    first.unmount();
+
+    inFirms([
+      { id: "f1", name: "Shah & Co", firm_role: "PARTNER", clients: 24 },
+    ]);
+    mountScreen(<MenuScreen />);
+    expect(screen.getByText("Shah & Co")).toBeTruthy();
+    expect(screen.getByText("24")).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Clients" }));
+    expect(mockPush).toHaveBeenCalledWith("/firm");
+
+    // It is found by name like any page, and left out of other searches.
+    fireEvent.changeText(screen.getByLabelText("Find a page"), "clie");
+    expect(screen.getByRole("button", { name: "Clients" })).toBeTruthy();
+    expect(screen.queryByText("No page by that name")).toBeNull();
+    fireEvent.changeText(screen.getByLabelText("Find a page"), "bill");
+    expect(screen.queryByRole("button", { name: "Clients" })).toBeNull();
+  });
+
+  it("leaves the firm's client count out for staff, who see only their own", () => {
+    workspaceIn("US");
+    inFirms([{ id: "f1", name: "Shah & Co", firm_role: "STAFF", clients: 24 }]);
+    mountScreen(<MenuScreen />);
+    expect(screen.getByRole("button", { name: "Clients" })).toBeTruthy();
+    expect(screen.queryByText("24") === null).toBe(true);
   });
 
   it("calls the tax section GST for an India workspace", async () => {

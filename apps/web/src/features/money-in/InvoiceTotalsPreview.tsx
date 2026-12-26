@@ -114,6 +114,27 @@ export function InvoiceTotalsPreview({
             );
           })}
           <Row label="Total due" amount={query.data.gross_total} currency={currency} strong />
+          {previewComponentRows(query.data, "REVERSE_CHARGE").length > 0 ? (
+            <>
+              <Row
+                label="Reverse charge"
+                amount={query.data.self_assessed_total ?? "0"}
+                currency={currency}
+              />
+              {previewComponentRows(query.data, "REVERSE_CHARGE").map((row) => {
+                const description = lines.find((l) => l.line_id === row.line_key)?.description;
+                return (
+                  <Row
+                    key={row.key}
+                    sub
+                    label={`${row.name}${row.rate ? ` ${row.rate}%` : ""}${description ? `, ${description}` : ""}`}
+                    amount={row.tax_amount}
+                    currency={currency}
+                  />
+                );
+              })}
+            </>
+          ) : null}
         </dl>
       )}
     </section>

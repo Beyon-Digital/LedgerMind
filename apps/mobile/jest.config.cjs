@@ -7,7 +7,12 @@ const packageDirectory = (name) =>
 
 module.exports = {
   preset: "jest-expo",
-  setupFiles: ["react-native-gesture-handler/jestSetup"],
+  // The native kit has no runner of its own; its tests sit beside its parts.
+  roots: ["<rootDir>", "<rootDir>/../../packages/ui-native/src"],
+  setupFiles: [
+    "react-native-gesture-handler/jestSetup",
+    "<rootDir>/test-support/usual-text.js",
+  ],
   transformIgnorePatterns: [
     "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@sentry/react-native|native-base|standard-navigation|react-native-svg|react-native-drawer-layout|@tanstack/react-query))",
     "/node_modules/react-native-reanimated/plugin/",
@@ -25,6 +30,11 @@ module.exports = {
     "^react-native$": packageDirectory("react-native"),
     "^react-native-svg$": packageDirectory("react-native-svg"),
     // The shared package imports these from outside this app's node_modules.
+    "^@react-native-community/datetimepicker$":
+      "<rootDir>/test-support/datetimepicker.tsx",
+    "^@testing-library/react-native$": packageDirectory(
+      "@testing-library/react-native",
+    ),
     "^react-native-gesture-handler$": packageDirectory(
       "react-native-gesture-handler",
     ),

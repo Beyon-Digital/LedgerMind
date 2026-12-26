@@ -95,7 +95,7 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 
 - Every Copilot run for either storage kind calls the hosted core's relay with the account's OAuth token. The Local runtime binds the `hosted` provider from the signed-in session (replacing the manual `cloud/connect` token paste) and refreshes it with the existing token renewal.
 - The relay verifies the token, refuses a call when the balance is below the minimum reserve, forwards to the model provider (Azure OpenAI, existing), and settles credits afterwards under the existing rules (`ai-credits.md`: exact decimals, append-only ledger, once-only settle by run id, nothing held in flight). Abuse controls (my call): a model allowlist, a fixed per-call max-token ceiling, a per-account rate limit and a per-account concurrency limit, which together bound overspend from parallel calls. The call shape stays the plain OpenAI-compatible completion the `hosted` provider already speaks.
-- **Privacy rule (my call, to be confirmed in review):** the relay stores metering only (account, workspace id, run id, token counts, credits), never prompt or response text. Operational logs redact content.
+- **Recording (owner, 2026-12-25; replaces "the relay stores metering only"):** the relay stores every request and answer, encrypted, under the account that made the call, for the platform's retention period, calls from Local workspaces included. See `docs/finance-os/operations/ai-records.md`. Operational logs hold no content.
 - Cloud workspaces run their agent and tools on the hosted side as today. Local workspaces run tools on the device; only the model call crosses the network.
 
 ### 5. Payments (private repository)
@@ -141,7 +141,7 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 ## Calls made without the owner (change any of them)
 
 - Host names `ledgerminds.site` and `api.ledgerminds.site`.
-- The relay keeps no prompt or response text.
+- The relay keeps an encrypted record of every request and answer (owner, 2026-12-25; it first kept none).
 - The payments integration is a separate private billing service in the private infrastructure repository (replaces the earlier vendored-SDK call).
 - Names of the credit-grant interface and the buy-credits link.
 - First desktop version is `0.1.0`.

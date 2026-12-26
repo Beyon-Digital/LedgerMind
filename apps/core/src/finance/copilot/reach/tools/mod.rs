@@ -5,6 +5,7 @@
 
 pub mod apply;
 pub mod bank;
+pub mod classify;
 pub mod common;
 pub mod dispute;
 pub mod draft;
@@ -20,9 +21,11 @@ pub mod procurement;
 pub mod review_flow;
 pub mod sales;
 pub mod submissions;
+pub mod tax_return;
 
 pub use apply::PAYMENTS_APPLY;
 pub use bank::BANK_OPEN_ACCOUNT;
+pub use classify::ITEMS_CLASSIFY;
 pub use dispute::AR_DISPUTE_ITEM;
 pub use draft::{AP_DRAFT_BILL, AR_DRAFT_INVOICE};
 pub use edits::{CATALOG_UPDATE_ITEM, PARTY_UPDATE};
@@ -38,6 +41,7 @@ pub use procurement::{PROCUREMENT_CREATE_ORDER, PROCUREMENT_CREATE_REQUISITION};
 pub use review_flow::{CLOSE_CHECK_READINESS, PAYABLES_HOLD_PAYMENT, RECON_FIND_MATCHES};
 pub use sales::SALES_CREATE_ORDER;
 pub use submissions::{AR_RECORD_PROMISE, EXPENSES_SUBMIT_CLAIM, PAYABLES_SUBMIT_BILL};
+pub use tax_return::TAX_PREPARE_RETURN;
 
 #[cfg(test)]
 mod tests {
@@ -270,6 +274,52 @@ mod tests {
             AR_DRAFT_INVOICE.fact_keys(),
             ["party_known", "tax_override", "tax_item_chosen"]
         );
+    }
+
+    // Property 10: Overrides are a person's, with a reason (the model half; the
+    // reason and the freeze are `documents::input_credit` and the database case
+    // `tax_that_is_not_a_credit_becomes_cost`). Whatever a model sends, no draft
+    // tool lets through a tax input that only a person may state.
+    // Validates: Requirements 4.7, 5.4, 5.5, 8.7
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn p10_a_model_can_never_state_a_persons_tax_input(
+            key in prop::sample::select(vec![
+                "tax_inputs", "itc_override", "reverse_charge", "catch_up_base",
+                "certificate_number", "collection", "withholding", "tax_choice",
+            ]),
+            shape in 0usize..4,
+            on_line in proptest::bool::ANY,
+            reason in "[a-z ]{0,30}",
+        ) {
+            let value = match shape {
+                0 => json!({"value": true, "reason": reason}),
+                1 => json!({"outcome": "ELIGIBLE", "reason": reason}),
+                2 => json!({"reverse_charge": {"value": true, "reason": reason}}),
+                _ => json!(reason),
+            };
+            let mut args = invoice_args("1", "100");
+            if on_line {
+                args["lines"][0][key] = value;
+            } else {
+                args[key] = value;
+            }
+            for tool in [&AR_DRAFT_INVOICE, &AP_DRAFT_BILL] {
+                prop_assert!(tool.normalise(&args).is_err(), "{} took {key}", tool.name());
+            }
+            // The one tax input a model may name is a bill's section, and only
+            // its name survives.
+            let mut named = invoice_args("1", "100");
+            named["withholding_section"] = json!(" S1 ");
+            prop_assert!(AR_DRAFT_INVOICE.normalise(&named).is_err());
+            let bill = AP_DRAFT_BILL.normalise(&named).unwrap();
+            prop_assert_eq!(&bill["withholding_section"], &json!("S1"));
+            prop_assert_eq!(&AP_DRAFT_BILL.normalise(&bill).unwrap(), &bill);
+            named["withholding_section"] = json!({"section": "S1", "catch_up_base": "5"});
+            prop_assert!(AP_DRAFT_BILL.normalise(&named).is_err());
+        }
     }
 
     #[test]

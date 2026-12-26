@@ -185,6 +185,36 @@ pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
         reason: "what a person has seen is that person's own",
         in_words: "Mark your notifications as seen",
     },
+    Excluded {
+        covers: Covers::Prefix("commercial.sender_profile."),
+        reason: "the business details and bank account customers see are set by a person",
+        in_words: "Change the business details or bank account printed on your documents",
+    },
+    Excluded {
+        covers: Covers::Prefix("receivables.dunning."),
+        reason: "automatic payment reminders are set up and turned on by a person",
+        in_words: "Set up, turn on or run automatic payment reminders",
+    },
+    Excluded {
+        covers: Covers::Prefix("commercial.party.email_preference."),
+        reason: "whether a customer wants email is recorded by a person or the customer",
+        in_words: "Change whether a customer receives email",
+    },
+    Excluded {
+        covers: Covers::Exactly("payments.run.download"),
+        reason: "a payment file holds full account numbers; a person downloads it",
+        in_words: "Download a payment file",
+    },
+    Excluded {
+        covers: Covers::Exactly("payments.run.mark_returned"),
+        reason: "saying that the bank returned a payment needs a person",
+        in_words: "Say that the bank did not make a payment",
+    },
+    Excluded {
+        covers: Covers::Exactly("banking.account.store_details"),
+        reason: "bank account numbers are entered by a person",
+        in_words: "Enter or change your own bank account numbers",
+    },
 ];
 
 /// Operations an AI-originated call may never perform, whatever any policy set
@@ -201,9 +231,10 @@ pub fn excluded_reason(operation: &str) -> Option<&'static str> {
 pub const FLOOR_EXAMPLES: &[&str] = &["payments.release", "tax.return.gst.mark_filed"];
 
 /// Operations whose outcome can never be ALLOW (ADR-0011 floor rules):
-/// releasing a payment and marking a tax return as filed.
+/// releasing a payment (one at a time, or by exporting a payment file) and
+/// marking a tax return as filed.
 pub fn is_floor_operation(operation: &str) -> bool {
-    operation == "payments.release"
+    matches!(operation, "payments.release" | "payments.run.export")
         || (operation.starts_with("tax.return.")
             && (operation.ends_with(".file")
                 || operation.ends_with(".filed")
@@ -600,10 +631,11 @@ fn anchor_for(execution_id: Option<Uuid>) -> String {
         .unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
-/// The approval request nonce. A durable execution gets a nonce derived from
-/// its anchor so a second identical write in a later execution is a fresh
-/// approval rather than a collision with a consumed one; an ad-hoc call keeps
-/// nonce 1 so repeated identical held requests dedupe onto one review item.
+/// Which request for one approval this is; not a secret. A durable execution
+/// gets a number derived from its anchor so a second identical write in a later
+/// execution is a fresh approval rather than a collision with a consumed one; an
+/// ad-hoc call keeps 1 so repeated identical held requests dedupe onto one
+/// review item.
 fn request_nonce(anchor: &str, durable: bool) -> i64 {
     if !durable {
         return 1;
@@ -967,20 +999,20 @@ pub async fn replay_for(
     .await)
 }
 
-/// Would the workspace policy refuse this staged write outright (DENY)? Used at
-/// stage time so a write the policy would refuse never spends a person's click.
-/// Records the policy decision like any evaluation (decisions dedupe on their
-/// input hash). `Ok(true)` = DENY.
-pub async fn staged_write_denied(
+/// What the workspace policy would say to this staged write now, before anyone
+/// decides: the recorded evaluation with the floors [`submit_command`] applies.
+/// `None` when it cannot be evaluated; the full chain re-judges at execution
+/// and fails closed.
+pub async fn staged_write_outcome(
     registry: &DbRegistry,
     ctx: &TenantContext,
     staged: &StagedWrite,
     binding: &ReachBinding,
     origin: Origin,
-) -> Result<bool, PersistenceError> {
+) -> Result<Option<PolicyEffect>, PersistenceError> {
     let fctx = match resolve_lane(registry, ctx).await? {
         Ok(fctx) => fctx,
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
     let input = PolicyInput {
         command_type: staged.op().to_string(),
@@ -990,12 +1022,28 @@ pub async fn staged_write_denied(
         payload_digest: staged.bound_digest().to_string(),
         facts: command_facts(staged.op(), origin, binding.profile_id, staged.facts()),
     };
-    match workflow_service::evaluate_agent_write(registry, &fctx, input).await {
-        Ok((_, verdict)) => Ok(verdict.outcome == PolicyEffect::Deny),
-        // An evaluation failure never blocks staging; the full chain re-judges
-        // at execution and fails closed.
-        Err(_) => Ok(false),
-    }
+    let Ok((_, verdict)) = workflow_service::evaluate_agent_write(registry, &fctx, input).await
+    else {
+        return Ok(None);
+    };
+    let (outcome, _) = apply_floor(staged.op(), verdict.outcome);
+    Ok(Some(match (staged.tool().review(), outcome) {
+        (Review::Always, PolicyEffect::Allow) => PolicyEffect::RequireApproval,
+        (_, outcome) => outcome,
+    }))
+}
+
+/// Would the workspace policy refuse this staged write? An evaluation that
+/// cannot be made never blocks staging.
+pub async fn staged_write_denied(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    staged: &StagedWrite,
+    binding: &ReachBinding,
+    origin: Origin,
+) -> Result<bool, PersistenceError> {
+    let outcome = staged_write_outcome(registry, ctx, staged, binding, origin).await?;
+    Ok(outcome == Some(PolicyEffect::Deny))
 }
 
 /// Submit one staged command through the governed chain (spec section 6).
@@ -1270,7 +1318,7 @@ async fn propose_command(
     approver_spec: Value,
     policy_versions: Value,
     proposal_ref: String,
-    nonce: i64,
+    request_number: i64,
     create_work_item: bool,
     ttl_secs: Option<i64>,
     idempotency_key: String,
@@ -1297,7 +1345,7 @@ async fn propose_command(
             ttl_secs,
             impact_preview: staged.approval_view().clone(),
             proposal_ref: Some(proposal_ref),
-            request_nonce: nonce,
+            request_nonce: request_number,
             create_work_item,
             book_id: fctx.book_id(),
         },
@@ -1483,7 +1531,7 @@ async fn drive(
     fctx: &ResolvedExecutionContext,
     bound: &Bound<'_>,
     anchor: &str,
-    nonce: i64,
+    request_number: i64,
     origin: Origin,
     verdict: &GateVerdict,
     outcome: PolicyEffect,
@@ -1527,7 +1575,7 @@ async fn drive(
                     policy_versions,
                     impact_preview: journal_preview.unwrap_or_else(|| json!({})),
                     proposal_ref: Some(format!("copilot:{anchor}")),
-                    request_nonce: nonce,
+                    request_nonce: request_number,
                     ttl_secs: None,
                     create_work_item,
                     idempotency_key: format!("copilot-act:{anchor}:request"),
@@ -1543,7 +1591,7 @@ async fn drive(
                 approver_spec,
                 policy_versions,
                 format!("copilot:{anchor}"),
-                nonce,
+                request_number,
                 create_work_item,
                 // A short TTL is only right when the approval is decided in this
                 // same call; a held approval waits for a reviewer.
@@ -1793,6 +1841,7 @@ mod tests {
         ) {
             for op in [
                 "payments.release".to_string(),
+                "payments.run.export".to_string(),
                 format!("tax.return.{suffix}.mark_filed"),
                 format!("tax.return.{suffix}.file"),
             ] {

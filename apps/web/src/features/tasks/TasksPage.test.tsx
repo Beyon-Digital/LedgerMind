@@ -176,10 +176,17 @@ describe("Tasks: Needs you", () => {
     );
     expect(await screen.findByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
     expect(await screen.findByText("Approve a bill")).toBeVisible();
-    expect(screen.getAllByText(/Asha · Asked 3 hours ago · Expires in 20 hours/)).toHaveLength(1);
+    const row = within(screen.getByText("Approve a bill").closest("tr") as HTMLElement);
+    expect(row.getByRole("cell", { name: "Asha" })).toBeVisible();
+    expect(row.getByRole("cell", { name: "3 hours ago" })).toBeVisible();
+    expect(row.getByRole("cell", { name: "in 20 hours" })).toBeVisible();
     expect(screen.getByText("£250.00")).toBeVisible();
     expect(screen.getByText("€1,200.00")).toBeVisible();
-    expect(screen.getByText("Copilot · Asked 3 days ago")).toBeVisible();
+    const suggested = within(
+      screen.getByText("Post a suggested journal entry").closest("tr") as HTMLElement,
+    );
+    expect(suggested.getByRole("cell", { name: "Copilot" })).toBeVisible();
+    expect(suggested.getByRole("cell", { name: "3 days ago" })).toBeVisible();
     expect(screen.getAllByText("Waiting for your decision")).toHaveLength(1);
     expect(screen.getByText("Copilot suggested this and is waiting for you")).toBeVisible();
     // Each row carries its own record's currency and no other.
@@ -245,7 +252,7 @@ describe("Tasks: Needs you", () => {
   it("approves a bill through the bill's command, removes the row and leaves the others alone", async () => {
     const world = makeWorld({ needs: [bill(), reopen()] });
     run(world);
-    const row = (await screen.findByText("Approve a bill")).closest("li") as HTMLElement;
+    const row = (await screen.findByText("Approve a bill")).closest("tr") as HTMLElement;
     await userEvent.click(within(row).getByRole("button", { name: "Approve" }));
 
     await waitFor(() => expect(screen.queryByText("Approve a bill")).not.toBeInTheDocument());
@@ -264,6 +271,37 @@ describe("Tasks: Needs you", () => {
     const call = world.calls.find((c) => c.path.endsWith("/commands/workflow.approval.decide"));
     expect(call?.body).toMatchObject({ payload: { approval_id: REOPEN, decision: "REJECT" } });
     expect(await screen.findByText("Nothing waiting.")).toBeVisible();
+  });
+
+  it("rejects many at once through each row's own path, and leaves a suggestion's accept to its row", async () => {
+    const world = makeWorld({
+      needs: [bill(), reopen(), journalSuggestion(), heldJournal()],
+      commands: { "workflow.approval.decide": () => refused("FORBIDDEN") },
+    });
+    run(world);
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select all needs you" }));
+    // Accepting a suggestion posts a journal nobody has looked at, and a held
+    // approval has no approve: neither is part of Approve.
+    expect(screen.getByRole("button", { name: "Approve 2" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Reject 4" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog", { name: "Reject 4 items?" })).getByRole("button", {
+        name: "Reject",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "2 items rejected, 2 not" });
+    const failures = within(dialog).getAllByRole("listitem");
+    expect(failures.map((item) => item.firstElementChild?.textContent)).toEqual([
+      "Approve reopening a closed period",
+      "Review a change Copilot wants to make: Post a journal of 25.0000 USD dated 2026-06-15",
+    ]);
+    expect(failures[0]).not.toHaveTextContent("FORBIDDEN");
+    expect(world.calls.map((call) => call.path.split("/").at(-1))).toEqual([
+      "payables.bill.decide",
+      "workflow.approval.decide",
+      "agent.suggestion.reject",
+      "workflow.approval.decide",
+    ]);
   });
 
   it("shows a denied approval in words and keeps the row", async () => {
@@ -363,11 +401,11 @@ describe("Tasks: Needs you", () => {
       },
     });
     run(world);
-    const rows = await screen.findAllByRole("listitem");
+    const rows = await screen.findAllByTestId("list-row");
     await userEvent.click(within(rows[0] as HTMLElement).getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    await waitFor(() => expect(screen.getAllByTestId("list-row")).toHaveLength(1));
     await userEvent.click(screen.getByRole("button", { name: "Reject" }));
-    await waitFor(() => expect(screen.queryByRole("listitem")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId("list-row")).not.toBeInTheDocument());
     expect(world.calls.map((c) => c.path)).toEqual([
       "/api/v1/copilot/proposals/p1/approve",
       "/api/v1/copilot/proposals/p2/reject",

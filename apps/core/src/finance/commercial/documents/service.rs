@@ -278,7 +278,43 @@ fn draft_payload(spec: &DraftSpec) -> serde_json::Value {
         payload["place_of_supply"] =
             serde_json::json!({ "value": place.value, "reason": place.reason });
     }
+    if let Some(id) = &spec.tax.registration {
+        payload["tax_registration_id"] = serde_json::json!(id);
+    }
+    if spec.tax.inputs.is_stated() {
+        payload["tax_inputs"] = tax_inputs_payload(&spec.tax.inputs);
+    }
     payload
+}
+
+/// The stated keys of a draft's `tax_inputs`, `null` where one is removed.
+fn tax_inputs_payload(inputs: &TaxInputsSpec) -> serde_json::Value {
+    let mut out = serde_json::json!({});
+    if let Some(stated) = &inputs.reverse_charge {
+        out["reverse_charge"] = match stated {
+            Some(r) => serde_json::json!({ "value": r.value, "reason": r.reason }),
+            None => serde_json::Value::Null,
+        };
+    }
+    if let Some(stated) = &inputs.withholding {
+        out["withholding"] = match stated {
+            Some(WithholdingSpec::Section {
+                section,
+                catch_up_base,
+            }) => serde_json::json!({ "section": section, "catch_up_base": catch_up_base }),
+            Some(WithholdingSpec::None { reason }) => {
+                serde_json::json!({ "none_reason": reason })
+            }
+            None => serde_json::Value::Null,
+        };
+    }
+    if let Some(stated) = &inputs.collection {
+        out["collection"] = match stated {
+            Some(section) => serde_json::json!({ "section": section }),
+            None => serde_json::Value::Null,
+        };
+    }
+    out
 }
 
 /// Add a line's tax choice and reason to its payload entry when stated.
@@ -288,6 +324,15 @@ fn insert_line_tax_intent(line: &mut serde_json::Value, tax: &LineTaxIntent) {
     }
     if let Some(reason) = &tax.reason {
         line["tax_reason"] = serde_json::json!(reason);
+    }
+    if let Some(stated) = &tax.itc_override {
+        line["itc_override"] = serde_json::json!({
+            "outcome": crate::tax::itc::outcome_token(stated.outcome),
+            "reason": stated.reason,
+        });
+    }
+    if let Some(code) = &tax.hsn_sac {
+        line["hsn_sac"] = serde_json::json!(code);
     }
 }
 

@@ -85,14 +85,24 @@ pub async fn scope(tx: &DatabaseTransaction) -> Result<LaneScope, sea_orm::DbErr
     Ok(LaneScope::Canonical { entity_id, book_id })
 }
 
+/// How the statements count on a lane, in the words a report file prints. Kept
+/// beside the SQL it describes.
+pub fn statement_basis(lane: &LaneScope) -> &'static str {
+    match lane {
+        LaneScope::Legacy => "By posting time, in the currency of each entry",
+        LaneScope::Canonical { .. } => "By accounting date, in the books' currency",
+    }
+}
+
 /// `current_balance` column expression for the canonical lane: the sum of
-/// the account's posted lines on the primary book. `account_alias` is the
+/// the account's posted lines on the primary book, in the functional currency
+/// like every other figure of a statement. `account_alias` is the
 /// chart alias in the outer query (or bare `chart_of_accounts`); the
 /// interpolated pieces are a UUID literal and a fixed alias — never user
 /// input.
 pub fn balance_expr(book_id: Uuid, account_alias: &str) -> String {
     format!(
-        "(SELECT COALESCE(SUM(l.debit_amount - l.credit_amount), 0.0000) \
+        "(SELECT COALESCE(SUM(l.functional_debit - l.functional_credit), 0.0000) \
          FROM book_journal_lines l \
          WHERE l.account_id = {account_alias}.id AND l.book_id = '{book_id}')"
     )

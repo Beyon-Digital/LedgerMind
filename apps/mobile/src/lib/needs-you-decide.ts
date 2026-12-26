@@ -5,7 +5,6 @@
 //! only its reject. Mirrors the web `decisions.ts`.
 
 import {
-  commandIdempotencyKey,
   copilotApi,
   financeV2Api,
   type CallOptions,
@@ -13,7 +12,7 @@ import {
   type NeedItem,
 } from "@finops/api-client";
 
-import { attemptKey } from "./attempt-key";
+import { attemptKey, decide } from "./attempt-key";
 import { decideBill } from "./money-out";
 import { ensureSucceeded } from "./surface-commands";
 
@@ -35,11 +34,13 @@ async function runAction(
         reason: null,
       };
       ensureSucceeded(
-        await financeV2Api.commandWithRecovery(
-          "workflow.approval.decide",
-          payload,
-          commandIdempotencyKey("workflow.approval.decide", payload),
-          options,
+        await decide("workflow.approval.decide", payload, (key) =>
+          financeV2Api.commandWithRecovery(
+            "workflow.approval.decide",
+            payload,
+            key,
+            options,
+          ),
         ),
       );
       return;

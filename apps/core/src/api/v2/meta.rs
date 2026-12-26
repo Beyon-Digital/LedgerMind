@@ -23,9 +23,29 @@ use crate::finance::commands::{authority, uow};
 use crate::finance::identity;
 use crate::AppState;
 
+/// Whether a command also asks for the tax write scope, beside its capability.
+fn needs_tax_write(op: &str) -> bool {
+    op.starts_with("tax.return.")
+        || op.starts_with("tax.filing.")
+        || op.starts_with("tax.gst.")
+        || op == crate::tax::profile::service::SAVE_OPERATION
+}
+
+/// The capabilities an operation's handler asks for beside its authority row,
+/// which grants on any one of its own.
+fn also_needs(op: &str) -> &'static [&'static str] {
+    use crate::tax::returns::settle;
+    if op == settle::SETTLE_OPERATION || op == settle::REVERSE_OPERATION {
+        &["entity:manage"]
+    } else {
+        &[]
+    }
+}
+
 /// Whether an operation is available to the caller, and if not, why. Reason
 /// precedence: internal worker op, missing capability, missing scope, then the
-/// vault key (only for the bank-detail store). Pure, so it is property-tested.
+/// vault key (only for the operations that seal or open bank details). Pure, so
+/// it is property-tested.
 fn availability(
     op: &str,
     internal: bool,
@@ -39,7 +59,7 @@ fn availability(
         Some("missing_capability")
     } else if missing_scope {
         Some("missing_scope")
-    } else if op == crate::finance::vault::STORE_OPERATION {
+    } else if crate::finance::vault::needs_key(op) {
         vault.reason()
     } else {
         None
@@ -54,23 +74,22 @@ fn capability_row(
     vault: crate::finance::vault::VaultReadiness,
 ) -> Value {
     let pol = authority::policy_for(op);
-    let caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
+    let mut caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
+    caps.extend(also_needs(op));
     let missing: Vec<&str> = caps
         .iter()
         .copied()
         .filter(|c| !ctx.has_capability(c))
         .collect();
-    let missing_tax_scope = matches!(
-        op,
-        crate::tax::profile::service::SAVE_OPERATION | crate::tax::gst::SAVE_OPERATION
-    ) && !ctx.has_scope("tax:write");
+    let tax_scope = needs_tax_write(op);
+    let missing_tax_scope = tax_scope && !ctx.has_scope("tax:write");
     let (available, reason) =
         availability(op, internal, !missing.is_empty(), missing_tax_scope, vault);
     json!({
         "operation": op,
         "contract_version": pol.map(|p| p.contract_version).unwrap_or(1),
         "required_capabilities": caps,
-        "required_scopes": if matches!(op, crate::tax::profile::service::SAVE_OPERATION | crate::tax::gst::SAVE_OPERATION) {
+        "required_scopes": if tax_scope {
             vec!["tax:write"]
         } else {
             vec![]
@@ -105,6 +124,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     operations.extend(
         ops::INTERNAL
             .iter()
+            .chain(suite::INTERNAL.iter())
             .map(|op| capability_row(op, &ctx, true, vault)),
     );
     let reads: Vec<Value> = ops::READS
@@ -116,6 +136,10 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .chain(inbox::READS.iter())
         .chain(suite::READS.iter())
         .chain(suite::members::READS.iter())
+        .chain(suite::onboarding::READS.iter())
+        .chain(suite::documents_out::READS.iter())
+        .chain(suite::reporting::READS.iter())
+        .chain(suite::purchase_credit::READS.iter())
         .map(|(dom, name, route)| {
             json!({
                 "domain": dom,
@@ -146,14 +170,10 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "route": "/api/v2/finance/commands/tax.profile.save",
         "unavailable_reason": Value::Null,
     }));
-    for op in [
-        crate::tax::commands::ENABLE_OPERATION,
-        crate::tax::commands::DISABLE_OPERATION,
-        crate::tax::commands::UPGRADE_OPERATION,
-    ] {
+    for op in tax::CONFIGURATION_OPS {
         inventory.push(json!({
             "operation": op,
-            "domain": "tax",
+            "domain": op.split('.').next().unwrap_or("tax"),
             "state": "implemented",
             "mounted": true,
             "route": format!("/api/v2/finance/commands/{op}"),
@@ -183,7 +203,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     }
     for op in suite::OPS {
         let domain = op.split('.').next().unwrap_or("suite");
-        let reason = if *op == crate::finance::vault::STORE_OPERATION {
+        let reason = if crate::finance::vault::needs_key(op) {
             vault.reason()
         } else {
             None
@@ -313,6 +333,10 @@ async fn requester(
             "sign in with a catalog-bound identity",
         )
     })?;
+    // No workspace is named here, so no membership query says it.
+    crate::auth::ensure_account_active(&registry, user_id)
+        .await
+        .map_err(ApiErr::from)?;
     Ok((registry, user_id, issuer))
 }
 

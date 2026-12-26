@@ -297,7 +297,7 @@ describe("Banking: To review", () => {
     expect(command).not.toHaveBeenCalled();
 
     fireEvent.press(screen.getByRole("button", { name: "Confirm" }));
-    await screen.findByText("period_closed");
+    await screen.findByText("That period is closed.");
     expect(command.mock.calls[0]?.[0]).toBe("banking.line.categorize");
     expect(command.mock.calls[0]?.[1]).toEqual({
       bank_line_id: "line-1",

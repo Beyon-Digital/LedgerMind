@@ -41,10 +41,20 @@ pub static GRANTS: &[ReachGrant] = &[
             "procurement",
             "expenses",
             "memory",
+            // An item's HSN or SAC code. Not the desks': their ceilings hold no
+            // `party:write`, and a triggered run has nobody to ask.
+            "items",
             // Everyday actions that post or overwrite (ADR-0011, 8 December
             // 2026). A chat group only: no desk profile and no triggered run.
             "everyday",
         ],
+        writes: true,
+    },
+    // The GST return operator's own code stages the one tool of this group. No
+    // other profile holds it, and its model is offered no write at all.
+    ReachGrant {
+        profile_id: "agent.tax_preparer",
+        groups: &["tax_returns"],
         writes: true,
     },
 ];

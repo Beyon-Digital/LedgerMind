@@ -18,6 +18,7 @@ use crate::finance::commands::CommandError;
 
 use super::types::{invalid, EntityKind};
 use super::{catalog, service};
+use crate::tax::returns::copilot as returns;
 
 pub const TOOLS: &[&str] = &[
     "get_gst_draft",
@@ -28,7 +29,7 @@ pub const TOOLS: &[&str] = &[
 ];
 
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name)
+    TOOLS.contains(&name) || returns::is_tool(name)
 }
 
 fn spec(
@@ -50,7 +51,7 @@ fn spec(
 }
 
 pub fn specs() -> Vec<ToolSpec> {
-    vec![
+    let mut specs = vec![
         spec("preview_gst_draft", "Validate and summarize proposed GST working papers without saving, posting or filing. Exact amounts and reviewed evidence are required. Foreign currency requires a confirmed INR valuation; reverse-charge liability and credit are reviewed separately. Return unresolved section and eligibility questions to the user.", json!({"draft":crate::tax::gst::input_schema()}), &["draft"]),
         spec("get_gst_draft", "Read GST draft working papers and validation issues for a month. Cite the revision and digest. Purchase tax is not eligible credit; this does not prepare portal sections, establish a nil return, or file a return.", json!({"period":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}$"},"version":{"type":"integer","minimum":1}}), &["period"]),
         spec(
@@ -81,7 +82,9 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
             &["profile_version", "code", "amount", "document_date"],
         ),
-    ]
+    ];
+    specs.extend(returns::specs());
+    specs
 }
 
 #[derive(Deserialize)]
@@ -168,7 +171,7 @@ pub async fn invoke(
                 }
                 "get_gst_draft" => {
                     let req: GstArgs = decode(args)?;
-                    let draft = crate::tax::gst::get(tx,&fctx,&req.period,req.version).await?;
+                    let draft = crate::tax::gst::get(tx,&fctx,&req.period,req.version,None).await?;
                     Ok(json!({"draft":draft,"filing_available":false}))
                 }
                 "get_tax_profile" => {
@@ -193,7 +196,7 @@ pub async fn invoke(
                         "preview":preview,
                     }))
                 }
-                _ => Err(invalid("tool", "unknown tax tool")),
+                other => returns::read(tx, &fctx.entity_id(), other, args).await,
             }
         })
     }).await;

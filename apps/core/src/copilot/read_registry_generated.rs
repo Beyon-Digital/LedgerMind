@@ -3123,7 +3123,7 @@ mod reporting {
     /// Rebuild the routing shim the surviving legacy computations run on — only
     /// `tenant_id` is consumed (`resolve_target` looks the tenant schema up in
     /// the catalog); user/scopes are echoed for completeness.
-    fn legacy_tenant(
+    pub(crate) fn legacy_tenant(
         ctx: &crate::finance::authorization::ResolvedExecutionContext,
     ) -> crate::auth::TenantContext {
         crate::auth::TenantContext {
@@ -3133,7 +3133,7 @@ mod reporting {
             scopes: ctx.scopes().to_vec(),
         }
     }
-    fn accounting_err(e: crate::accounting::AccountingError) -> ApiErr {
+    pub(crate) fn accounting_err(e: crate::accounting::AccountingError) -> ApiErr {
         use crate::accounting::AccountingError::*;
         match e {
             NotFound(reason) => ApiErr::new(
@@ -3982,7 +3982,10 @@ LIMIT $7
             })
     }
     /// Decode a cursor made by [`encode_cursor`] with exactly `n` parts.
-    fn decode_cursor(raw: Option<String>, n: usize) -> Result<Option<Vec<String>>, ApiErr> {
+    pub(crate) fn decode_cursor(
+        raw: Option<String>,
+        n: usize,
+    ) -> Result<Option<Vec<String>>, ApiErr> {
         let Some(raw) = raw else { return Ok(None) };
         let bytes = URL_SAFE_NO_PAD
             .decode(raw.trim())
@@ -4029,7 +4032,7 @@ LIMIT $7
     // ---------------------------------------------------------------------------
 
     const PARTY_READ: &[&str] = &[cap::PARTY_READ, cap::PARTY_WRITE];
-    fn encode_cursor(parts: &[String]) -> String {
+    pub(crate) fn encode_cursor(parts: &[String]) -> String {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(parts).unwrap_or_default())
     }
     fn text_of(item: &Value, key: &str) -> String {
@@ -4174,12 +4177,17 @@ WHERE p.entity_id = $1::uuid AND p.party_id = $2::uuid
     pub const Q_LIST_BENEFICIARIES: ReadSql = ReadSql {
         name: "list_beneficiaries",
         sql: r#"
-SELECT beneficiary_id::text AS beneficiary_id, party_id::text AS party_id, label,
-       currency, account_display, status, current_revision, row_version,
-       created_at, updated_at
-FROM beneficiary_details
-WHERE entity_id = $1::uuid AND party_id = $2::uuid
-  AND ($3::text IS NULL OR status = $3::text)
+SELECT d.beneficiary_id::text AS beneficiary_id, d.party_id::text AS party_id, d.label,
+       d.currency, d.account_display, d.status, d.current_revision, d.row_version,
+       d.created_at, d.updated_at,
+       -- Whether a bank file can pay it (`vault::problem_of`).
+       EXISTS (SELECT 1 FROM bank_detail_secrets s
+                WHERE s.secret_ref = d.secret_ref AND s.entity_id = d.entity_id
+                  AND s.retired_at IS NULL
+                  AND s.account_display = d.account_display) AS details_stored
+FROM beneficiary_details d
+WHERE d.entity_id = $1::uuid AND d.party_id = $2::uuid
+  AND ($3::text IS NULL OR d.status = $3::text)
 "#,
         order: "label, beneficiary_id",
     };
@@ -4206,6 +4214,8 @@ SELECT h.header_id::text AS header_id,
        (SELECT COALESCE(SUM(l.gross_amount), 0)::text
           FROM commercial_lines_v2 l WHERE l.header_id = h.header_id) AS lines_gross_total,
        h.memo, h.original_header_id::text AS original_header_id,
+       (SELECT o.template_id::text FROM proj_recur_occurrences o
+         WHERE o.draft_header_id = h.header_id LIMIT 1) AS recurring_template_id,
        h.row_version, h.created_at
 FROM commercial_headers_v2 h
 LEFT JOIN parties p ON p.party_id = h.party_id
@@ -4282,6 +4292,7 @@ SELECT bank_account_id::text AS bank_account_id, party_id::text AS party_id,
        external_ref_masked, connector, posting_role,
        ledger_account_id::text AS ledger_account_id,
        clearing_account_id::text AS clearing_account_id,
+       (secret_ref IS NOT NULL) AS bank_details_stored,
        status, opened_at, closed_at, row_version
 FROM bank_accounts
 "#;
@@ -4324,6 +4335,18 @@ LIMIT $6
 "#,
         order: "created_at DESC, claim_id DESC",
     };
+    /// Claims ordered by a chosen column: `$1` to `$3` as in [`Q_LIST_CLAIMS`],
+    /// `$4` to `$7` cursor, `$8` limit.
+    fn sorted_claims_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+        // The list's own query up to its cursor, order and limit.
+        let (list, _) = Q_LIST_CLAIMS
+            .sql
+            .split_once("\n  AND ($4::text IS NULL")
+            .unwrap_or((Q_LIST_CLAIMS.sql, ""));
+        sort.page(list, "TRUE", "claim_id", 4)
+    }
+    /// The order `rows` applies outside a sorted query.
+    const SORTED_ORDER: &str = "sort_position";
     pub const Q_LIST_ITEMS: ReadSql = ReadSql {
         name: "list_items",
         sql: r#"
@@ -5096,6 +5119,58 @@ LIMIT $8
 "#,
         order: "code, project_id",
     };
+    /// Recurring invoices and bills with the version in force now (the first one
+    /// when none has started yet).
+    pub const Q_LIST_RECURRING_TEMPLATES: ReadSql = ReadSql {
+        name: "list_recurring_templates",
+        sql: r#"
+SELECT t.template_id::text AS template_id, t.code, t.document_kind, t.generation_mode,
+       t.party_id::text AS party_id, p.display_name AS party_name, t.currency,
+       t.frequency, t.lifecycle, t.start_date::text AS start_date,
+       t.end_date::text AS end_date, t.cycles_total, t.renewal,
+       t.next_period_start::text AS next_period_start, t.generated_count,
+       t.row_version, t.created_at, v.version_no,
+       v.effective_from::text AS effective_from,
+       COALESCE(v.spec->>'kind', 'FIXED') AS amount_kind,
+       v.spec->>'amount' AS amount, v.spec->'lines' AS lines
+FROM proj_recur_templates t
+JOIN parties p ON p.party_id = t.party_id
+LEFT JOIN LATERAL (
+    SELECT x.version_no, x.effective_from, x.spec
+    FROM proj_recur_template_versions x
+    WHERE x.template_id = t.template_id
+    ORDER BY (x.effective_from <= CURRENT_DATE) DESC,
+             CASE WHEN x.effective_from <= CURRENT_DATE THEN x.effective_from END DESC,
+             x.effective_from
+    LIMIT 1) v ON TRUE
+WHERE t.entity_id = $1::uuid
+  AND ($2::text IS NULL OR t.document_kind = $2::text)
+  AND ($3::text IS NULL OR t.lifecycle = $3::text)
+  AND ($4::text IS NULL OR t.party_id IN (SELECT party_family($4::uuid)))
+  AND ($5::text IS NULL OR (t.created_at, t.template_id) < ($5::timestamptz, $6::uuid))
+ORDER BY t.created_at DESC, t.template_id DESC
+LIMIT $7
+"#,
+        order: "created_at DESC, template_id DESC",
+    };
+    pub const Q_LIST_RECURRING_OCCURRENCES: ReadSql = ReadSql {
+        name: "list_recurring_occurrences",
+        sql: r#"
+SELECT o.occurrence_id::text AS occurrence_id, o.occurrence_key, o.occurrence_index,
+       o.period_start::text AS period_start, o.period_end::text AS period_end,
+       o.state, o.template_version_no, o.expected_amount::text AS expected_amount,
+       o.currency, o.failure_reason, o.generated_at,
+       o.draft_header_id::text AS header_id, h.status AS document_status,
+       h.document_number, o.approval_id::text AS approval_id
+FROM proj_recur_occurrences o
+LEFT JOIN commercial_headers_v2 h ON h.header_id = o.draft_header_id
+WHERE o.entity_id = $1::uuid AND o.template_id = $2::uuid
+  AND ($3::text IS NULL OR o.occurrence_index < $3::int)
+ORDER BY o.occurrence_index DESC
+LIMIT $4
+"#,
+        order: "occurrence_index DESC",
+    };
     pub const Q_SEARCH_ACCOUNTS: ReadSql = ReadSql {
         name: "search_accounts",
         sql: r#"
@@ -5151,6 +5226,31 @@ WHERE a.entity_id = $1::uuid
                 "CASE WHEN l.direction = 'CREDIT' THEN l.amount ELSE -l.amount END",
                 "l.booking_date",
             ),
+        )
+    }
+    /// Lines awaiting review ordered by a chosen column: `$2` bank account, `$3` to
+    /// `$6` cursor, `$7` limit. The page is found first, on the plain lines, so the
+    /// queue's per-line lookups run only for the lines on it.
+    fn sorted_review_queue_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+        let page = sort.page(
+            "SELECT l.bank_line_id, l.booking_date, l.amount, l.currency, l.payee, l.description, \
+                l.reference, a.display_name AS bank_account_name \
+         FROM bank_statement_lines l \
+         JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id \
+                             AND a.entity_id = l.entity_id \
+         WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED' \
+           AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)",
+            "TRUE",
+            "bank_line_id",
+            3,
+        );
+        let queue = review_queue_sql();
+        let (line, _) = queue
+            .split_once("\n  AND ($2::text IS NULL")
+            .unwrap_or((queue.as_str(), ""));
+        format!(
+            "SELECT q.*, p.sort_group, p.sort_key, p.sort_position FROM ({page}) p \
+         CROSS JOIN LATERAL ({line} AND l.bank_line_id = p.bank_line_id) q"
         )
     }
     /// B2: statement lines awaiting review, whatever session they are in.
@@ -5218,6 +5318,37 @@ WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
 ORDER BY l.booking_date DESC, l.bank_line_id DESC
 LIMIT $5
 "#;
+    /// The lines `banking/preview_rules` tries the rules on: the review queue's
+    /// lines in its order and paging, without its per-line match lookups.
+    pub const Q_PREVIEW_RULE_LINES: ReadSql = ReadSql {
+        name: "preview_rule_lines",
+        sql: r#"
+SELECT l.bank_line_id::text AS bank_line_id, l.bank_account_id::text AS bank_account_id,
+       a.display_name AS bank_account_name, l.booking_date::text AS booking_date,
+       l.amount::text AS amount,
+       CASE l.direction WHEN 'CREDIT' THEN 'IN' ELSE 'OUT' END AS direction,
+       l.currency::text AS currency, l.description, l.payee, l.reference
+FROM bank_statement_lines l
+JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id AND a.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
+  AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)
+  AND ($3::text IS NULL OR (l.booking_date, l.bank_line_id) < ($3::date, $4::uuid))
+ORDER BY l.booking_date DESC, l.bank_line_id DESC
+LIMIT $5
+"#,
+        order: "booking_date DESC, bank_line_id DESC",
+    };
+    // ---------------------------------------------------------------------------
+    // payment runs
+    // ---------------------------------------------------------------------------
+
+    const PAYMENT_RUN_READ: &[&str] = &[
+        cap::PAYMENT_PREPARE,
+        cap::PAYMENT_APPROVE,
+        cap::PAYMENT_RELEASE,
+        cap::PAYMENT_RECORD,
+        cap::AUDIT_READ,
+    ];
     /// B5 list: `$6` bucket, `$7`/`$8` cursor, `$9` limit.
     fn list_with_status_sql() -> String {
         format!(
@@ -5227,6 +5358,16 @@ LIMIT $5
          ORDER BY d.created_at DESC, d.header_id DESC \
          LIMIT $9"
     )
+    }
+    /// B5 list ordered by a chosen column: `$6` bucket, `$7` to `$10` cursor, `$11`
+    /// limit.
+    fn sorted_documents_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+        sort.page(
+            DOC_STATUS,
+            "$6::text IS NULL OR d.display_status = $6::text",
+            "header_id",
+            7,
+        )
     }
     // ---------------------------------------------------------------------------
     // standard layout (spec `standard-layout`, B1-B9)
@@ -5407,17 +5548,24 @@ SELECT r.payment_id::text AS payment_id,
        CASE r.kind WHEN 'RECEIPT' THEN 'RECEIVED' ELSE 'MADE' END AS direction,
        r.accounting_date::text AS payment_date,
        r.party_id::text AS party_id, p.display_name AS party_name,
-       r.amount::text AS amount, r.currency, r.channel AS method,
+       r.amount::text AS amount, r.currency,
+       -- A payment made by hand: how it was paid and the person's own reference
+       -- (`PaymentRecord::method` and `::reference` say the same).
+       COALESCE(h.paid_by, CASE r.channel WHEN 'SANDBOX' THEN 'MANUAL'
+                                          ELSE r.channel END) AS method,
        CASE WHEN r.source_ref LIKE 'quick:%' THEN NULLIF(substr(r.source_ref, 40), '')
+            WHEN r.source_ref LIKE 'intent:%' THEN h.paid_reference
             ELSE r.source_ref END AS reference,
        r.lifecycle AS status
 FROM payment_records r
 JOIN parties p ON p.party_id = r.party_id
+LEFT JOIN payment_intents h ON h.intent_id = r.intent_id
 WHERE r.entity_id = $1::uuid
   AND r.kind IN ('RECEIPT','PAYMENT')
   AND ($2::text IS NULL OR r.kind = $2::text)
   AND ($3::text IS NULL OR r.party_id IN (SELECT party_family($3::uuid)))
-  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text)
+  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text
+       OR h.paid_reference ILIKE $4::text)
   AND ($5::text IS NULL OR (r.accounting_date, r.payment_id) < ($5::date, $6::uuid))
 ORDER BY r.accounting_date DESC, r.payment_id DESC
 LIMIT $7
@@ -5654,6 +5802,12 @@ LIMIT 5
                     "net": m(&l.net),
                     "tax": m(&l.tax),
                     "gross": m(&l.gross),
+                    // `REVERSE_CHARGE`: the components are tax the
+                    // business assesses on itself (`self_assessed`), owed
+                    // to the tax authority and in neither `tax` nor
+                    // `gross`.
+                    "charge_basis": l.charge_basis.as_str(),
+                    "self_assessed": m(&l.self_assessed),
                     "tax_code": l.tax_code,
                     "components": l.components.iter().map(|c| json!({
                         "name": c.name,
@@ -5682,6 +5836,7 @@ LIMIT 5
             "net_total": m(&calc.net_total),
             "tax_total": m(&calc.tax_total),
             "gross_total": m(&calc.gross_total),
+            "self_assessed_total": m(&calc.self_assessed_total),
             "residual_net": m(&calc.residual_net),
         }))
     }
@@ -5812,8 +5967,19 @@ LIMIT 5
         )?;
         let employee = uuid_text(r.q_uuid("employee_party_id")?);
         let limit = r.limit(50)?;
-        let after = decode_cursor(r.cursor()?, 2)?;
+        let sort = crate::api::v2::suite::sorting::chosen(
+            crate::api::v2::suite::sorting::CLAIMS,
+            r.q_string("sort")?,
+            r.q_string("direction")?,
+        )?;
         let mut params = vec![s(r.entity().to_string()), opt(lifecycle), opt(employee)];
+        if let Some(sort) = sort {
+            params.extend(sort.cursor(r.cursor()?)?);
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, &sorted_claims_sql(&sort), SORTED_ORDER, params).await?;
+            return Ok(sort.finish(items, limit, "claim_id"));
+        }
+        let after = decode_cursor(r.cursor()?, 2)?;
         params.extend(cursor_values(&after, 2));
         params.push(DbValue::BigInt(Some(limit + 1)));
         let items = rows(tx, Q_LIST_CLAIMS.sql, Q_LIST_CLAIMS.order, params).await?;
@@ -6421,6 +6587,49 @@ LIMIT 5
         let items = rows(tx, Q_LIST_PROJECTS.sql, Q_LIST_PROJECTS.order, params).await?;
         Ok(finish(items, limit, &["code", "project_id"]))
     }
+    // projects.list_recurring_templates
+    pub(super) async fn read_projects_list_recurring_templates<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let kind = one_of(r.q_string("kind")?, "kind", &["INVOICE", "BILL"])?;
+        let lifecycle = one_of(
+            r.q_string("lifecycle")?,
+            "lifecycle",
+            &["ACTIVE", "SUSPENDED", "CANCELLED", "COMPLETED"],
+        )?;
+        let party = uuid_text(r.q_uuid("party_id")?);
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let mut params = vec![
+            s(r.entity().to_string()),
+            opt(kind),
+            opt(lifecycle),
+            opt(party),
+        ];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let q = &Q_LIST_RECURRING_TEMPLATES;
+        let items = rows(tx, q.sql, q.order, params).await?;
+        Ok(finish(items, limit, &["created_at", "template_id"]))
+    }
+    // projects.list_recurring_occurrences
+    pub(super) async fn read_projects_list_recurring_occurrences<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let template = r.q_uuid_req("template_id")?;
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 1)?;
+        let mut params = vec![s(r.entity().to_string()), s(template.to_string())];
+        params.extend(cursor_values(&after, 1));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let q = &Q_LIST_RECURRING_OCCURRENCES;
+        let items = rows(tx, q.sql, q.order, params).await?;
+        Ok(finish(items, limit, &["occurrence_index"]))
+    }
     // core.search_accounts
     pub(super) async fn read_core_search_accounts<'c>(
         r: &'c ReadCtx<'c>,
@@ -6471,18 +6680,188 @@ LIMIT 5
         need_any(r, BANK_READ)?;
         let account = uuid_text(r.q_uuid("bank_account_id")?);
         let limit = r.limit(50)?;
+        let sort = crate::api::v2::suite::sorting::chosen(
+            crate::api::v2::suite::sorting::BANK_LINES,
+            r.q_string("sort")?,
+            r.q_string("direction")?,
+        )?;
+        let mut params = vec![s(r.entity().to_string()), opt(account)];
+        let mut page = if let Some(sort) = sort {
+            params.extend(sort.cursor(r.cursor()?)?);
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, &sorted_review_queue_sql(&sort), SORTED_ORDER, params).await?;
+            sort.finish(items, limit, "bank_line_id")
+        } else {
+            let after = decode_cursor(r.cursor()?, 2)?;
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                &review_queue_sql(),
+                "booking_date DESC, bank_line_id DESC",
+                params,
+            )
+            .await?;
+            finish(items, limit, &["booking_date", "bank_line_id"])
+        };
+        if let Some(items) = page["items"].as_array_mut() {
+            crate::finance::banking::rules::store::suggest(tx, r.entity(), items).await?;
+            crate::finance::payment_runs::confirm::suggest(tx, r.entity(), items).await?;
+        }
+        Ok(page)
+    }
+    // banking.list_rules
+    pub(super) async fn read_banking_list_rules<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, BANK_READ)?;
+        let status = one_of(r.q_string("status")?, "status", &["ACTIVE", "ARCHIVED"])?;
+        let items = rows(
+            tx,
+            &crate::finance::banking::rules::store::list_sql(),
+            crate::finance::banking::rules::store::LIST_ORDER,
+            vec![s(r.entity().to_string()), opt(status), opt(None)],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // banking.preview_rules
+    pub(super) async fn read_banking_preview_rules<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, BANK_READ)?;
+        let account = uuid_text(r.q_uuid("bank_account_id")?);
+        let rule = r.q_uuid("rule_id")?;
+        let candidate = r.q_json("candidate")?;
+        let limit = r.limit(100)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let mut params = vec![s(r.entity().to_string()), opt(account)];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let lines = rows(
+            tx,
+            Q_PREVIEW_RULE_LINES.sql,
+            Q_PREVIEW_RULE_LINES.order,
+            params,
+        )
+        .await?;
+        let mut page = finish(lines, limit, &["booking_date", "bank_line_id"]);
+        crate::api::v2::suite::bank_rules::preview(tx, r.ctx, rule, candidate, &mut page).await?;
+        Ok(page)
+    }
+    // payments.run_candidates
+    pub(super) async fn read_payments_run_candidates<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, PAYMENT_RUN_READ)?;
+        let items = rows(
+            tx,
+            crate::finance::payment_runs::store::CANDIDATES,
+            crate::finance::payment_runs::store::CANDIDATES_ORDER,
+            vec![
+                s(r.entity().to_string()),
+                opt(None),
+                DbValue::BigInt(Some(crate::finance::payment_runs::store::MAX_CANDIDATES)),
+            ],
+        )
+        .await?;
+        let groups = crate::finance::payment_runs::store::grouped(items)?;
+        Ok(json!({ "groups": groups }))
+    }
+    // payments.list_runs
+    pub(super) async fn read_payments_list_runs<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, PAYMENT_RUN_READ)?;
+        let status = one_of(
+            r.q_string("status")?,
+            "status",
+            &["DRAFT", "EXPORTED", "CLOSED", "CANCELLED"],
+        )?;
+        let items = rows(
+            tx,
+            crate::finance::payment_runs::store::RUNS,
+            crate::finance::payment_runs::store::RUNS_ORDER,
+            vec![s(r.entity().to_string()), opt(status), opt(None)],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // payments.get_run
+    pub(super) async fn read_payments_get_run<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, PAYMENT_RUN_READ)?;
+        let id = r.q_uuid_req("run_id")?;
+        Ok(crate::finance::payment_runs::store::shown(tx, r.entity(), id).await?)
+    }
+    // payments.preview_vendor_advance
+    pub(super) async fn read_payments_preview_vendor_advance<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, PAYMENT_RUN_READ)?;
+        let party = r.q_uuid_req("party_id")?;
+        let section = r.q_string_req("section")?;
+        let currency = r.q_string_req("currency")?;
+        let amount = wire::money_v(&Value::String(r.q_string_req("amount")?))
+            .map_err(|e| e.field("amount"))?;
+        let date = r.q_date_req("accounting_date")?;
+        Ok(crate::finance::settlements::withholding::preview_advance(
+            tx,
+            &r.entity(),
+            &party,
+            &section,
+            &currency,
+            &date,
+            amount,
+        )
+        .await?)
+    }
+    // commercial.issued_input_credit
+    pub(super) async fn read_commercial_issued_input_credit<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let header = r.q_uuid_req("header_id")?;
+        Ok(
+            crate::finance::commercial::documents::input_credit::issued(tx, &r.entity(), &header)
+                .await?,
+        )
+    }
+    // payments.list_waiting
+    pub(super) async fn read_payments_list_waiting<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, PAYMENT_RUN_READ)?;
+        let account = uuid_text(r.q_uuid("bank_account_id")?);
+        let limit = r.limit(50)?;
         let after = decode_cursor(r.cursor()?, 2)?;
         let mut params = vec![s(r.entity().to_string()), opt(account)];
         params.extend(cursor_values(&after, 2));
         params.push(DbValue::BigInt(Some(limit + 1)));
         let items = rows(
             tx,
-            &review_queue_sql(),
-            "booking_date DESC, bank_line_id DESC",
+            crate::finance::payment_runs::store::WAITING,
+            crate::finance::payment_runs::store::WAITING_ORDER,
             params,
         )
         .await?;
-        Ok(finish(items, limit, &["booking_date", "bank_line_id"]))
+        let mut page = finish(items, limit, &["pay_date", "payment_run_line_id"]);
+        if let Some(items) = page["items"].as_array_mut() {
+            // What a statement says is the bank readers' to see.
+            if need_any(r, BANK_READ).is_ok() {
+                crate::finance::payment_runs::confirm::suggest_lines(tx, r.entity(), items).await?;
+            }
+        }
+        Ok(page)
     }
     // commercial.list_with_status
     pub(super) async fn read_commercial_list_with_status<'c>(
@@ -6495,7 +6874,11 @@ LIMIT 5
         let party = uuid_text(r.q_uuid("party_id")?);
         let pattern = like(r.q_string("q")?);
         let limit = r.limit(50)?;
-        let after = decode_cursor(r.cursor()?, 2)?;
+        let sort = crate::api::v2::suite::sorting::chosen(
+            crate::api::v2::suite::sorting::DOCUMENTS,
+            r.q_string("sort")?,
+            r.q_string("direction")?,
+        )?;
         let today = workspace_today(r, tx).await?;
         let mut params = vec![
             s(r.entity().to_string()),
@@ -6505,6 +6888,13 @@ LIMIT 5
             s(today),
             opt(bucket),
         ];
+        if let Some(sort) = sort {
+            params.extend(sort.cursor(r.cursor()?)?);
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, &sorted_documents_sql(&sort), SORTED_ORDER, params).await?;
+            return Ok(sort.finish(items, limit, "header_id"));
+        }
+        let after = decode_cursor(r.cursor()?, 2)?;
         params.extend(cursor_values(&after, 2));
         params.push(DbValue::BigInt(Some(limit + 1)));
         let items = rows(
@@ -6539,6 +6929,88 @@ LIMIT 5
         )
         .await?;
         Ok(json!({ "items": items }))
+    }
+    // reporting.cash_flow
+    pub(super) async fn read_reporting_cash_flow<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let period = crate::finance::reporting::cash_flow::Period {
+            start: r.q_date_req("start")?.naive(),
+            end: r.q_date_req("end")?.naive(),
+        };
+        Ok(crate::finance::reporting::cash_flow::read(tx, r.entity(), period).await?)
+    }
+    // reporting.list_budgets
+    pub(super) async fn read_reporting_list_budgets<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let items = rows(
+            tx,
+            crate::finance::reporting::budgets::store::BUDGETS,
+            crate::finance::reporting::budgets::store::BUDGETS_ORDER,
+            vec![s(r.entity().to_string()), opt(None)],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // reporting.get_budget
+    pub(super) async fn read_reporting_get_budget<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let budget = r.q_uuid_req("budget_id")?;
+        let revision = r.q_i64("revision")?;
+        Ok(
+            crate::finance::reporting::budgets::service::get(tx, r.entity(), budget, revision)
+                .await?,
+        )
+    }
+    // reporting.budget_vs_actual
+    pub(super) async fn read_reporting_budget_vs_actual<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        Ok(crate::finance::reporting::budgets::service::against_actual(
+            tx,
+            r.entity(),
+            r.q_uuid_req("budget_id")?,
+            r.q_i64("revision")?,
+            r.q_i64("from_period")?,
+            r.q_i64("to_period")?,
+        )
+        .await?)
+    }
+    // reporting.budget_prefill
+    pub(super) async fn read_reporting_budget_prefill<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let uplift = match r.q_string("uplift")? {
+            Some(raw) => wire::dec_v(&Value::String(raw)).map_err(|e| e.field("uplift"))?,
+            None => rust_decimal::Decimal::ZERO,
+        };
+        Ok(crate::finance::reporting::budgets::service::prefill(
+            tx,
+            r.entity(),
+            r.q_uuid_req("fiscal_year_id")?,
+            uplift,
+        )
+        .await?)
+    }
+    // reporting.list_cash_classes
+    pub(super) async fn read_reporting_list_cash_classes<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        Ok(crate::finance::reporting::cash_flow::list_classes(tx, r.entity()).await?)
     }
     // reporting.cash_flow_monthly
     pub(super) async fn read_reporting_cash_flow_monthly<'c>(
@@ -6981,9 +7453,18 @@ mod tax {
     use super::prelude::*;
     use crate::api::v2::wire::{self, ApiErr};
     use crate::finance::authorization::ResolvedExecutionContext;
+    use crate::finance::commercial::documents;
+    use crate::finance::commercial::master_data::classification;
     use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+    use crate::tax::export;
+    use crate::tax::gst_details;
+    use crate::tax::hsn;
     use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
     use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+    use crate::tax::returns;
+    use crate::tax::scheme;
+    use crate::tax::several;
+    use crate::tax::withholding;
     use crate::tax::{tax_report_tx, TaxReportFilters};
     use crate::AppState;
     use serde_json::{json, Map, Value};
@@ -7018,13 +7499,47 @@ mod tax {
     fn cmd_err(e: crate::tax::TaxError) -> ApiErr {
         ApiErr::from(crate::finance::commands::CommandError::from(e))
     }
+    /// A read's `limit`: 1 to `max`, `default` when absent.
+    fn limit_of(stated: Option<i64>, default: usize, max: usize) -> Result<usize, ApiErr> {
+        match stated {
+            None => Ok(default),
+            Some(v) => usize::try_from(v)
+                .ok()
+                .filter(|v| (1..=max).contains(v))
+                .ok_or_else(|| ApiErr::invalid_field("limit", format!("expected 1 to {max}"))),
+        }
+    }
+    /// The return a read is about: `registration_id`, `form`, `period_start`
+    /// (`YYYY-MM`) and `period_months` (1, or 3 for a quarter).
+    fn return_of(
+        r: &wire::ReadCtx<'_>,
+    ) -> Result<(uuid::Uuid, returns::ReturnForm, returns::TaxPeriod), ApiErr> {
+        let registration = r.q_uuid_req("registration_id")?;
+        let form = returns::ReturnForm::parse(&r.q_string_req("form")?)?;
+        let start = r.q_string_req("period_start")?;
+        let months = r.q_i64("period_months")?.unwrap_or(1);
+        Ok((
+            registration,
+            form,
+            returns::TaxPeriod::parse(&start, months)?,
+        ))
+    }
+    fn page_of(r: &wire::ReadCtx<'_>) -> Result<returns::reads::Page, ApiErr> {
+        let offset = match r.q_i64("offset")? {
+            Some(v) => usize::try_from(v)
+                .map_err(|_| ApiErr::invalid_field("offset", "must not be negative"))?,
+            None => 0,
+        };
+        let limit = limit_of(r.q_i64("limit")?, 200, returns::reads::PAGE_MAX)?;
+        Ok(returns::reads::Page { offset, limit })
+    }
     // tax.gst-draft
     pub(super) async fn read_tax_gst_draft<'c>(
         r: &'c ReadCtx<'c>,
         tx: &'c DatabaseTransaction,
     ) -> Result<impl Into<Value>, ApiErr> {
         Ok(
-            json!({"draft": crate::tax::gst::get(tx,r.ctx,&r.q_string_req("period")?,version(r,"version")?).await?}),
+            json!({"draft": crate::tax::gst::get(tx,r.ctx,&r.q_string_req("period")?,version(r,"version")?,r.q_uuid("registration_id")?).await?}),
         )
     }
     // tax.catalog
@@ -7170,6 +7685,345 @@ mod tax {
         .map_err(cmd_err)?;
         serde_json::to_value(report).map_err(|_| ApiErr::dependency("tax_report_serialization"))
     }
+    // tax.hsn-search
+    pub(super) async fn read_tax_hsn_search<'c>(
+        r: &'c ReadCtx<'c>,
+        _tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let q = r.q_string_req("q")?;
+        let kind =
+            r.q_enum::<crate::finance::commercial::master_data::types::CatalogItemKind>("kind")?;
+        let limit = limit_of(r.q_i64("limit")?, 20, hsn::SEARCH_LIMIT)?;
+        let dictionary = hsn::dictionary();
+        Ok(json!({
+            "matches": dictionary.search(&q, kind, limit),
+            "dictionary_version": dictionary.version,
+            "headings_complete": dictionary.headings_complete,
+        }))
+    }
+    // tax.unclassified-items
+    pub(super) async fn read_tax_unclassified_items<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let limit = limit_of(r.q_i64("limit")?, 100, 500)?;
+        Ok(classification::unclassified_items(tx, r.ctx.entity_id(), limit).await?)
+    }
+    // tax.item-classifications
+    pub(super) async fn read_tax_item_classifications<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let item = r.q_uuid_req("catalog_item_id")?;
+        Ok(classification::history(tx, r.ctx.entity_id(), item).await?)
+    }
+    // tax.document-facts
+    pub(super) async fn read_tax_document_facts<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let header_id = r.q_uuid_req("header_id")?;
+        let entity_id = r.ctx.entity_id();
+        let header = documents::rows::get_header(tx, &entity_id, &header_id)
+            .await?
+            .ok_or_else(|| documents::DocumentError::not_found("document", header_id))?;
+        let facts = documents::gst_facts::read(tx, &entity_id, &header_id).await?;
+        let absent = match (&facts, header.status) {
+            (Some(_), _) => None,
+            (None, documents::DocumentStatus::Draft) => Some("not_issued"),
+            (None, _) => Some("issued_without_gst_facts"),
+        };
+        Ok(json!({
+            "header_id": header_id.to_string(),
+            "facts": facts,
+            "absent_reason": absent,
+        }))
+    }
+    // tax.registration-details
+    pub(super) async fn read_tax_registration_details<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let details = gst_details::current_details(tx, &registration).await?;
+        Ok(json!({"details": details, "can_configure": can_configure(r.ctx)}))
+    }
+    // tax.registration-scheme
+    pub(super) async fn read_tax_registration_scheme<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let as_of = r.q_date_req("as_of")?.to_db_string();
+        Ok(scheme::history(tx, &registration, &as_of).await?)
+    }
+    // tax.composition-liability
+    pub(super) async fn read_tax_composition_liability<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let quarter = r.q_string_req("quarter")?;
+        let entity_id = r.ctx.entity_id();
+        Ok(scheme::quarter_liability(tx, &entity_id, &registration, &quarter).await?)
+    }
+    // tax.units
+    pub(super) async fn read_tax_units<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        Ok(gst_details::units(tx, &r.ctx.entity_id()).await?)
+    }
+    // tax.withholding-sections
+    pub(super) async fn read_tax_withholding_sections<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let date = r.q_date_req("date")?.to_db_string();
+        Ok(withholding::party::sections(tx, &r.ctx.entity_id(), &date).await?)
+    }
+    // tax.withholding-party
+    pub(super) async fn read_tax_withholding_party<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let party_id = r.q_uuid_req("party_id")?;
+        Ok(withholding::party::profile(tx, &r.ctx.entity_id(), &party_id).await?)
+    }
+    // tax.withholding-ytd
+    pub(super) async fn read_tax_withholding_ytd<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let party_id = r.q_uuid_req("party_id")?;
+        let section = r.q_string_req("section")?;
+        let fy = r.q_string_req("fy")?;
+        let entity_id = r.ctx.entity_id();
+        Ok(documents::withholding::year_read(tx, &entity_id, &party_id, &section, &fy).await?)
+    }
+    // tax.document-withholding
+    pub(super) async fn read_tax_document_withholding<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let header_id = r.q_uuid_req("header_id")?;
+        let row = documents::withholding::read(tx, &r.ctx.entity_id(), &header_id).await?;
+        Ok(json!({"header_id": header_id.to_string(), "withholding": row}))
+    }
+    // tax.einvoice
+    pub(super) async fn read_tax_einvoice<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let header_id = r.q_uuid_req("header_id")?;
+        Ok(export::load::einvoice(tx, &r.ctx.entity_id(), &header_id).await?)
+    }
+    // tax.calendar
+    pub(super) async fn read_tax_calendar<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let today = returns::calendar::today_ist();
+        let (first, last) = returns::calendar::default_range(today);
+        let from = match r.q_string("from")? {
+            Some(month) => returns::parse_month("from", &month)?,
+            None => first,
+        };
+        let to = match r.q_string("to")? {
+            Some(month) => returns::parse_month("to", &month)?,
+            None => last,
+        };
+        let only = r.q_uuid("registration_id")?;
+        let entity_id = r.ctx.entity_id();
+        Ok(returns::calendar::read(tx, &entity_id, only, from, to, today).await?)
+    }
+    pub(super) fn prep_read_tax_calendar<'c>(
+        registry: &'c crate::db::DbRegistry,
+        ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
+    ) -> super::PrepFut<'c> {
+        seed(registry, ctx)
+    }
+    // tax.return-preview
+    pub(super) async fn read_tax_return_preview<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let (registration, form, period) = return_of(r)?;
+        let page = page_of(r)?;
+        let entity_id = r.ctx.entity_id();
+        Ok(returns::reads::preview(tx, &entity_id, &registration, form, period, page).await?)
+    }
+    // tax.return
+    pub(super) async fn read_tax_return<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let (registration, form, period) = return_of(r)?;
+        let wanted = version(r, "version")?;
+        let page = page_of(r)?;
+        let entity_id = r.ctx.entity_id();
+        let today = returns::calendar::today_ist();
+        Ok(returns::reads::detail(
+            tx,
+            &entity_id,
+            &registration,
+            form,
+            period,
+            wanted,
+            page,
+            today,
+        )
+        .await?)
+    }
+    pub(super) fn prep_read_tax_return<'c>(
+        registry: &'c crate::db::DbRegistry,
+        ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
+    ) -> super::PrepFut<'c> {
+        seed(registry, ctx)
+    }
+    // tax.gstr2b
+    pub(super) async fn read_tax_gstr2b<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let month = returns::parse_month("period", &r.q_string_req("period")?)?;
+        let wanted = version(r, "version")?;
+        let page = page_of(r)?;
+        let entity_id = r.ctx.entity_id();
+        Ok(returns::reads::gstr2b(tx, &entity_id, &registration, month, wanted, page).await?)
+    }
+    // tax.liability
+    pub(super) async fn read_tax_liability<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let start = r.q_string_req("period_start")?;
+        let months = r.q_i64("period_months")?.unwrap_or(1);
+        let period = returns::TaxPeriod::parse(&start, months)?;
+        let entity_id = r.ctx.entity_id();
+        let today = returns::calendar::today_ist();
+        Ok(returns::reads::liability(tx, &entity_id, &registration, period, today).await?)
+    }
+    pub(super) fn prep_read_tax_liability<'c>(
+        registry: &'c crate::db::DbRegistry,
+        ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
+    ) -> super::PrepFut<'c> {
+        seed(registry, ctx)
+    }
+    // tax.return-export
+    pub(super) async fn read_tax_return_export<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let (registration, form, period) = return_of(r)?;
+        let wanted = version(r, "version")?;
+        let format = r.q_string("format")?.unwrap_or_else(|| "json".into());
+        let format = returns::reads::Format::parse(&format, form)?;
+        let entity_id = r.ctx.entity_id();
+        let today = returns::calendar::today_ist();
+        Ok(returns::reads::export(
+            tx,
+            &entity_id,
+            &registration,
+            form,
+            period,
+            wanted,
+            format,
+            today,
+        )
+        .await?)
+    }
+    pub(super) fn prep_read_tax_return_export<'c>(
+        registry: &'c crate::db::DbRegistry,
+        ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
+    ) -> super::PrepFut<'c> {
+        seed(registry, ctx)
+    }
+}
+
+mod suite_onboarding {
+    use super::prelude::*;
+    use crate::api::v2::wire::{self, ApiErr, ReadCtx};
+    use crate::finance::accounts::import;
+    use crate::finance::authorization::capability as cap;
+    use crate::finance::setup::{choices, opening, starter_chart, template};
+    use crate::AppState;
+    use serde_json::{Map, Value};
+    /// Who may look at how the books are set up: anyone who keeps or reads them.
+    const SETUP_READ: &[&str] = &[
+        cap::ENTITY_MANAGE,
+        cap::JOURNAL_POST,
+        cap::REPORT_EXPORT,
+        cap::PARTY_READ,
+    ];
+    /// Require at least one of `caps`.
+    fn need_any(r: &ReadCtx<'_>, caps: &[&str]) -> Result<(), ApiErr> {
+        if caps.iter().any(|c| r.ctx.has_capability(c)) {
+            return Ok(());
+        }
+        Err(ApiErr::new(
+            "FORBIDDEN",
+            format!("capability:{}", caps.join("|")),
+            "request the missing capability",
+        ))
+    }
+    // setup.starter_chart
+    pub(super) async fn read_setup_starter_chart<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        let spec = crate::finance::setup::starter_chart::StarterSpec {
+            country: r.q_string("country")?,
+            replace_unused: r.q_bool("replace_unused")?.unwrap_or(false),
+        };
+        Ok(crate::finance::setup::starter_chart::preview(tx, &spec).await?)
+    }
+    // setup.opening
+    pub(super) async fn read_setup_opening<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::opening::read(tx, r.ctx).await?)
+    }
+    // setup.checklist
+    pub(super) async fn read_setup_checklist<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::checklist::read(tx, r.ctx.entity_id(), r.ctx.book_id()).await?)
+    }
+    // setup.chart_template
+    pub(super) async fn read_setup_chart_template<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::template::export(tx).await?)
+    }
 }
 
 pub static READS: &[ReadSpec] = &[
@@ -7266,6 +8120,14 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "banking.list_rules",
+        params: &[ReadParam {
+            name: "status",
+            kind: "string",
+            required: false,
+        }],
+    },
+    ReadSpec {
         name: "banking.list_staged_rows",
         params: &[
             ReadParam {
@@ -7291,11 +8153,51 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "banking.preview_rules",
+        params: &[
+            ReadParam {
+                name: "bank_account_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "rule_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "candidate",
+                kind: "json",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "banking.review_queue",
         params: &[
             ReadParam {
                 name: "bank_account_id",
                 kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "sort",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "direction",
+                kind: "string",
                 required: false,
             },
             ReadParam {
@@ -7608,6 +8510,14 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "commercial.issued_input_credit",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
         name: "commercial.list_beneficiaries",
         params: &[
             ReadParam {
@@ -7756,6 +8666,16 @@ pub static READS: &[ReadSpec] = &[
             },
             ReadParam {
                 name: "q",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "sort",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "direction",
                 kind: "string",
                 required: false,
             },
@@ -8589,6 +9509,16 @@ pub static READS: &[ReadSpec] = &[
             ReadParam {
                 name: "employee_party_id",
                 kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "sort",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "direction",
+                kind: "string",
                 required: false,
             },
             ReadParam {
@@ -9629,6 +10559,76 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "payments.get_run",
+        params: &[ReadParam {
+            name: "run_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "payments.list_runs",
+        params: &[ReadParam {
+            name: "status",
+            kind: "string",
+            required: false,
+        }],
+    },
+    ReadSpec {
+        name: "payments.list_waiting",
+        params: &[
+            ReadParam {
+                name: "bank_account_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "payments.preview_vendor_advance",
+        params: &[
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "section",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "currency",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "amount",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "accounting_date",
+                kind: "date",
+                required: true,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "payments.run_candidates",
+        params: &[],
+    },
+    ReadSpec {
         name: "posting.get_journal",
         params: &[ReadParam {
             name: "id",
@@ -10173,6 +11173,56 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "projects.list_recurring_occurrences",
+        params: &[
+            ReadParam {
+                name: "template_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "projects.list_recurring_templates",
+        params: &[
+            ReadParam {
+                name: "kind",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "lifecycle",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "receivables.get_allocation",
         params: &[ReadParam {
             name: "allocation_id",
@@ -10460,6 +11510,61 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "reporting.budget_prefill",
+        params: &[
+            ReadParam {
+                name: "uplift",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "fiscal_year_id",
+                kind: "uuid",
+                required: true,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "reporting.budget_vs_actual",
+        params: &[
+            ReadParam {
+                name: "budget_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "revision",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "from_period",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "to_period",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "reporting.cash_flow",
+        params: &[
+            ReadParam {
+                name: "start",
+                kind: "date",
+                required: true,
+            },
+            ReadParam {
+                name: "end",
+                kind: "date",
+                required: true,
+            },
+        ],
+    },
+    ReadSpec {
         name: "reporting.cash_flow_monthly",
         params: &[ReadParam {
             name: "months",
@@ -10492,6 +11597,21 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "reporting.get_budget",
+        params: &[
+            ReadParam {
+                name: "budget_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "revision",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "reporting.income_statement",
         params: &[
             ReadParam {
@@ -10513,6 +11633,14 @@ pub static READS: &[ReadSpec] = &[
             kind: "int",
             required: false,
         }],
+    },
+    ReadSpec {
+        name: "reporting.list_budgets",
+        params: &[],
+    },
+    ReadSpec {
+        name: "reporting.list_cash_classes",
+        params: &[],
     },
     ReadSpec {
         name: "reporting.money_snapshot",
@@ -10772,6 +11900,33 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "setup.chart_template",
+        params: &[],
+    },
+    ReadSpec {
+        name: "setup.checklist",
+        params: &[],
+    },
+    ReadSpec {
+        name: "setup.opening",
+        params: &[],
+    },
+    ReadSpec {
+        name: "setup.starter_chart",
+        params: &[
+            ReadParam {
+                name: "country",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "replace_unused",
+                kind: "bool",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "simulation.get_diff_report",
         params: &[
             ReadParam {
@@ -10841,6 +11996,26 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "tax.calendar",
+        params: &[
+            ReadParam {
+                name: "from",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "to",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "tax.catalog",
         params: &[
             ReadParam {
@@ -10861,6 +12036,45 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "tax.composition-liability",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "quarter",
+                kind: "string",
+                required: true,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.document-facts",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.document-withholding",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.einvoice",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
         name: "tax.gst-draft",
         params: &[
             ReadParam {
@@ -10869,7 +12083,90 @@ pub static READS: &[ReadSpec] = &[
                 required: true,
             },
             ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
                 name: "version",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.gstr2b",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "period",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "offset",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "version",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.hsn-search",
+        params: &[
+            ReadParam {
+                name: "q",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "kind",
+                kind: "enum",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.item-classifications",
+        params: &[ReadParam {
+            name: "catalog_item_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.liability",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "period_start",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_months",
                 kind: "int",
                 required: false,
             },
@@ -10916,6 +12213,29 @@ pub static READS: &[ReadSpec] = &[
             kind: "int",
             required: false,
         }],
+    },
+    ReadSpec {
+        name: "tax.registration-details",
+        params: &[ReadParam {
+            name: "registration_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.registration-scheme",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "as_of",
+                kind: "date",
+                required: true,
+            },
+        ],
     },
     ReadSpec {
         name: "tax.registrations",
@@ -11002,6 +12322,164 @@ pub static READS: &[ReadSpec] = &[
                 name: "reverse_charge",
                 kind: "bool",
                 required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.return",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "form",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_start",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_months",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "offset",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "version",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.return-export",
+        params: &[
+            ReadParam {
+                name: "format",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "form",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_start",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_months",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "version",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.return-preview",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "form",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_start",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_months",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "offset",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.unclassified-items",
+        params: &[ReadParam {
+            name: "limit",
+            kind: "int",
+            required: false,
+        }],
+    },
+    ReadSpec {
+        name: "tax.units",
+        params: &[],
+    },
+    ReadSpec {
+        name: "tax.withholding-party",
+        params: &[ReadParam {
+            name: "party_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.withholding-sections",
+        params: &[ReadParam {
+            name: "date",
+            kind: "date",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.withholding-ytd",
+        params: &[
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "section",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "fy",
+                kind: "string",
+                required: true,
             },
         ],
     },
@@ -12104,8 +13582,15 @@ pub static ENUM_VALUES: &[(&str, &str, &[&str])] = &[
     (
         "receivables.get_settlement_by_ref",
         "kind",
-        &["RECEIPT", "CREDIT_NOTE", "WRITE_OFF", "VOID_ABSORB"],
+        &[
+            "RECEIPT",
+            "CREDIT_NOTE",
+            "WRITE_OFF",
+            "VOID_ABSORB",
+            "WITHHOLDING",
+        ],
     ),
+    ("tax.hsn-search", "kind", &["GOOD", "SERVICE"]),
     (
         "workflow.list_approvals",
         "state",
@@ -12142,7 +13627,9 @@ pub static TX_READS: &[&str] = &[
     "banking.get_account",
     "banking.get_import",
     "banking.list_accounts",
+    "banking.list_rules",
     "banking.list_staged_rows",
+    "banking.preview_rules",
     "banking.review_queue",
     "books.active_map_for",
     "books.get_map",
@@ -12169,6 +13656,7 @@ pub static TX_READS: &[&str] = &[
     "commercial.get_price",
     "commercial.get_series",
     "commercial.get_uom",
+    "commercial.issued_input_credit",
     "commercial.list_beneficiaries",
     "commercial.list_catalog_items",
     "commercial.list_contacts",
@@ -12266,6 +13754,11 @@ pub static TX_READS: &[&str] = &[
     "payables.list_duplicate_candidates",
     "payables.list_item_events",
     "payables.list_settlements_for_party",
+    "payments.get_run",
+    "payments.list_runs",
+    "payments.list_waiting",
+    "payments.preview_vendor_advance",
+    "payments.run_candidates",
     "posting.get_journal",
     "posting.journal_lines",
     "procurement.list_match_lines",
@@ -12298,6 +13791,8 @@ pub static TX_READS: &[&str] = &[
     "projects.get_wip_evaluation_at",
     "projects.get_wip_policy",
     "projects.list_projects",
+    "projects.list_recurring_occurrences",
+    "projects.list_recurring_templates",
     "receivables.get_allocation",
     "receivables.get_conversion_by_quote",
     "receivables.get_reversal_of",
@@ -12316,9 +13811,15 @@ pub static TX_READS: &[&str] = &[
     "reconciliation.match_events",
     "reconciliation.match_left_lines",
     "reconciliation.session_matches",
+    "reporting.budget_prefill",
+    "reporting.budget_vs_actual",
+    "reporting.cash_flow",
     "reporting.cash_flow_monthly",
     "reporting.coming_up",
+    "reporting.get_budget",
     "reporting.income_statement_monthly",
+    "reporting.list_budgets",
+    "reporting.list_cash_classes",
     "revenue.current_version",
     "revenue.get_contract",
     "revenue.get_version",
@@ -12331,14 +13832,37 @@ pub static TX_READS: &[&str] = &[
     "settlements.get_payment_by_settlement",
     "settlements.get_source_event",
     "settlements.list_payments",
+    "setup.chart_template",
+    "setup.checklist",
+    "setup.opening",
+    "setup.starter_chart",
+    "tax.calendar",
     "tax.catalog",
+    "tax.composition-liability",
+    "tax.document-facts",
+    "tax.document-withholding",
+    "tax.einvoice",
     "tax.gst-draft",
+    "tax.gstr2b",
+    "tax.hsn-search",
+    "tax.item-classifications",
+    "tax.liability",
     "tax.packs",
     "tax.preview",
     "tax.profile",
+    "tax.registration-details",
+    "tax.registration-scheme",
     "tax.registrations",
     "tax.report",
     "tax.resolve",
+    "tax.return",
+    "tax.return-export",
+    "tax.return-preview",
+    "tax.unclassified-items",
+    "tax.units",
+    "tax.withholding-party",
+    "tax.withholding-sections",
+    "tax.withholding-ytd",
     "treasury.get_assumption",
     "treasury.get_forecast_run",
     "treasury.list_forecast_lines",
@@ -12894,8 +14418,18 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "banking.list_rules" => boxed(async move {
+            suite_reads::read_banking_list_rules(r, tx)
+                .await
+                .map(into_value)
+        }),
         "banking.list_staged_rows" => boxed(async move {
             suite_reads::read_banking_list_staged_rows(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "banking.preview_rules" => boxed(async move {
+            suite_reads::read_banking_preview_rules(r, tx)
                 .await
                 .map(into_value)
         }),
@@ -13018,6 +14552,11 @@ pub fn in_tx<'c>(
         }),
         "commercial.get_uom" => boxed(async move {
             commercial::read_commercial_get_uom(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "commercial.issued_input_credit" => boxed(async move {
+            suite_reads::read_commercial_issued_input_credit(r, tx)
                 .await
                 .map(into_value)
         }),
@@ -13476,6 +15015,31 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "payments.get_run" => boxed(async move {
+            suite_reads::read_payments_get_run(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "payments.list_runs" => boxed(async move {
+            suite_reads::read_payments_list_runs(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "payments.list_waiting" => boxed(async move {
+            suite_reads::read_payments_list_waiting(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "payments.preview_vendor_advance" => boxed(async move {
+            suite_reads::read_payments_preview_vendor_advance(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "payments.run_candidates" => boxed(async move {
+            suite_reads::read_payments_run_candidates(r, tx)
+                .await
+                .map(into_value)
+        }),
         "posting.get_journal" => boxed(async move {
             posting::read_posting_get_journal(r, tx)
                 .await
@@ -13636,6 +15200,16 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "projects.list_recurring_occurrences" => boxed(async move {
+            suite_reads::read_projects_list_recurring_occurrences(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "projects.list_recurring_templates" => boxed(async move {
+            suite_reads::read_projects_list_recurring_templates(r, tx)
+                .await
+                .map(into_value)
+        }),
         "receivables.get_allocation" => boxed(async move {
             receivables::read_receivables_get_allocation(r, tx)
                 .await
@@ -13726,6 +15300,21 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "reporting.budget_prefill" => boxed(async move {
+            suite_reads::read_reporting_budget_prefill(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.budget_vs_actual" => boxed(async move {
+            suite_reads::read_reporting_budget_vs_actual(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.cash_flow" => boxed(async move {
+            suite_reads::read_reporting_cash_flow(r, tx)
+                .await
+                .map(into_value)
+        }),
         "reporting.cash_flow_monthly" => boxed(async move {
             suite_reads::read_reporting_cash_flow_monthly(r, tx)
                 .await
@@ -13736,8 +15325,23 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "reporting.get_budget" => boxed(async move {
+            suite_reads::read_reporting_get_budget(r, tx)
+                .await
+                .map(into_value)
+        }),
         "reporting.income_statement_monthly" => boxed(async move {
             suite_reads::read_reporting_income_statement_monthly(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.list_budgets" => boxed(async move {
+            suite_reads::read_reporting_list_budgets(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.list_cash_classes" => boxed(async move {
+            suite_reads::read_reporting_list_cash_classes(r, tx)
                 .await
                 .map(into_value)
         }),
@@ -13801,18 +15405,99 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "setup.chart_template" => boxed(async move {
+            suite_onboarding::read_setup_chart_template(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.checklist" => boxed(async move {
+            suite_onboarding::read_setup_checklist(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.opening" => boxed(async move {
+            suite_onboarding::read_setup_opening(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.starter_chart" => boxed(async move {
+            suite_onboarding::read_setup_starter_chart(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.calendar" => boxed(async move { tax::read_tax_calendar(r, tx).await.map(into_value) }),
         "tax.catalog" => boxed(async move { tax::read_tax_catalog(r, tx).await.map(into_value) }),
+        "tax.composition-liability" => boxed(async move {
+            tax::read_tax_composition_liability(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.document-facts" => {
+            boxed(async move { tax::read_tax_document_facts(r, tx).await.map(into_value) })
+        }
+        "tax.document-withholding" => boxed(async move {
+            tax::read_tax_document_withholding(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.einvoice" => boxed(async move { tax::read_tax_einvoice(r, tx).await.map(into_value) }),
         "tax.gst-draft" => {
             boxed(async move { tax::read_tax_gst_draft(r, tx).await.map(into_value) })
+        }
+        "tax.gstr2b" => boxed(async move { tax::read_tax_gstr2b(r, tx).await.map(into_value) }),
+        "tax.hsn-search" => {
+            boxed(async move { tax::read_tax_hsn_search(r, tx).await.map(into_value) })
+        }
+        "tax.item-classifications" => boxed(async move {
+            tax::read_tax_item_classifications(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.liability" => {
+            boxed(async move { tax::read_tax_liability(r, tx).await.map(into_value) })
         }
         "tax.packs" => boxed(async move { tax::read_tax_packs(r, tx).await.map(into_value) }),
         "tax.preview" => boxed(async move { tax::read_tax_preview(r, tx).await.map(into_value) }),
         "tax.profile" => boxed(async move { tax::read_tax_profile(r, tx).await.map(into_value) }),
+        "tax.registration-details" => boxed(async move {
+            tax::read_tax_registration_details(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.registration-scheme" => boxed(async move {
+            tax::read_tax_registration_scheme(r, tx)
+                .await
+                .map(into_value)
+        }),
         "tax.registrations" => {
             boxed(async move { tax::read_tax_registrations(r, tx).await.map(into_value) })
         }
         "tax.report" => boxed(async move { tax::read_tax_report(r, tx).await.map(into_value) }),
         "tax.resolve" => boxed(async move { tax::read_tax_resolve(r, tx).await.map(into_value) }),
+        "tax.return" => boxed(async move { tax::read_tax_return(r, tx).await.map(into_value) }),
+        "tax.return-export" => {
+            boxed(async move { tax::read_tax_return_export(r, tx).await.map(into_value) })
+        }
+        "tax.return-preview" => {
+            boxed(async move { tax::read_tax_return_preview(r, tx).await.map(into_value) })
+        }
+        "tax.unclassified-items" => boxed(async move {
+            tax::read_tax_unclassified_items(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.units" => boxed(async move { tax::read_tax_units(r, tx).await.map(into_value) }),
+        "tax.withholding-party" => {
+            boxed(async move { tax::read_tax_withholding_party(r, tx).await.map(into_value) })
+        }
+        "tax.withholding-sections" => boxed(async move {
+            tax::read_tax_withholding_sections(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.withholding-ytd" => {
+            boxed(async move { tax::read_tax_withholding_ytd(r, tx).await.map(into_value) })
+        }
         "treasury.get_assumption" => boxed(async move {
             treasury::read_treasury_get_assumption(r, tx)
                 .await
@@ -13872,10 +15557,14 @@ pub fn prepare<'c>(
     ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
 ) -> Option<PrepFut<'c>> {
     Some(match name {
+        "tax.calendar" => tax::prep_read_tax_calendar(registry, ctx),
         "tax.catalog" => tax::prep_read_tax_catalog(registry, ctx),
+        "tax.liability" => tax::prep_read_tax_liability(registry, ctx),
         "tax.packs" => tax::prep_read_tax_packs(registry, ctx),
         "tax.registrations" => tax::prep_read_tax_registrations(registry, ctx),
         "tax.resolve" => tax::prep_read_tax_resolve(registry, ctx),
+        "tax.return" => tax::prep_read_tax_return(registry, ctx),
+        "tax.return-export" => tax::prep_read_tax_return_export(registry, ctx),
         _ => return None,
     })
 }

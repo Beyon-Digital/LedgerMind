@@ -14,6 +14,7 @@ import {
   IconChip,
   InlineError,
   Input,
+  PaginationLoadMore,
   Skeleton,
   Tabs,
   TabsContent,
@@ -71,7 +72,13 @@ export interface StandardListProps {
   emptyMessage: string;
   emptyAction?: React.ReactNode;
   /** The `ListRow`s. */
-  children: React.ReactNode;
+  children?: React.ReactNode;
+  /** The rows as a table, in place of `children`. */
+  table?: React.ReactNode;
+  /** Under the rows, for example the selection's own bar. */
+  footer?: React.ReactNode;
+  /** The rest of the list is loading by itself. */
+  loadingAll?: boolean;
 }
 
 export function StandardList({
@@ -90,6 +97,9 @@ export function StandardList({
   emptyMessage,
   emptyAction,
   children,
+  table,
+  footer,
+  loadingAll = false,
 }: StandardListProps): React.JSX.Element {
   const filtered = status !== "" || !!search?.trim();
   const body = (
@@ -116,12 +126,14 @@ export function StandardList({
           action={filtered ? undefined : emptyAction}
         />
       ) : (
-        <ul
-          aria-label={title}
-          className="m-0 flex list-none flex-col gap-2 p-0 sm:gap-0 sm:border-t sm:border-border"
-        >
-          {children}
-        </ul>
+        (table ?? (
+          <ul
+            aria-label={title}
+            className="m-0 flex list-none flex-col gap-2 p-0 sm:gap-0 sm:border-t sm:border-border"
+          >
+            {children}
+          </ul>
+        ))
       )}
       {list.isError && count > 0 ? (
         <InlineError
@@ -132,13 +144,15 @@ export function StandardList({
             </Button>
           }
         />
-      ) : list.hasNextPage ? (
-        <div>
-          <Button disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
-            {list.isFetchingNextPage ? "Loading" : "Show more"}
-          </Button>
-        </div>
-      ) : null}
+      ) : (
+        <PaginationLoadMore
+          hasMore={list.hasNextPage}
+          pending={list.isFetchingNextPage || loadingAll}
+          onLoadMore={() => void list.fetchNextPage()}
+          label="Show more"
+        />
+      )}
+      {footer}
     </>
   );
   return (

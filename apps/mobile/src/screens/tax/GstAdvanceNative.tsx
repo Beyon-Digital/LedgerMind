@@ -14,8 +14,11 @@ import {
   FormField,
   NText,
   TextField,
+  Checkbox,
 } from "@finops/ui-native";
-import { pickDocument, uploadDocument } from "../../lib/documents";
+import { DateField } from "../../components/date-field";
+import { useDocumentSource } from "../../components/document-source";
+import { uploadDocument } from "../../lib/documents";
 import { queryError } from "../../lib/ui-hooks";
 
 const REGISTRATION = {
@@ -115,6 +118,7 @@ export function GstAdvanceNative({
   const [selected, setSelected] = useState<number | null>(null);
   const [taxOpen, setTaxOpen] = useState(false);
   const [error, setError] = useState("");
+  const source = useDocumentSource("Document");
   const [sourceText, setSourceText] = useState("");
   const [textSource, setTextSource] = useState("");
   const live = useRef(true);
@@ -142,7 +146,7 @@ export function GstAdvanceNative({
     onBusyChange?.(true);
     setError("");
     try {
-      const file = await pickDocument();
+      const file = await source.choose();
       if (!file || !live.current) return;
       if (currentAdvances.current !== advances)
         throw new Error(
@@ -227,7 +231,7 @@ export function GstAdvanceNative({
               {(
                 [
                   ["counterparty", "Client name"],
-                  ["payment_date", "Payment date (YYYY-MM-DD)"],
+                  ["payment_date", "Payment date"],
                   ["gross_amount", "Amount received"],
                   ["currency", "Advance currency"],
                   ["counterparty_gstin", "Client GSTIN, if available"],
@@ -239,19 +243,30 @@ export function GstAdvanceNative({
                 ] as const
               ).map(([field, label]) => (
                 <FormField key={field} label={label}>
-                  <TextField
-                    editable={!disabled}
-                    accessibilityLabel={`${label} advance ${i + 1}`}
-                    value={a[field]}
-                    onChangeText={(value) =>
-                      edit(i, {
-                        [field]:
-                          field === "currency" || field === "counterparty_gstin"
-                            ? value.toUpperCase()
-                            : value,
-                      })
-                    }
-                  />
+                  {field === "payment_date" ? (
+                    <DateField
+                      label={`${label} advance ${i + 1}`}
+                      disabled={disabled}
+                      required={false}
+                      value={a.payment_date}
+                      onChange={(payment_date) => edit(i, { payment_date })}
+                    />
+                  ) : (
+                    <TextField
+                      editable={!disabled}
+                      accessibilityLabel={`${label} advance ${i + 1}`}
+                      value={a[field]}
+                      onChangeText={(value) =>
+                        edit(i, {
+                          [field]:
+                            field === "currency" ||
+                            field === "counterparty_gstin"
+                              ? value.toUpperCase()
+                              : value,
+                        })
+                      }
+                    />
+                  )}
                 </FormField>
               ))}
               <NText>Payment is for</NText>
@@ -378,19 +393,14 @@ export function GstAdvanceNative({
                     </FormField>
                   ))}
                   {a.supply_kind === "SERVICES" && (
-                    <Button
-                      variant="secondary"
+                    <Checkbox
                       disabled={disabled}
-                      onPress={() =>
-                        edit(i, {
-                          domestic_taxable_confirmed:
-                            !a.domestic_taxable_confirmed,
-                        })
+                      checked={Boolean(a.domestic_taxable_confirmed)}
+                      onCheckedChange={(domestic_taxable_confirmed) =>
+                        edit(i, { domestic_taxable_confirmed })
                       }
-                    >
-                      {a.domestic_taxable_confirmed ? "✓ " : "○ "}I checked that
-                      this is a taxable domestic service
-                    </Button>
+                      label="I checked that this is a taxable domestic service"
+                    />
                   )}
                 </>
               )}
@@ -424,6 +434,7 @@ export function GstAdvanceNative({
         </CardShell>
       ))}
       {error && <NText accessibilityRole="alert">{error}</NText>}
+      {source.sheet}
     </View>
   );
 }

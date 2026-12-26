@@ -109,7 +109,7 @@ async fn funding_account(
 
 /// Role-mapped account number for a journal leg — unmapped roles are a
 /// configuration fault, not a silent skip.
-async fn role_account(
+pub(crate) async fn role_account(
     tx: &DatabaseTransaction,
     book_id: &Uuid,
     role: AccountRole,
@@ -314,7 +314,7 @@ pub async fn reclass_reverse_for_settlement(
 
 /// The party must exist in this entity and hold the live role the kind
 /// demands (CUSTOMER for receipts, VENDOR for payments).
-async fn require_party_role(
+pub(crate) async fn require_party_role(
     tx: &DatabaseTransaction,
     ctx_entity: &Uuid,
     party_id: &Uuid,
@@ -770,6 +770,8 @@ pub async fn record(
         beneficiary_revision: beneficiary_pin.map(|(_, r)| r),
         linked_payment_id: None,
         intent_id: None,
+        paid_by: None,
+        paid_reference: None,
         journal_id: Some(journal_id),
         unapplied_amount: unapplied,
         lifecycle: PaymentLifecycle::Recorded,
@@ -1479,6 +1481,8 @@ async fn money_out_event(
         beneficiary_revision: None,
         linked_payment_id: Some(original.payment_id),
         intent_id: None,
+        paid_by: None,
+        paid_reference: None,
         journal_id: Some(journal_id),
         unapplied_amount: Decimal::ZERO,
         lifecycle: PaymentLifecycle::Recorded,

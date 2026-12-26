@@ -120,6 +120,11 @@
 
   --shadow-*: initial;
 
+  /* The one easing for colour and opacity (ADR-0013), so `ease-out` compiles.
+   * The same curve as --motion-ease-out in @finops/design-tokens. */
+  --ease-*: initial;
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+
   /* Container widths for max-w-* (dialogs, popovers). */
   --container-*: initial;
   --container-sm: 384px;
@@ -448,6 +453,17 @@
     background-color: var(--surface-2);
   }
 }
+/* A switch's thumb crosses on the lively spring (ADR-0013); its colour fades. */
+@utility motion-switch-thumb {
+  transition:
+    translate var(--motion-spring-lively-dur) var(--motion-spring-lively),
+    background-color 150ms ease-out;
+}
+/* A progress bar's fill settles at its new length with no overshoot. Only the
+ * bar moves; any figure beside it is static text. */
+@utility motion-progress {
+  transition: transform var(--motion-spring-snappy-dur) var(--motion-spring-snappy);
+}
 /* Swipe to dismiss a toast. */
 [data-slot="toast"][data-swipe="move"] {
   transform: translateY(var(--radix-toast-swipe-move-y));
@@ -479,7 +495,9 @@
   .motion-pulse {
     animation: none;
   }
-  .motion-row-leave {
+  .motion-row-leave,
+  .motion-switch-thumb,
+  .motion-progress {
     transition-duration: 1ms;
     transition-delay: 0ms;
   }

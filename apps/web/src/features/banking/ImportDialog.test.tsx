@@ -55,6 +55,8 @@ let uploadSizes: number[];
 let stages: number;
 let responses: Record<string, () => Response>;
 let stagedRows: unknown[];
+let assumptions: string[];
+let postedByRules: number;
 
 beforeEach(() => {
   clearWorkspace();
@@ -67,6 +69,8 @@ beforeEach(() => {
   uploadSizes = [];
   stages = 0;
   stagedRows = [];
+  assumptions = [];
+  postedByRules = 0;
   responses = {};
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   configureClientEnvironment({
@@ -90,6 +94,11 @@ beforeEach(() => {
           },
         });
       }
+      if (path.endsWith("/reads/banking/get_import"))
+        return json({
+          ok: true,
+          data: { import_id: "import-1", assumptions, posted_by_rules: postedByRules },
+        });
       if (path.endsWith("/reads/banking/list_staged_rows"))
         return json({ ok: true, data: { items: stagedRows, next_cursor: null } });
       const command = /\/commands\/([^/]+)$/.exec(path)?.[1];
@@ -175,7 +184,10 @@ describe("ImportDialog: CSV setup", () => {
         columns: { booking_date: "Date", amount: "Amount", description: "Memo" },
         currency_default: "INR",
       },
+      review: true,
     });
+    // Checked, not imported: that waits for the person.
+    expect(command("banking.import.commit")).toBeUndefined();
     expect(command("evidence.register")).toBeUndefined();
     expect(uploads).toBe(0);
     expect(command("banking.import.parse")?.payload).toEqual({ import_id: "import-1" });
@@ -346,6 +358,19 @@ describe("ImportDialog: review before commit", () => {
     expect(command("banking.import.commit")!.payload).toEqual({ import_id: "import-1" });
     expect(await screen.findByText("2 lines committed from march.csv")).toBeInTheDocument();
     expect(screen.getByText("1 row unreadable, skipped")).toBeInTheDocument();
+    expect(screen.queryByText(/posted by your bank rules/)).toBeNull();
+  });
+
+  it("says how many lines the rules posted, once the commit answered", async () => {
+    responses["banking.import.commit"] = () => {
+      postedByRules = 1;
+      return ok({ committed: 2, deduplicated: 0, malformed: 0 });
+    };
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await reachReview(user);
+    await user.click(within(dialog).getByRole("button", { name: "Commit 2 lines" }));
+    expect(await screen.findByText("1 line posted by your bank rules")).toBeVisible();
   });
 
   it("keeps the review and shows an inline error when the commit is denied", async () => {
@@ -521,5 +546,98 @@ describe("ImportDialog: failures", () => {
     expect(command("banking.import.parse")).toBeUndefined();
     expect(screen.queryByRole("dialog", { name: "Check the lines" })).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+});
+
+describe("ImportDialog: MT940 and CAMT.053", () => {
+  const MT940 = ":20:EXMP\n:25:NL00\n:60F:C240304EUR10,00\n:62F:C240305EUR10,00\n-}";
+  const CAMT =
+    '<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"/>';
+  const refuse = (reason: string) => () =>
+    new Response(JSON.stringify({ error: { code: "FORBIDDEN", message: reason } }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+
+  it.each([
+    ["march.txt", MT940, "MT940", "mt940"],
+    ["march.xml", CAMT, "CAMT053", "camt053"],
+  ])("reads %s as what it is and declares its parser", async (name, text, kind, parser) => {
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await chooseFile(new File([text], name));
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("radio", {
+          name: kind === "MT940" ? "MT940 file" : "CAMT.053 file",
+        }),
+      ).toBeChecked(),
+    );
+    // Neither has columns to map nor a version to choose.
+    expect(within(dialog).queryByRole("combobox", { name: /Delimiter|version/ })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Check file" }));
+    await screen.findByRole("dialog", { name: "Check the lines" });
+    expect(command("banking.import.stage")!.payload).toEqual({
+      bank_account_id: "bank-1",
+      source_kind: kind,
+      source_name: name,
+      parser_name: parser,
+      parser_version: 1,
+      content: bytesOf(text),
+      mapping: {},
+      review: true,
+    });
+  });
+
+  it("says when the lines do not add up to the bank's closing balance", async () => {
+    stagedRows = [
+      staged({ row_index: 1 }),
+      staged({ row_index: 2, status: "MALFORMED", parse_error: "status:not_booked:PDNG" }),
+    ];
+    assumptions = ["balance_mismatch:statement1:expected:99999999999999999999.99:computed:60"];
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await chooseFile(new File([MT940], "march.sta"));
+    await user.click(within(dialog).getByRole("button", { name: "Check file" }));
+    const review = await screen.findByRole("dialog", { name: "Check the lines" });
+    expect(await within(review).findByRole("alert")).toHaveTextContent(
+      "The lines come to ₹60.00, but the bank’s closing balance is ₹9,99,99,99,99,99,99,99,99,999.99.",
+    );
+    expect(within(review).getByText("Skipped: not booked by the bank yet")).toBeVisible();
+    // The person decides: the lines can still go in.
+    expect(within(review).getByRole("button", { name: "Commit 1 line" })).toBeEnabled();
+  });
+
+  it("says why a file was refused, and sends it afresh in another format", async () => {
+    responses["banking.import.parse"] = refuse("camt053_xml_malformed");
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await chooseFile(new File([CAMT], "march.xml"));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("radio", { name: "CAMT.053 file" })).toBeChecked(),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Check file" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "This is not a CAMT.053 file. Check the import format.",
+    );
+    // The same file in the same format is the same import.
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(commands.filter((c) => c.operation === "banking.import.stage")).toHaveLength(2),
+    );
+    await within(dialog).findByRole("alert");
+    delete responses["banking.import.parse"];
+    await user.click(within(dialog).getByRole("radio", { name: "MT940 file" }));
+    await user.click(within(dialog).getByRole("button", { name: "Check file" }));
+    await screen.findByRole("dialog", { name: "Check the lines" });
+    const sent = commands
+      .filter((c) => c.operation === "banking.import.stage")
+      .map((c) => [c.payload.source_kind, (c.payload.content as number[]).length]);
+    const size = bytesOf(CAMT).length;
+    expect(sent).toEqual([
+      ["CAMT053", size],
+      ["CAMT053", size],
+      ["MT940", size + 1],
+    ]);
   });
 });

@@ -9,11 +9,11 @@ import { useRouter } from "expo-router";
 import { formatMoney } from "@finops/api-client";
 import {
   Button,
-  NativeRow,
   NText,
   SearchField,
   StatusTabs,
   useTheme,
+  useWideLayout,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
@@ -24,10 +24,17 @@ import {
   salesStatusTotals,
   type SalesDocumentKind,
 } from "../../lib/sales";
-import type { DisplayStatus, StatusTotal } from "../../lib/standard";
+import type {
+  DisplayStatus,
+  StatusDocument,
+  StatusTotal,
+} from "../../lib/standard";
 import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { STATUS_LOOK } from "../money/StatusDocumentList";
 import { SalesList } from "./parts";
+import { DOCUMENT_SORTS, type DocumentSort } from "@finops/api-client";
+import { OrderPicker } from "../../components/order-picker";
+import { documentOrders, useListOrder } from "../../lib/list-order";
 
 const KINDS = {
   QUOTE: {
@@ -113,6 +120,11 @@ export function SalesDocumentsScreen({
   const [filter, setFilter] = useState<Filter>("ALL");
   const [search, setSearch] = useState("");
   const q = search.trim();
+  const wide = useWideLayout();
+  const ordering = useListOrder<DocumentSort>(
+    DOCUMENT_SORTS,
+    documentOrders("Customer"),
+  );
   const root = [...workspaceKeys.moneyIn(tenant), "list", kind, bookId];
 
   const totals = useQuery({
@@ -122,7 +134,7 @@ export function SalesDocumentsScreen({
     queryFn: ({ signal }) => salesStatusTotals(kind, bookId, { signal }),
   });
   const list = useInfiniteQuery({
-    queryKey: [...root, "rows", filter, q],
+    queryKey: [...root, "rows", filter, q, ordering.params],
     staleTime: stale.feed,
     enabled: book.data !== undefined,
     initialPageParam: "",
@@ -132,6 +144,7 @@ export function SalesDocumentsScreen({
         {
           bucket: filter === "ALL" ? null : filter,
           q,
+          ...ordering.params,
           cursor: pageParam || null,
         },
         bookId,
@@ -186,6 +199,7 @@ export function SalesDocumentsScreen({
           placeholder={`Search ${words.noun}`}
           accessibilityLabel={`Search ${words.noun}`}
         />
+        {wide ? null : <OrderPicker ordering={ordering} />}
       </View>
       <SalesList
         query={
@@ -201,37 +215,77 @@ export function SalesDocumentsScreen({
             {words.create}
           </Button>
         }
-      >
-        {rows.map((doc) => {
-          const number = doc.document_number ?? doc.temporary_ref ?? "Draft";
-          const date = doc.due_date
-            ? `Due ${shortDate(doc.due_date)}`
-            : doc.issue_date
-              ? shortDate(doc.issue_date)
-              : null;
-          const total =
-            doc.status === "DRAFT" && doc.lines_gross_total
-              ? doc.lines_gross_total
-              : doc.gross_total;
-          const party = doc.party_name?.trim();
-          return (
-            <NativeRow
-              key={doc.header_id}
-              title={party || number}
-              subtitle={[party ? number : null, date]
-                .filter(Boolean)
-                .join(" · ")}
-              amount={formatMoney(total, doc.currency)}
-              value={STATUS_LOOK[doc.display_status]?.label ?? "Issued"}
-              tone={doc.display_status === "OVERDUE" ? "danger" : "neutral"}
-              onPress={() => router.push(words.record(doc.header_id) as never)}
-            />
-          );
+        rows={rows}
+        rowId={(doc) => doc.header_id}
+        onPressRow={(doc) => () =>
+          router.push(words.record(doc.header_id) as never)
+        }
+        row={(doc) => ({
+          title: partyOf(doc) || numberOf(doc),
+          subtitle: [partyOf(doc) ? numberOf(doc) : null, dateOf(doc)]
+            .filter(Boolean)
+            .join(" · "),
+          amount: amountOf(doc),
+          value: statusOf(doc),
+          tone: doc.display_status === "OVERDUE" ? "danger" : "neutral",
         })}
-      </SalesList>
+        columns={[
+          {
+            id: "party",
+            label: "Customer",
+            ...ordering.heading("contact"),
+            flex: 2,
+            cell: (doc) => partyOf(doc) || numberOf(doc),
+          },
+          {
+            id: "number",
+            label: "Number",
+            ...ordering.heading("number"),
+            cell: numberOf,
+          },
+          {
+            id: "date",
+            label: "Date",
+            ...ordering.heading("due"),
+            cell: dateOf,
+          },
+          {
+            id: "status",
+            label: "Status",
+            ...ordering.heading("status"),
+            cell: statusOf,
+          },
+          {
+            id: "amount",
+            label: "Amount",
+            ...ordering.heading("total"),
+            numeric: true,
+            cell: amountOf,
+          },
+        ]}
+      />
     </ScreenShell>
   );
 }
+
+const numberOf = (doc: StatusDocument): string =>
+  doc.document_number ?? doc.temporary_ref ?? "Draft";
+const partyOf = (doc: StatusDocument): string => doc.party_name?.trim() ?? "";
+const dateOf = (doc: StatusDocument): string | null =>
+  doc.due_date
+    ? `Due ${shortDate(doc.due_date)}`
+    : doc.issue_date
+      ? shortDate(doc.issue_date)
+      : null;
+const statusOf = (doc: StatusDocument): string =>
+  STATUS_LOOK[doc.display_status]?.label ?? "Issued";
+const amountOf = (doc: StatusDocument): string =>
+  formatMoney(
+    doc.status === "DRAFT" && doc.lines_gross_total
+      ? doc.lines_gross_total
+      : doc.gross_total,
+    doc.currency,
+  );
 
 export function QuotesScreen(): React.JSX.Element {
   return <SalesDocumentsScreen kind="QUOTE" />;
@@ -243,7 +297,12 @@ export function CreditNotesScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   above: { paddingHorizontal: 16, gap: 10, paddingBottom: 6 },
-  total: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
+  total: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    columnGap: 12,
+  },
   amounts: { alignItems: "flex-end" },
   amount: { fontVariant: ["tabular-nums"] },
 });

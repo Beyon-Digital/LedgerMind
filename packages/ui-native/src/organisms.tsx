@@ -7,6 +7,7 @@ import {
   TextInput,
   View,
   type StyleProp,
+  type TextStyle,
   type ViewStyle,
 } from "react-native";
 import type { IconName } from "@finops/icons";
@@ -34,6 +35,7 @@ import { PressableScale, useReducedMotion } from "./motion";
 import { SuccessMark } from "./success-mark";
 import { Symbol } from "./native/symbol";
 import { useTheme } from "./theme";
+import { slopFor, useLargeText } from "./access";
 
 export function PageHeader({
   title,
@@ -49,7 +51,11 @@ export function PageHeader({
     <View style={{ marginBottom: 16 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <NText variant="title" color={colors.textPrimary}>
+          <NText
+            accessibilityRole="header"
+            variant="title"
+            color={colors.textPrimary}
+          >
             {title}
           </NText>
           {subtitle ? (
@@ -104,7 +110,12 @@ export function CardShell({
       {icon ? <IconChip icon={icon} size="sm" /> : null}
       <View style={{ flex: 1, minWidth: 0 }}>
         {title ? (
-          <NText variant="headingSm" color={colors.textPrimary}>
+          <NText
+            // A heading to jump between; one that opens something is a button.
+            accessibilityRole={onPress ? undefined : "header"}
+            variant="headingSm"
+            color={colors.textPrimary}
+          >
             {title}
           </NText>
         ) : null}
@@ -223,6 +234,7 @@ export function DataCard({
       {filter ? (
         <View style={{ marginBottom: 8 }}>
           <SearchField
+            accessibilityLabel={filter.searchPlaceholder ?? "Search"}
             value={filter.search}
             onChangeText={filter.onSearchChange}
             placeholder={filter.searchPlaceholder ?? "Search"}
@@ -344,12 +356,85 @@ export interface ReportRow {
   amounts: string[];
 }
 
+/** One line of a report, spoken whole: its name, then each figure with its
+ * column. Large text puts the figures under the name. */
+function ReportLine({
+  name,
+  columns,
+  amounts,
+  currency,
+  strong = false,
+  style,
+}: {
+  name: string;
+  columns: string[];
+  amounts: string[];
+  currency: string | null;
+  strong?: boolean;
+  style?: StyleProp<ViewStyle>;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  const large = useLargeText();
+  const figures = amounts.map((amount) => formatMoney(amount, currency));
+  const figure = (text: string, place: StyleProp<TextStyle>) => (
+    <NText
+      variant="smallMedium"
+      color={colors.textPrimary}
+      style={place}
+      numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.5}
+    >
+      {text}
+    </NText>
+  );
+  return (
+    <View
+      accessible
+      accessibilityLabel={[
+        name,
+        ...figures.map((text, i) =>
+          columns.length > 1 && columns[i] ? `${columns[i]} ${text}` : text,
+        ),
+      ].join(", ")}
+      style={[styles.reportRow, large && styles.reportStacked, style]}
+    >
+      <NText
+        variant={strong ? "smallMedium" : "small"}
+        color={colors.textPrimary}
+        style={large ? undefined : { flex: 1, minWidth: 0 }}
+        numberOfLines={strong ? undefined : 1}
+      >
+        {name}
+      </NText>
+      {figures.map((text, i) =>
+        large ? (
+          <View key={i} style={styles.reportUnder}>
+            {columns.length > 1 ? (
+              <NText variant="small" color={colors.textSecondary}>
+                {columns[i]}
+              </NText>
+            ) : null}
+            {figure(text, { flexShrink: 1 })}
+          </View>
+        ) : (
+          <React.Fragment key={i}>
+            {figure(text, styles.reportFigure)}
+          </React.Fragment>
+        ),
+      )}
+    </View>
+  );
+}
+
 export function FinancialReport({
   title,
   subtitle,
   columns,
   sections,
   totals,
+  totalsName = "Total",
+  basis,
   loading = false,
   currency = null,
   icon,
@@ -358,42 +443,56 @@ export function FinancialReport({
   title: string;
   subtitle?: string;
   columns: string[];
-  sections: Array<{ name: string; rows: ReportRow[]; total?: string[] }>;
+  sections: Array<{
+    name: string;
+    rows: ReportRow[];
+    total?: string[];
+    /** What the section's total is, when it has a name of its own. */
+    totalName?: string;
+  }>;
   totals?: string[];
+  /** What the last line is, such as "Net income". */
+  totalsName?: string;
+  /** What the figures go by, under them: dates and currency. */
+  basis?: string;
   loading?: boolean;
   /** The books' currency, for every amount in the report. */
   currency?: string | null;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const large = useLargeText();
   return (
     <CardShell title={title} subtitle={subtitle} icon={icon}>
       {loading ? (
         <Spinner />
       ) : (
         <View>
-          <View style={styles.reportHead}>
-            <NText
-              variant="caption"
-              color={colors.textTertiary}
-              style={{ flex: 1 }}
-            >
-              Account
-            </NText>
-            {columns.map((c, i) => (
+          {large ? null : (
+            <View style={styles.reportHead}>
               <NText
-                key={i}
                 variant="caption"
                 color={colors.textTertiary}
-                style={{ width: 104, flexShrink: 0, textAlign: "right" }}
-                numberOfLines={1}
+                style={{ flex: 1 }}
               >
-                {c}
+                Account
               </NText>
-            ))}
-          </View>
+              {columns.map((c, i) => (
+                <NText
+                  key={i}
+                  variant="caption"
+                  color={colors.textTertiary}
+                  style={styles.reportFigure}
+                  numberOfLines={1}
+                >
+                  {c}
+                </NText>
+              ))}
+            </View>
+          )}
           {sections.map((section) => (
             <View key={section.name}>
               <NText
+                accessibilityRole="header"
                 variant="smallMedium"
                 color={colors.textSecondary}
                 style={{ marginTop: 10, marginBottom: 2 }}
@@ -401,93 +500,53 @@ export function FinancialReport({
                 {section.name}
               </NText>
               {section.rows.map((row) => (
-                <View key={row.accountNumber} style={styles.reportRow}>
-                  <NText
-                    variant="small"
-                    color={colors.textPrimary}
-                    style={{ flex: 1, minWidth: 0 }}
-                    numberOfLines={1}
-                  >
-                    {row.accountNumber} · {row.accountName}
-                  </NText>
-                  {row.amounts.map((a, i) => (
-                    <NText
-                      key={i}
-                      variant="smallMedium"
-                      color={colors.textPrimary}
-                      style={{ width: 104, flexShrink: 0, textAlign: "right" }}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.72}
-                    >
-                      {formatMoney(a, currency)}
-                    </NText>
-                  ))}
-                </View>
+                <ReportLine
+                  key={`${row.accountNumber} ${row.accountName}`}
+                  name={[row.accountNumber, row.accountName]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  columns={columns}
+                  amounts={row.amounts}
+                  currency={currency}
+                />
               ))}
               {section.total ? (
-                <View
-                  style={[
-                    styles.reportRow,
-                    { borderTopWidth: 1, borderTopColor: colors.borderDefault },
-                  ]}
-                >
-                  <NText
-                    variant="smallMedium"
-                    color={colors.textPrimary}
-                    style={{ flex: 1 }}
-                  >
-                    Total
-                  </NText>
-                  {section.total.map((a, i) => (
-                    <NText
-                      key={i}
-                      variant="smallMedium"
-                      color={colors.textPrimary}
-                      style={{ width: 104, flexShrink: 0, textAlign: "right" }}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.72}
-                    >
-                      {formatMoney(a, currency)}
-                    </NText>
-                  ))}
-                </View>
+                <ReportLine
+                  name={section.totalName ?? "Total"}
+                  columns={columns}
+                  amounts={section.total}
+                  currency={currency}
+                  strong
+                  style={{
+                    borderTopWidth: 1,
+                    borderTopColor: colors.borderDefault,
+                  }}
+                />
               ) : null}
             </View>
           ))}
           {totals && totals.length > 0 ? (
-            <View
-              style={[
-                styles.reportRow,
-                {
-                  borderTopWidth: 1,
-                  borderTopColor: colors.borderStrong,
-                  marginTop: 8,
-                },
-              ]}
+            <ReportLine
+              name={totalsName}
+              columns={columns}
+              amounts={totals}
+              currency={currency}
+              strong
+              style={{
+                borderTopWidth: 1,
+                borderTopColor: colors.borderStrong,
+                marginTop: 8,
+              }}
+            />
+          ) : null}
+          {basis ? (
+            <NText
+              variant="caption"
+              color={colors.textTertiary}
+              style={{ marginTop: 8 }}
             >
-              <NText
-                variant="bodyMedium"
-                color={colors.textPrimary}
-                style={{ flex: 1 }}
-              >
-                Total
-              </NText>
-              {totals.map((a, i) => (
-                <NText
-                  key={i}
-                  variant="bodyMedium"
-                  color={colors.textPrimary}
-                  style={{ width: 112, flexShrink: 0, textAlign: "right" }}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.72}
-                >
-                  {formatMoney(a, currency)}
-                </NText>
-              ))}
-            </View>
+              {basis}
+            </NText>
           ) : null}
         </View>
       )}
@@ -773,8 +832,9 @@ function ReadableAmountRow({
   small?: boolean;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const large = useLargeText();
   return (
-    <View style={styles.readableRow}>
+    <View style={[styles.readableRow, large && styles.reportStacked]}>
       <NText
         variant={small ? "small" : "label"}
         color={strong ? colors.textPrimary : colors.textSecondary}
@@ -1122,12 +1182,15 @@ export function CopilotComposer({
             {prompts.map((p) => (
               <Pressable
                 key={p}
+                accessibilityRole="button"
+                hitSlop={slopFor(28)}
                 onPress={() => onPrompt?.(p)}
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 5,
-                  height: 28,
+                  minHeight: 28,
+                  paddingVertical: 4,
                   borderRadius: radius.full,
                   paddingHorizontal: 10,
                   backgroundColor: colors.surfaceSecondary,
@@ -1223,6 +1286,15 @@ const styles = StyleSheet.create({
   flowTrack: { flex: 1, height: 8 },
   flowBar: { height: 8, borderRadius: 3 },
   flowValue: { minWidth: 148, textAlign: "right" },
+  // Never less than its figure needs at the usual size, and shared out when
+  // there is more room.
+  reportFigure: { width: 108, flexShrink: 0, textAlign: "right" },
+  reportStacked: { flexDirection: "column", alignItems: "stretch", gap: 2 },
+  reportUnder: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 8,
+  },
   reportHead: {
     flexDirection: "row",
     alignItems: "center",

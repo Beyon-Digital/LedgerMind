@@ -14,11 +14,14 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::finance::commands::uow::Invocation;
-use crate::finance::commercial::master_data::types::{BeneficiaryStatus, PartyRoleKind};
+use crate::finance::commercial::master_data::types::{
+    BeneficiaryDetail, BeneficiaryStatus, PartyRoleKind,
+};
 use crate::finance::commercial::master_data::{beneficiaries, parties};
 use crate::finance::jobs::types::Lease;
 use crate::finance::jobs::{effects, NewExternalEffect};
 use crate::finance::payables;
+use crate::finance::vault;
 use crate::finance::workflow::approval::{self, DecideOutcome};
 use crate::finance::workflow::types::NewWorkItem;
 use crate::finance::workflow::types::{
@@ -35,6 +38,8 @@ use super::types::*;
 
 /// Approval TTL — seven days; bound material that sits longer is stale.
 const APPROVAL_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+/// The longest reference a person gives for a payment made by hand.
+const MAX_REFERENCE_CHARS: usize = 64;
 const WORKITEM_SOURCE_KIND: &str = "payment_intents";
 
 /// Result of a prepare/approve/release — the json plus the ids the
@@ -116,20 +121,61 @@ pub async fn prepare(
 
     // Party role + beneficiary pin — the payee's current revision is
     // bound into the digest AND the approval.
-    require_vendor(tx, &entity, &spec.party_id).await?;
-    let ben = beneficiaries::get(tx, spec.beneficiary_id)
-        .await
-        .map_err(SettlementError::from)?
-        .ok_or_else(|| SettlementError::not_found("beneficiary_details", spec.beneficiary_id))?;
-    if ben.entity_id != entity || ben.party_id != spec.party_id {
-        return Err(SettlementError::not_found(
-            "beneficiary_details",
-            spec.beneficiary_id,
-        ));
+    let vendor_name = require_vendor(tx, &entity, &spec.party_id).await?;
+    let paid_reference = own_reference(spec.paid_reference.as_deref())?;
+    match spec.connector {
+        IntentConnector::Live => {
+            if spec.beneficiary_id.is_none() {
+                return Err(SettlementError::forbidden("beneficiary_required"));
+            }
+            if spec.paid_by.is_some() || paid_reference.is_some() {
+                return Err(SettlementError::forbidden("paid_by_is_for_hand_payments"));
+            }
+        }
+        // With neither a payee nor how it was paid, the approver has nothing to
+        // judge it by.
+        IntentConnector::Sandbox if spec.beneficiary_id.is_none() && spec.paid_by.is_none() => {
+            return Err(SettlementError::forbidden("paid_by_required"));
+        }
+        IntentConnector::Sandbox => {
+            if spec.paid_by == Some(PaidBy::Cheque) && paid_reference.is_none() {
+                return Err(SettlementError::forbidden("cheque_number_required"));
+            }
+        }
     }
-    if ben.status != BeneficiaryStatus::Active {
-        return Err(SettlementError::forbidden("beneficiary_inactive"));
+    let ben = match spec.beneficiary_id {
+        Some(id) => Some(payee(tx, entity, spec.connector, id).await?),
+        None => None,
+    };
+    if let Some(ben) = &ben {
+        if ben.party_id != spec.party_id {
+            return Err(SettlementError::not_found(
+                "beneficiary_details",
+                ben.beneficiary_id,
+            ));
+        }
+        if ben.status != BeneficiaryStatus::Active {
+            return Err(SettlementError::forbidden("beneficiary_inactive"));
+        }
     }
+    let revision = ben.as_ref().map(|ben| ben.current_revision);
+    // The account a bank file pays and what it will call the payee, for the
+    // approver to see. A payment made by hand goes to no account we know of: its
+    // approver sees how it was paid.
+    let (payee_account, payee_name) = match (&ben, spec.connector) {
+        (Some(ben), IntentConnector::Live) => {
+            let key = vault::required_key()?;
+            let details = vault::opened(tx, &key, entity, &ben.secret_ref).await?;
+            if vault::mask(&details.account_number) != ben.account_display {
+                return Err(SettlementError::forbidden(vault::ACCOUNT_MISMATCH));
+            }
+            (
+                Some(ben.account_display.clone()),
+                Some(vault::name_in_file(&details, &vendor_name)),
+            )
+        }
+        _ => (None, None),
+    };
 
     let targets_json: Vec<Value> = targets
         .iter()
@@ -146,8 +192,9 @@ pub async fn prepare(
         party_id: &spec.party_id,
         currency: &currency,
         targets: &json!(targets_json),
-        beneficiary_id: &spec.beneficiary_id,
-        beneficiary_revision: ben.current_revision,
+        beneficiary: spec.beneficiary_id.zip(revision),
+        paid_by: spec.paid_by.map(|p| p.as_str()),
+        paid_reference: paid_reference.as_deref(),
         funding_account_id: &spec.funding_account_id,
         value_date: &spec.value_date.to_db_string(),
         connector: spec.connector.as_str(),
@@ -164,8 +211,16 @@ pub async fn prepare(
         "currency": currency,
         "total": format_money(&total),
         "targets": preview_targets,
-        "beneficiary_id": spec.beneficiary_id.to_string(),
-        "beneficiary_revision": ben.current_revision,
+        "beneficiary_id": spec.beneficiary_id.map(|b| b.to_string()),
+        "beneficiary_revision": revision,
+        "paid_by": spec.paid_by.map(|p| p.as_str()),
+        "paid_reference": paid_reference,
+        "payee_account": payee_account,
+        "payee_name": payee_name,
+        "payee_name_differs": payee_name
+            .as_deref()
+            .is_some_and(|name| vault::names_differ(name, &vendor_name)),
+        "vendor_name": vendor_name,
         "funding_account_id": spec.funding_account_id.to_string(),
         "value_date": spec.value_date.to_db_string(),
         "connector": spec.connector.as_str(),
@@ -183,8 +238,8 @@ pub async fn prepare(
             source_version: Some(1),
             amount: Some(format_money(&total)),
             currency: Some(currency.clone()),
-            beneficiary_id: Some(spec.beneficiary_id),
-            beneficiary_revision: Some(ben.current_revision),
+            beneficiary_id: spec.beneficiary_id,
+            beneficiary_revision: revision,
             policy_versions: json!({}),
             approver_spec: json!({
                 "kind": "capability",
@@ -213,10 +268,12 @@ pub async fn prepare(
         total,
         targets: json!(targets_json),
         beneficiary_id: spec.beneficiary_id,
-        beneficiary_revision: ben.current_revision,
+        beneficiary_revision: revision,
         funding_account_id: spec.funding_account_id,
         value_date: spec.value_date,
         connector: spec.connector,
+        paid_by: spec.paid_by,
+        paid_reference,
         intent_digest,
         lifecycle: IntentLifecycle::Prepared,
         approval_id: Some(approval_id),
@@ -261,11 +318,45 @@ pub async fn prepare(
     })
 }
 
+/// The person's own reference for a payment made by hand, as it is kept.
+fn own_reference(raw: Option<&str>) -> Result<Option<String>, SettlementError> {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > MAX_REFERENCE_CHARS || text.chars().any(char::is_control) {
+        return Err(SettlementError::forbidden("paid_reference_invalid"));
+    }
+    Ok(Some(text.to_string()))
+}
+
+/// The payee of a payment, held as it is until the transaction ends. For a
+/// payment that goes in a bank file, refused unless the account it shows is the
+/// one sealed behind it; one made by hand is not sent to that account.
+async fn payee(
+    tx: &DatabaseTransaction,
+    entity: Uuid,
+    connector: IntentConnector,
+    beneficiary_id: Uuid,
+) -> Result<BeneficiaryDetail, SettlementError> {
+    let ben = beneficiaries::get_for_share(tx, beneficiary_id)
+        .await?
+        .filter(|ben| ben.entity_id == entity)
+        .ok_or_else(|| SettlementError::not_found("beneficiary_details", beneficiary_id))?;
+    if connector == IntentConnector::Sandbox {
+        return Ok(ben);
+    }
+    match vault::problem_of(tx, entity, &ben.secret_ref, &ben.account_display).await? {
+        Some(problem) => Err(SettlementError::forbidden(problem)),
+        None => Ok(ben),
+    }
+}
+
+/// The vendor's name.
 async fn require_vendor(
     tx: &DatabaseTransaction,
     entity: &Uuid,
     party_id: &Uuid,
-) -> Result<(), SettlementError> {
+) -> Result<String, SettlementError> {
     let party = parties::get(tx, *party_id)
         .await
         .map_err(SettlementError::from)?
@@ -279,7 +370,7 @@ async fn require_vendor(
     if !roles.iter().any(|r| r.role == PartyRoleKind::Vendor) {
         return Err(SettlementError::forbidden("party_role_required:VENDOR"));
     }
-    Ok(())
+    Ok(party.display_name)
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +421,20 @@ pub async fn approve(
 
     let decision = ApprovalStepDecision::parse(&spec.decision)
         .ok_or_else(|| SettlementError::forbidden("decision_invalid"))?;
+    // A rejection always goes through; an approval is of the payee as shown.
+    if decision == ApprovalStepDecision::Approve {
+        if let Some(id) = intent.beneficiary_id {
+            let ben = payee(tx, entity, intent.connector, id).await?;
+            if Some(ben.current_revision) != intent.beneficiary_revision {
+                return Err(SettlementError::approval_stale("beneficiary_moved"));
+            }
+        }
+        if intent.connector == IntentConnector::Live
+            && !approval_row.impact_preview["payee_name"].is_string()
+        {
+            return Err(SettlementError::forbidden(vault::NAME_NOT_SHOWN));
+        }
+    }
     let out = approval::decide(tx, ctx, inv, &approval_id, decision, spec.reason.as_deref())
         .await
         .map_err(SettlementError::from)?;
@@ -356,7 +461,7 @@ pub async fn approve(
                     command_id: Some(inv.command_id),
                     command_effect_id: None,
                     destination: json!({
-                        "beneficiary_id": intent.beneficiary_id.to_string(),
+                        "beneficiary_id": intent.beneficiary_id.map(|b| b.to_string()),
                         "beneficiary_revision": intent.beneficiary_revision,
                         "party_id": intent.party_id.to_string(),
                         "funding_account_id": intent.funding_account_id.to_string(),
@@ -473,6 +578,73 @@ pub async fn approve(
 // release
 // ---------------------------------------------------------------------------
 
+/// Verify that an approved intent's bound approval is still exact (digest,
+/// operation, source, payee revision, expiry) under the approval's lock, and
+/// spend it. Every way of releasing money goes through here:
+/// `payments.release`, and exporting a payment run. The caller holds the
+/// intent's row lock. Returns the approval and the staged effect.
+pub async fn verify_and_consume(
+    tx: &DatabaseTransaction,
+    ctx: &crate::finance::authorization::ResolvedExecutionContext,
+    inv: &Invocation,
+    intent: &PaymentIntent,
+) -> Result<(Uuid, Uuid), SettlementError> {
+    if intent.lifecycle != IntentLifecycle::Approved {
+        return Err(SettlementError::forbidden(format!(
+            "lifecycle:{}",
+            intent.lifecycle.as_str()
+        )));
+    }
+    let approval_id = intent
+        .approval_id
+        .ok_or_else(|| SettlementError::dependency("intent_approval_missing"))?;
+    let effect_id = intent
+        .effect_id
+        .ok_or_else(|| SettlementError::dependency("intent_effect_missing"))?;
+
+    // Binding re-verified under the approval row's lock: digest +
+    // operation + source pin; the payee as it is now, locked so that it cannot
+    // change between this check and the money leaving.
+    let beneficiary_revision = match intent.beneficiary_id {
+        Some(id) => Some(
+            payee(tx, intent.entity_id, intent.connector, id)
+                .await?
+                .current_revision,
+        ),
+        None => None,
+    };
+    let observed = ObservedFacts {
+        source_version: None,
+        beneficiary_revision,
+    };
+    let approval_row =
+        approval::verify_binding(tx, ctx, inv, &approval_id, &intent.intent_digest, &observed)
+            .await
+            .map_err(SettlementError::from)?;
+    if approval_row.operation != command::RELEASE
+        || approval_row.source_id.as_deref() != Some(intent.intent_id.to_string().as_str())
+    {
+        return Err(SettlementError::approval_stale("approval_binding_mismatch"));
+    }
+    if approval_row.state != ApprovalState::Approved {
+        return Err(SettlementError::approval_stale(format!(
+            "approval_state:{}",
+            approval_row.state.as_str()
+        )));
+    }
+    if let Some(expires) = approval_row.expires_at {
+        if expires <= chrono::Utc::now() {
+            return Err(SettlementError::approval_stale("approval_expired"));
+        }
+    }
+
+    // The decision is spent on this release attempt — single-use.
+    approval::consume_binding(tx, ctx, inv, &approval_row)
+        .await
+        .map_err(SettlementError::from)?;
+    Ok((approval_id, effect_id))
+}
+
 /// `payments.release` — verify the bound approval is still exact, consume
 /// it, claim the staged effect and execute. The live connector parks at
 /// `RELEASE_DISABLED` (never a provider call); the sandbox connector
@@ -493,57 +665,28 @@ pub async fn release(
             spec.intent_id,
         ));
     }
-    if intent.lifecycle != IntentLifecycle::Approved {
-        return Err(SettlementError::forbidden(format!(
-            "lifecycle:{}",
-            intent.lifecycle.as_str()
-        )));
-    }
-    let approval_id = intent
-        .approval_id
-        .ok_or_else(|| SettlementError::dependency("intent_approval_missing"))?;
-    let effect_id = intent
-        .effect_id
-        .ok_or_else(|| SettlementError::dependency("intent_effect_missing"))?;
-
-    // Binding re-verified under the approval row's lock: digest +
-    // operation + source pin; beneficiary revision observed now.
-    let observed = ObservedFacts {
-        source_version: None,
-        beneficiary_revision: Some(
-            beneficiaries::current_revision(tx, intent.beneficiary_id)
-                .await
-                .map_err(SettlementError::from)?
-                .ok_or_else(|| {
-                    SettlementError::not_found("beneficiary_details", intent.beneficiary_id)
-                })?,
-        ),
-    };
-    let approval_row =
-        approval::verify_binding(tx, ctx, inv, &approval_id, &intent.intent_digest, &observed)
-            .await
-            .map_err(SettlementError::from)?;
-    if approval_row.operation != command::RELEASE
-        || approval_row.source_id.as_deref() != Some(spec.intent_id.to_string().as_str())
-    {
-        return Err(SettlementError::approval_stale("approval_binding_mismatch"));
-    }
-    if approval_row.state != ApprovalState::Approved {
-        return Err(SettlementError::approval_stale(format!(
-            "approval_state:{}",
-            approval_row.state.as_str()
-        )));
-    }
-    if let Some(expires) = approval_row.expires_at {
-        if expires <= chrono::Utc::now() {
-            return Err(SettlementError::approval_stale("approval_expired"));
-        }
-    }
-
-    // The decision is spent on this release attempt — single-use.
-    approval::consume_binding(tx, ctx, inv, &approval_row)
+    // An intent in an open run is released by exporting the run.
+    if let Some(run_id) = crate::finance::payment_runs::guard::open_run_of(tx, intent.intent_id)
         .await
-        .map_err(SettlementError::from)?;
+        .map_err(SettlementError::storage)?
+    {
+        return Err(SettlementError::forbidden(format!(
+            "in_payment_run:{run_id}"
+        )));
+    }
+    // A reference that came with the payment. What was approved stays as it was.
+    let intent = match own_reference(spec.paid_reference.as_deref())? {
+        None => intent,
+        Some(_) if intent.connector == IntentConnector::Live => {
+            return Err(SettlementError::forbidden("paid_by_is_for_hand_payments"));
+        }
+        Some(given) if intent.paid_reference.is_none() => {
+            rows::set_paid_reference(tx, &intent, &given).await?
+        }
+        Some(given) if intent.paid_reference.as_ref() == Some(&given) => intent,
+        Some(_) => return Err(SettlementError::forbidden("paid_reference_already_given")),
+    };
+    let (approval_id, effect_id) = verify_and_consume(tx, ctx, inv, &intent).await?;
 
     let effect = effects::get(tx, effect_id)
         .await
@@ -691,7 +834,7 @@ pub async fn release(
                     channel: PaymentChannel::Sandbox,
                     evidence_id: None,
                     provider_source: None,
-                    beneficiary_id: Some(intent.beneficiary_id),
+                    beneficiary_id: intent.beneficiary_id,
                     targets,
                 },
             )
@@ -728,6 +871,8 @@ pub async fn release(
                     "payment_id": outcome.payment_id.to_string(),
                     "effect_id": effect_id.to_string(),
                     "provider_ref": provider_ref,
+                    "paid_by": intent.paid_by.map(|p| p.as_str()),
+                    "paid_reference": intent.paid_reference,
                 }),
                 &inv.command_id,
             )

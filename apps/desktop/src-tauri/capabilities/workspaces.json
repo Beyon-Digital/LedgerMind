@@ -1,12 +1,24 @@
 {
   "identifier": "workspaces-window",
-  "description": "Only the bundled workspaces window may change which workspaces there are and which is open.",
-  "windows": ["workspaces"],
+  "description": "Only the bundled workspaces window may change which workspaces there are, which is open, and their books: backup, restore, export and removal.",
+  "windows": [
+    "workspaces"
+  ],
   "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-places-get",
+    "allow-places-begin",
     "allow-places-switch",
     "allow-places-add-local",
     "allow-places-add-server",
-    "allow-places-remove"
+    "allow-places-remove",
+    "allow-books-backup",
+    "allow-books-pick-backup",
+    "allow-books-restore",
+    "allow-books-put-back",
+    "allow-books-forget-earlier",
+    "allow-books-export",
+    "allow-books-remove"
   ]
 }

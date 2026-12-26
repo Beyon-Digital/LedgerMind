@@ -37,6 +37,7 @@ export function ListBody({
   errorTitle,
   onRefresh,
   empty,
+  bare = false,
   children,
 }: {
   loading: boolean;
@@ -45,6 +46,8 @@ export function ListBody({
   onRefresh: () => Promise<unknown>;
   /** Set when there is nothing to list. */
   empty?: { icon: IconName; title: string; action?: React.ReactNode } | null;
+  /** The children bring their own list, for example `RecordRows`. */
+  bare?: boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
   const refresh = async () => {
@@ -71,6 +74,7 @@ export function ListBody({
       </ScrollView>
     );
   }
+  if (bare) return <>{children}</>;
   return (
     <NativeHost>
       <NativeList onRefresh={refresh}>{children}</NativeList>

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  receiptErrors,
+  hasInvoiceErrors,
+  hasReceiptErrors,
+  invoiceErrors,
   documentRef,
   documentStatusBadge,
   draftTotalsAvailable,
@@ -9,8 +13,6 @@ import {
   isPartPaid,
   isZeroMoney,
   openItemBadge,
-  validateInvoiceInput,
-  validateReceiptInput,
 } from "./model";
 import type { DocumentHeader, OpenItem } from "./api";
 
@@ -132,51 +134,65 @@ describe("documentRef", () => {
   });
 });
 
-describe("validateInvoiceInput", () => {
+describe("invoiceErrors", () => {
   const good = {
     party_id: "p1",
     currency: "INR",
-    due_date: "2026-10-20",
-    lines: [{ description: "service", quantity: "2", unit_price: "150.0000" }],
+    lines: [{ description: "Design", quantity: "1", unit_price: "99999999999999999999.1234" }],
   };
-  it("accepts a valid draft", () => {
-    expect(validateInvoiceInput(good)).toBeNull();
+  it("passes a complete form", () => {
+    expect(hasInvoiceErrors(invoiceErrors(good))).toBe(false);
   });
-  it("requires a customer", () => {
-    expect(validateInvoiceInput({ ...good, party_id: null })).toMatch(/customer/);
-  });
-  it("requires at least one well-formed line", () => {
-    expect(validateInvoiceInput({ ...good, lines: [] })).toMatch(/line/);
+  it("names each field that is missing", () => {
     expect(
-      validateInvoiceInput({
-        ...good,
-        lines: [{ description: "", quantity: "1", unit_price: "1" }],
+      invoiceErrors({
+        party_id: null,
+        currency: " ",
+        lines: [good.lines[0]!, { description: " ", quantity: "", unit_price: "" }],
       }),
-    ).toMatch(/description/);
+    ).toEqual({
+      customer: "Choose a customer.",
+      currency: "A currency is required.",
+      lines: [
+        {},
+        {
+          description: "Enter a description.",
+          quantity: "Enter a quantity.",
+          unit_price: "Enter a unit price.",
+        },
+      ],
+    });
   });
-  it("rejects a bad due date", () => {
-    expect(validateInvoiceInput({ ...good, due_date: "20 Oct" })).toMatch(/YYYY-MM-DD/);
+  it("refuses text the server would refuse as a number", () => {
+    const price = (unit_price: string) =>
+      invoiceErrors({ ...good, lines: [{ ...good.lines[0]!, unit_price }] }).lines[0]!.unit_price;
+    expect(price("1,000")).toMatch(/such as/);
+    expect(price("1e3")).toMatch(/such as/);
+    expect(price("-25.50")).toBeUndefined();
   });
 });
 
-describe("validateReceiptInput", () => {
+describe("receiptErrors", () => {
   const good = {
     open_item_id: "oi1",
     amount: "40000.0000",
     source_ref: "REC-040",
-    funding_account_id: "acct-1",
+    funding_account_id: "a1",
     accounting_date: "2026-10-06",
   };
-  it("accepts a valid receipt", () => {
-    expect(validateReceiptInput(good)).toBeNull();
+  const said = (over: Partial<Parameters<typeof receiptErrors>[0]>) =>
+    receiptErrors({ ...good, ...over });
+  it("passes a complete receipt", () => {
+    expect(hasReceiptErrors(said({}))).toBe(false);
   });
-  it("requires target + amount + ref + account + date", () => {
-    expect(validateReceiptInput({ ...good, open_item_id: null })).toMatch(/invoice/);
-    expect(validateReceiptInput({ ...good, amount: "" })).toMatch(/amount/i);
-    expect(validateReceiptInput({ ...good, amount: "abc" })).toMatch(/decimal/);
-    expect(validateReceiptInput({ ...good, amount: "0.0000" })).toMatch(/greater than zero/);
-    expect(validateReceiptInput({ ...good, source_ref: "" })).toMatch(/reference/);
-    expect(validateReceiptInput({ ...good, funding_account_id: null })).toMatch(/account/);
-    expect(validateReceiptInput({ ...good, accounting_date: "Oct 6" })).toMatch(/YYYY-MM-DD/);
+  it("names each field that is missing or misshapen", () => {
+    expect(said({ open_item_id: null }).invoice).toMatch(/invoice/);
+    expect(said({ amount: "" }).amount).toMatch(/Enter the amount/);
+    expect(said({ amount: "abc" }).amount).toMatch(/such as/);
+    expect(said({ amount: "1.23456" }).amount).toMatch(/such as/);
+    expect(said({ amount: "0.0000" }).amount).toMatch(/above zero/);
+    expect(said({ source_ref: "" }).reference).toMatch(/reference/);
+    expect(said({ funding_account_id: null }).account).toMatch(/account/);
+    expect(said({ accounting_date: "" }).date).toMatch(/date/);
   });
 });

@@ -41,7 +41,16 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+mod tax {
+    pub use core_lib::tax::*;
+}
 mod finance {
+    pub mod vault {
+        pub use core_lib::finance::vault::*;
+    }
+    pub mod payment_runs {
+        pub use core_lib::finance::payment_runs::*;
+    }
     pub mod context {
         pub use core_lib::finance::context::*;
     }

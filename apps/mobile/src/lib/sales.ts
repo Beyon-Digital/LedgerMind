@@ -11,6 +11,7 @@ import {
   type CallOptions,
   type JsonRecord,
   type JsonValue,
+  type SortParams,
 } from "@finops/api-client";
 
 import {
@@ -23,6 +24,12 @@ import {
   type StatusTotal,
 } from "./standard";
 import { workspaceKeys } from "./query";
+import {
+  Refused,
+  CHANGED_AFTER_RECORDING,
+  changedAfterRecording,
+  answered,
+} from "./attempt-key";
 
 // ---------------------------------------------------------------------------
 // Reads
@@ -90,7 +97,7 @@ export const listSalesDocuments = (
     bucket?: DisplayStatus | null;
     q?: string;
     cursor?: string | null;
-  },
+  } & SortParams,
   bookId: string | null,
   options: CallOptions = {},
 ): Promise<Page<StatusDocument>> =>
@@ -392,7 +399,7 @@ export function closeConsequence(lines: readonly SalesLine[]): string {
 // ---------------------------------------------------------------------------
 
 /** A recorded refusal: the next try is a new attempt with a new key. */
-export class SalesRefused extends Error {
+export class SalesRefused extends Refused {
   constructor(
     message: string,
     readonly code: string | null = null,
@@ -559,14 +566,7 @@ export async function creditInvoice(
 
 /** True when whether the command was recorded is not known: the caller keeps
  * its key, so trying again records it once. */
-export function outcomeUnknown(error: unknown): boolean {
-  if (error instanceof SalesRefused) return false;
-  return !(
-    error instanceof ApiError &&
-    error.status >= 400 &&
-    error.status < 500
-  );
-}
+export const outcomeUnknown = (error: unknown): boolean => !answered(error);
 
 const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/capability:inventory:issue/, "Your role can’t take stock out."],
@@ -649,6 +649,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
 export function salesRefusal(error: unknown, fallback: string): string {
   if (outcomeUnknown(error))
     return "Couldn’t confirm this was recorded. Try again; it is recorded once.";
+  if (changedAfterRecording(error)) return CHANGED_AFTER_RECORDING;
   const message = error instanceof Error ? error.message : "";
   const code =
     error instanceof SalesRefused || error instanceof ApiError

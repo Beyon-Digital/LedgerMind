@@ -11,11 +11,14 @@
 //! deletion. Schedule/credit/payment/fulfillment concerns live in
 //! separate tables, not in this enum.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::finance::commercial::master_data::validate::normalize_identity_value;
 use crate::finance::context::AccountingDate;
+use crate::tax::gst::{valid_gstin, ItcEligibility};
 use crate::tax::types::TaxMode;
 
 use super::determine::TaxCarry;
@@ -346,6 +349,8 @@ pub struct DocumentSeries {
     /// When true, `issue` refuses without a bound approval (§10.4).
     pub requires_approval: bool,
     pub is_active: bool,
+    /// The GST registration this series is for; none serves every one.
+    pub tax_registration_id: Option<Uuid>,
     pub row_version: i64,
 }
 
@@ -515,6 +520,20 @@ pub struct LineTax {
     /// The component's tax in the book's functional currency, as posted.
     pub book_tax_amount: Option<Decimal>,
     pub book_currency: Option<String>,
+    /// `SUPPLIER`, or `REVERSE_CHARGE` when the recipient assessed the tax on
+    /// itself: `account_number` is then the reverse-charge payable.
+    pub charge_basis: String,
+    /// Reverse charge only: the account the self-assessed tax was debited to.
+    pub offset_account_number: Option<String>,
+    /// Whether this input tax was claimed as credit (`ELIGIBLE`), was not
+    /// (`INELIGIBLE`) or could not be reviewed (`UNREVIEWED`). `None` on output
+    /// rows and wherever nothing was decided.
+    pub itc_eligibility: Option<String>,
+    pub itc_blocked: Option<bool>,
+    pub itc_rule_key: Option<String>,
+    pub itc_reason: Option<String>,
+    pub itc_overridden: bool,
+    pub itc_override_reason: Option<String>,
 }
 
 /// `commercial_document_schedules` — the due schedule (from payment
@@ -618,6 +637,67 @@ pub struct LineTaxIntent {
     /// Where a derived draft's choice comes from. Internal only: never
     /// decoded from a payload.
     pub carry: Option<TaxCarry>,
+    /// A person's answer to whether a purchase line's tax may be claimed
+    /// (`india-tax-depth` requirement 5.4).
+    pub itc_override: Option<ItcOverrideSpec>,
+    /// The HSN or SAC code of what a purchase line without an item is for
+    /// (`expense-credit` requirement 1.1).
+    pub hsn_sac: Option<String>,
+    /// The supplier's invoice behind a line whose document is owed to somebody
+    /// else (`expense-credit` requirement 7.1). Internal only: a claim states
+    /// it, never a payload of a document.
+    pub supplier_invoice: Option<SupplierInvoice>,
+}
+
+/// The invoice a purchase was made on, as GSTR-2B knows it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplierInvoice {
+    pub gstin: String,
+    pub number: String,
+    pub date: NaiveDate,
+}
+
+impl SupplierInvoice {
+    /// The invoice in the form it is kept, or why it cannot be one. `by` is the
+    /// day it was handed in, before which it was written.
+    pub fn checked(&self, by: NaiveDate) -> Result<Self, &'static str> {
+        let gstin = normalize_identity_value(&self.gstin);
+        if !valid_gstin(&gstin) {
+            return Err("supplier_gstin_invalid");
+        }
+        let number = self.number.trim().to_string();
+        let length = number.chars().count();
+        if !(1..=100).contains(&length) || number.chars().any(char::is_control) {
+            return Err("supplier_invoice_number_invalid");
+        }
+        if self.date > by {
+            return Err("supplier_invoice_date_after_claim");
+        }
+        Ok(SupplierInvoice {
+            gstin,
+            number,
+            date: self.date,
+        })
+    }
+}
+
+/// Whether the tax of a purchase line may be claimed as credit, as a person
+/// states it, with the reason: `ELIGIBLE` or `INELIGIBLE`, never `UNREVIEWED`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItcOverrideSpec {
+    pub outcome: ItcEligibility,
+    pub reason: Option<String>,
+}
+
+impl ItcOverrideSpec {
+    pub fn parse_outcome(s: &str) -> Option<ItcEligibility> {
+        match s {
+            "ELIGIBLE" => Some(ItcEligibility::Eligible),
+            "INELIGIBLE" => Some(ItcEligibility::Ineligible),
+            _ => None,
+        }
+    }
 }
 
 /// A place-of-supply override on a draft (requirement 3.7): India's two-digit
@@ -629,12 +709,68 @@ pub struct PosOverrideSpec {
     pub reason: Option<String>,
 }
 
+/// A person's answer to whether the recipient pays the tax on this document
+/// (`india-tax-depth` requirement 4.7), with the reason it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReverseChargeSpec {
+    pub value: bool,
+    pub reason: Option<String>,
+}
+
+/// The `tax_inputs` of a draft: what a person states about its tax that the
+/// tax pack cannot know. For each key `None` is "not stated", `Some(None)`
+/// removes what was stored and `Some(Some(_))` replaces it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaxInputsSpec {
+    pub reverse_charge: Option<Option<ReverseChargeSpec>>,
+    /// Income tax to withhold on a bill.
+    pub withholding: Option<Option<WithholdingSpec>>,
+    /// The section income tax is collected from the customer under, on an
+    /// invoice (`india-tax-depth` requirement 10.1).
+    pub collection: Option<Option<String>>,
+}
+
+/// The income tax a bill withholds: under one section, or none with the reason
+/// (`india-tax-depth` requirement 8.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithholdingSpec {
+    Section {
+        section: String,
+        /// Earlier base of the year to withhold on now, as decimal text: what a
+        /// person confirmed after the bill took the year over its threshold.
+        catch_up_base: Option<String>,
+    },
+    None {
+        reason: Option<String>,
+    },
+}
+
+impl TaxInputsSpec {
+    /// Every key removed: what `tax_inputs: null` says on an update.
+    pub fn cleared() -> Self {
+        TaxInputsSpec {
+            reverse_charge: Some(None),
+            withholding: Some(None),
+            collection: Some(None),
+        }
+    }
+
+    /// Whether anything at all was stated.
+    pub fn is_stated(&self) -> bool {
+        *self != TaxInputsSpec::default()
+    }
+}
+
 /// What a caller says about a draft's tax as a whole (requirements 3.7, 3.9).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderTaxIntent {
     /// The date determination runs for, instead of today's.
     pub tax_date: Option<AccountingDate>,
     pub place_of_supply: Option<PosOverrideSpec>,
+    /// The workspace's own registration the document belongs to: an id, or
+    /// `auto` to take an earlier one back.
+    pub registration: Option<String>,
+    pub inputs: TaxInputsSpec,
 }
 
 /// One line of a draft create/update — the calculator inputs.

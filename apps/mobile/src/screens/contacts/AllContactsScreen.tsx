@@ -5,11 +5,13 @@ import React, { useState } from "react";
 import { View } from "react-native";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { NativeButton, NativeRow, SearchField } from "@finops/ui-native";
+import { SearchField } from "@finops/ui-native";
 
+import { RecordRows } from "../../components/record-rows";
 import { ScreenShell } from "../../components/shell";
 import {
   balanceWords,
+  balancesOwed,
   roleWords,
   searchParties,
   type PartyRow,
@@ -19,24 +21,23 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { ListBody, styles } from "../items/parts";
 
-/** One amount each way sits at the end of the row. More currencies than that
- * go under the name, where they can wrap and none is cut off. */
+/** One balance sits at the end of the row. More than one goes under the name,
+ * where they can wrap and none is cut off. */
 function contactRow(party: PartyRow) {
-  const { theirs, yours } = balanceWords(party.balances);
-  const beside = theirs.length <= 1 && yours.length <= 1;
-  const inactive = party.status === "ACTIVE" ? null : "Inactive";
+  const owed = balancesOwed(party.balances);
+  const only = owed.length === 1 ? owed[0] : undefined;
   return {
     title: party.display_name,
     subtitle: [
-      inactive,
+      party.status === "ACTIVE" ? null : "Inactive",
       roleWords(party.roles),
       party.email,
-      ...(beside ? [] : [...theirs, ...yours]),
+      ...(only ? [] : balanceWords(party.balances)),
     ]
       .filter(Boolean)
       .join(" · "),
-    amount: beside ? (theirs[0] ?? yours[0]) : undefined,
-    value: beside && theirs[0] ? yours[0] : undefined,
+    amount: only?.amount,
+    value: only?.side,
   };
 }
 
@@ -90,6 +91,7 @@ export function AllContactsScreen(): React.JSX.Element {
         />
       </View>
       <ListBody
+        bare
         loading={list.isPending}
         error={rows.length ? null : list.error}
         errorTitle="Contacts could not be loaded"
@@ -103,21 +105,49 @@ export function AllContactsScreen(): React.JSX.Element {
               }
         }
       >
-        {rows.map((party) => (
-          <NativeRow
-            key={party.party_id}
-            {...contactRow(party)}
-            onPress={() => router.push(`/contacts/${party.party_id}` as never)}
-          />
-        ))}
-        {list.hasNextPage ? (
-          <NativeButton
-            variant="plain"
-            label={list.isFetchNextPageError ? "Try again" : "Show more"}
-            disabled={list.isFetchingNextPage}
-            onPress={() => void list.fetchNextPage()}
-          />
-        ) : null}
+        <RecordRows
+          label="Contacts"
+          rows={rows}
+          more={{ ...list, isError: list.isFetchNextPageError }}
+          onRefresh={() => list.refetch()}
+          rowId={(party) => party.party_id}
+          onPressRow={(party) => () =>
+            router.push(`/contacts/${party.party_id}` as never)
+          }
+          row={contactRow}
+          columns={[
+            {
+              id: "name",
+              label: "Name",
+              flex: 2,
+              cell: (party) => party.display_name,
+            },
+            {
+              id: "roles",
+              label: "Kind",
+              cell: (party) =>
+                [
+                  party.status === "ACTIVE" ? null : "Inactive",
+                  roleWords(party.roles),
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+            },
+            {
+              id: "email",
+              label: "Email",
+              flex: 2,
+              cell: (party) => party.email,
+            },
+            {
+              id: "balance",
+              label: "Balance",
+              flex: 2,
+              numeric: true,
+              cell: (party) => balanceWords(party.balances).join(" · "),
+            },
+          ]}
+        />
       </ListBody>
     </ScreenShell>
   );

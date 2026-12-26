@@ -1,0 +1,18 @@
+# The workspace switcher with many workspaces: search and pin.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+tags:
+  - firm
+---
+- runFlow: common/sign-in.yaml
+- openLink: "ledgermind://workspace"
+- assertVisible: "Search workspaces"
+- tapOn:
+    text: "Pin .*"
+    index: 0
+- assertVisible: "Unpin .*"
+- tapOn:
+    text: "Unpin .*"
+    index: 0
+- tapOn: "Search workspaces"
+- inputText: "zzzz"
+- assertVisible: "No matches"

@@ -303,7 +303,7 @@ describe("Inbox: Undo", () => {
       headers: { "x-book-id": "book-1" },
     });
     await waitFor(() =>
-      expect(screen.queryByText("Undo this change?")).toBeNull(),
+      expect(screen.queryByText("Undo this change?") === null).toBe(true),
     );
   });
 
@@ -380,7 +380,7 @@ describe("Inbox: Undo", () => {
     ).toBeTruthy();
     fireEvent.press(screen.getByRole("button", { name: "Done" }));
     await waitFor(() =>
-      expect(screen.queryByText("Already undone")).toBeNull(),
+      expect(screen.queryByText("Already undone") === null).toBe(true),
     );
   });
 

@@ -9,7 +9,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Stack, useRouter } from "expo-router";
-import { NIcon, Symbol, useTheme, NText } from "@finops/ui-native";
+import {
+  NIcon,
+  NText,
+  Symbol,
+  useTheme,
+  useWideLayout,
+} from "@finops/ui-native";
 import type { IconName, LedgerGlyphName } from "@finops/icons";
 
 import { DESTINATIONS } from "../lib/nav";
@@ -48,12 +54,13 @@ export interface HeaderAction {
 
 /** One header action: a platform symbol in a 44pt target, named for assistive
  * technology since it has no text. */
-function HeaderButton({
+export function HeaderButton({
   icon,
   label,
   onPress,
   count,
-}: HeaderAction): React.JSX.Element {
+  color,
+}: HeaderAction & { color?: string }): React.JSX.Element {
   const { colors } = useTheme();
   return (
     <Pressable
@@ -65,7 +72,11 @@ function HeaderButton({
         pressed && { opacity: 0.6 },
       ]}
     >
-      <Symbol name={icon as IconName} size={22} color={colors.accentDefault} />
+      <Symbol
+        name={icon as IconName}
+        size={22}
+        color={color ?? colors.accentDefault}
+      />
       {count ? (
         <NText variant="strong" color={colors.textPrimary}>
           {count}
@@ -87,6 +98,7 @@ export function ScreenShell({
   scrollProps,
   headerAction,
   headerActions,
+  measure = "page",
 }: {
   title: string;
   /** The screen's own route, which says whether it is a tab root. */
@@ -99,8 +111,12 @@ export function ScreenShell({
   scrollProps?: ScrollViewProps;
   headerAction?: HeaderAction;
   headerActions?: HeaderAction[];
+  /** How wide the page gets on a tablet: a form or a record stays at a reading
+   * width, a list of records has room for its columns. */
+  measure?: "page" | "list";
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const wide = useWideLayout();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const tabRoot = DESTINATIONS.some((d) => d.route === route);
@@ -129,15 +145,16 @@ export function ScreenShell({
           : { backgroundColor: colors.bgBase },
         headerTitleStyle: { color: colors.textPrimary },
         headerLargeTitleStyle: { color: colors.textPrimary },
-        headerLeft: stranded
-          ? () => (
-              <HeaderButton
-                icon="back"
-                label="Back"
-                onPress={() => router.replace("/home" as never)}
-              />
-            )
-          : undefined,
+        ...(stranded && {
+          headerLeft: () => (
+            <HeaderButton
+              icon="back"
+              label="Back"
+              color={colors.textPrimary}
+              onPress={() => router.replace("/home" as never)}
+            />
+          ),
+        }),
         headerRight: actions.length
           ? () => (
               <View style={styles.headerActions}>
@@ -158,6 +175,13 @@ export function ScreenShell({
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={[
           styles.content,
+          wide && [
+            styles.centred,
+            {
+              maxWidth:
+                tabRoot || measure === "list" ? LIST_MEASURE : PAGE_MEASURE,
+            },
+          ],
           { paddingBottom: 28 + insets.bottom },
         ]}
         showsVerticalScrollIndicator={false}
@@ -182,11 +206,24 @@ export function ScreenShell({
       {header}
       <KeyboardLift inset={bleed ? 0 : insets.bottom}>
         <View
-          style={
+          style={[
             bleed
               ? styles.bleed
-              : [styles.content, { flex: 1, paddingBottom: 12 + insets.bottom }]
-          }
+              : [
+                  styles.content,
+                  { flex: 1, paddingBottom: 12 + insets.bottom },
+                ],
+            // A list and the search above it share the same two edges.
+            wide && [
+              styles.centred,
+              {
+                maxWidth:
+                  bleed || tabRoot || measure === "list"
+                    ? LIST_MEASURE
+                    : PAGE_MEASURE,
+              },
+            ],
+          ]}
         >
           {children}
         </View>
@@ -195,8 +232,12 @@ export function ScreenShell({
   );
 }
 
+const PAGE_MEASURE = 760;
+const LIST_MEASURE = 1100;
+
 const styles = StyleSheet.create({
   shell: { flex: 1 },
+  centred: { width: "100%", alignSelf: "center" },
   headerActions: { flexDirection: "row", gap: 4 },
   headerButton: {
     flexDirection: "row",

@@ -2049,7 +2049,7 @@ async fn v2_sme_money_in_journey() {
     // Role map — the issue/materialize journals resolve control accounts by
     // role, never by number heuristics.
     let (accounts_status, accounts) = get(&fx, "/api/v2/finance/reads/core/accounts").await;
-    assert_eq!(accounts_status, axum::http::StatusCode::OK, "{accounts}");
+    assert_eq!(accounts_status, axum::http::StatusCode::OK);
     let acct = |num: &str| -> String {
         accounts["data"]["items"]
             .as_array()
@@ -2498,7 +2498,7 @@ async fn v2_allocation_reclass_tie_out() {
     // Role map — the reclass legs resolve advance/control accounts by
     // role. VENDOR_ADVANCE shares the minimal chart's 6000 catch-all.
     let (accounts_status, accounts) = get(&fx, "/api/v2/finance/reads/core/accounts").await;
-    assert_eq!(accounts_status, OK, "{accounts}");
+    assert_eq!(accounts_status, OK);
     let acct = |num: &str| -> String {
         accounts["data"]["items"]
             .as_array()
@@ -3232,7 +3232,6 @@ async fn v2_reporting_reads_answer_over_posted_journals() {
     let Some(fx) = fixture("v2reporting").await else {
         return;
     };
-    let posting_start = chrono::Utc::now().date_naive();
 
     // The reporting computations read the canonical lane only once the
     // tenant's migration_state flips ACTIVE — the same cutover switch the
@@ -3339,26 +3338,18 @@ async fn v2_reporting_reads_answer_over_posted_journals() {
         "{data}"
     );
 
-    // Date-bound variant answers too — bounds filter `posted_at` (posting
-    // instant, same v1 semantics), so use the actual posting dates rather
-    // than the calendar month in which this fixture was first written.
-    let posting_end = chrono::Utc::now().date_naive();
-    let (status, body) = get(
-        &fx,
-        &format!(
-            "/api/v2/finance/reads/reporting/trial_balance?start={posting_start}&end={posting_end}"
-        ),
-    )
-    .await;
-    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["total_debits"], "1700.0000", "{body}");
-    let (status, body) = get(
-        &fx,
-        "/api/v2/finance/reads/reporting/trial_balance?start=2026-06-16&end=2026-06-30",
-    )
-    .await;
-    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["total_debits"], "0.0000", "{body}");
+    // Date-bound variant answers too — bounds filter the accounting date
+    // (spec suite-docs-email-reports 8.1), whatever day the entry was posted.
+    for (range, expected) in [
+        ("start=2026-06-15&end=2026-06-20", "1700.0000"),
+        ("start=2026-06-16&end=2026-06-30", "500.0000"),
+        ("start=2026-07-01&end=2026-07-31", "0.0000"),
+    ] {
+        let path = format!("/api/v2/finance/reads/reporting/trial_balance?{range}");
+        let (status, body) = get(&fx, &path).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["total_debits"], expected, "{range}: {body}");
+    }
 }
 
 /// Public upload → pinned evidence → durable worker → immutable read-back.

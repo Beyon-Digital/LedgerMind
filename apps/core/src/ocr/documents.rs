@@ -11,6 +11,10 @@ use super::OcrError;
 const MAX_TEXT: usize = super::MAX_TEXT_BYTES;
 const MAX_XML_PART: u64 = 8 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 32 * 1024 * 1024;
+/// Most cells [`first_sheet`] makes room for, empty ones included.
+const MAX_GRID_CELLS: usize = 1_000_000;
+/// Most text it holds: many cells can point at one long shared string.
+const MAX_GRID_TEXT: usize = 16 * 1024 * 1024;
 
 fn unsupported(message: &str) -> OcrError {
     OcrError::Unsupported(message.into())
@@ -27,7 +31,7 @@ fn attribute(
     start: &BytesStart<'_>,
     name: &[u8],
 ) -> Result<String, OcrError> {
-    for attr in start.attributes() {
+    for attr in crate::xml_limits::attributes(start).ok_or_else(xml_error)? {
         let attr = attr.map_err(|_| xml_error())?;
         if attr.key.as_ref() == name {
             return attr
@@ -163,7 +167,11 @@ pub(super) fn office_content_type(bytes: &[u8]) -> Result<Option<&'static str>, 
     }
 }
 
-pub(super) fn xlsx_text(bytes: &[u8]) -> Result<String, OcrError> {
+/// A sheet's name and its XML.
+type Sheet = (String, String);
+
+/// Every sheet's name and XML, and the strings they share.
+fn workbook(bytes: &[u8]) -> Result<(Vec<Sheet>, Vec<String>), OcrError> {
     let mut archive = office_archive(bytes)?;
     let workbook = part(&mut archive, "xl/workbook.xml")?;
     let rels = part(&mut archive, "xl/_rels/workbook.xml.rels")?;
@@ -222,14 +230,83 @@ pub(super) fn xlsx_text(bytes: &[u8]) -> Result<String, OcrError> {
     } else {
         Vec::new()
     };
+    let mut read = Vec::with_capacity(sheets.len());
+    for (name, path) in sheets {
+        read.push((name, part(&mut archive, &path)?));
+    }
+    Ok((read, shared))
+}
+
+pub(super) fn xlsx_text(bytes: &[u8]) -> Result<String, OcrError> {
+    let (sheets, shared) = workbook(bytes)?;
     let mut output = String::from("[Workbook source values. Numeric values are exact source text; dates may be Excel serials. Formula caches are unverified and formulas are not evaluated.]\n");
     let mut cells = 0;
-    for (name, path) in sheets {
+    for (name, xml) in sheets {
         output.push_str(&format!("\n[Sheet: {name}]\n"));
-        let xml = part(&mut archive, &path)?;
         sheet_text(&xml, &shared, &mut output, &mut cells)?;
     }
     Ok(output)
+}
+
+/// A cell address such as `AB12` as a row and column, both from 0.
+fn position(address: &str) -> Option<(usize, usize)> {
+    let split = address.find(|c: char| c.is_ascii_digit())?;
+    let (letters, row) = address.split_at(split);
+    let mut column = 0usize;
+    for letter in letters.bytes() {
+        if !letter.is_ascii_uppercase() || column > 20_000 {
+            return None;
+        }
+        column = column * 26 + usize::from(letter - b'A') + 1;
+    }
+    Some((
+        row.parse::<usize>().ok()?.checked_sub(1)?,
+        column.checked_sub(1)?,
+    ))
+}
+
+/// The cells of the first sheet that has any, as text, row by row. A formula
+/// gives the value the workbook stored for it.
+pub(super) fn first_sheet(bytes: &[u8]) -> Result<Vec<Vec<String>>, OcrError> {
+    let (sheets, shared) = workbook(bytes)?;
+    let mut count = 0;
+    for (_, xml) in sheets {
+        let mut grid: Vec<Vec<String>> = Vec::new();
+        let (mut room, mut text) = (0usize, 0usize);
+        sheet_cells(&xml, &shared, &mut count, |address, formula, value| {
+            if value.is_empty() {
+                return match formula {
+                    Some(_) => Err(unsupported(
+                        "This workbook has formulas without their values.",
+                    )),
+                    None => Ok(()),
+                };
+            }
+            let (row, column) = position(address).ok_or_else(xml_error)?;
+            if row >= 100_000 || column >= 1_000 {
+                return Err(unsupported("This sheet is too large. Split it."));
+            }
+            // Counted before anything is allocated for it.
+            let wide = grid.get(row).map_or(0, Vec::len);
+            room += (row + 1).saturating_sub(grid.len()) + (column + 1).saturating_sub(wide);
+            text += value.len();
+            if room > MAX_GRID_CELLS || text > MAX_GRID_TEXT {
+                return Err(unsupported("This sheet is too large. Split it."));
+            }
+            if grid.len() <= row {
+                grid.resize_with(row + 1, Vec::new);
+            }
+            if grid[row].len() <= column {
+                grid[row].resize(column + 1, String::new());
+            }
+            grid[row][column] = value.to_string();
+            Ok(())
+        })?;
+        if !grid.is_empty() {
+            return Ok(grid);
+        }
+    }
+    Err(unsupported("This workbook has no readable sheets."))
 }
 
 /// Extract literal Word text parts. Relationships and embedded objects are
@@ -387,6 +464,28 @@ fn sheet_text(
     output: &mut String,
     count: &mut usize,
 ) -> Result<(), OcrError> {
+    sheet_cells(xml, shared, count, |address, formula, value| {
+        if let Some(formula) = formula {
+            output.push_str(&format!(
+                "{address}\t[formula: {formula}; unverified cached value]\t{value}\n"
+            ));
+        } else if !value.is_empty() {
+            output.push_str(&format!("{address}\t{value}\n"));
+        }
+        if output.len() > MAX_TEXT {
+            return Err(unsupported("Extracted text is too large. Split it."));
+        }
+        Ok(())
+    })
+}
+
+/// Walk a sheet's cells: address, formula if it has one, and stored value.
+fn sheet_cells(
+    xml: &str,
+    shared: &[String],
+    count: &mut usize,
+    mut cell: impl FnMut(&str, Option<&str>, &str) -> Result<(), OcrError>,
+) -> Result<(), OcrError> {
     let mut reader = Reader::from_str(xml);
     let mut address = String::new();
     let mut kind = String::new();
@@ -438,16 +537,7 @@ fn sheet_text(
                         .ok_or_else(xml_error)?
                         .clone();
                 }
-                if has_formula {
-                    output.push_str(&format!(
-                        "{address}\t[formula: {formula}; unverified cached value]\t{value}\n"
-                    ));
-                } else if !value.is_empty() {
-                    output.push_str(&format!("{address}\t{value}\n"));
-                }
-                if output.len() > MAX_TEXT {
-                    return Err(unsupported("Extracted text is too large. Split it."));
-                }
+                cell(&address, has_formula.then_some(formula.as_str()), &value)?;
             }
             Event::DocType(_) => return Err(xml_error()),
             Event::Eof => break,
@@ -547,6 +637,36 @@ mod tests {
             super::super::extract_document_bytes(None, "application/zip", &bytes).unwrap();
         assert_eq!(generic.text, document.text);
         assert_eq!(generic.engine, document.engine);
+    }
+    #[test]
+    fn a_tag_with_too_many_attributes_is_refused_at_once() {
+        let many: String = (0..400_000).map(|n| format!(" a{n}=\"\"")).collect();
+        let sheet = format!("<worksheet><sheetData><c{many}><v>1</v></c></sheetData></worksheet>");
+        let bytes = workbook(&sheet, "<sst/>", "worksheets/sheet1.xml");
+        let begun = std::time::Instant::now();
+        assert!(first_sheet(&bytes).is_err() && xlsx_text(&bytes).is_err());
+        assert!(begun.elapsed() < std::time::Duration::from_secs(20));
+    }
+    #[test]
+    fn a_sheet_is_refused_before_it_takes_more_room_than_it_may() {
+        let sheet =
+            |cells: String| format!("<worksheet><sheetData>{cells}</sheetData></worksheet>");
+        let target = "worksheets/sheet1.xml";
+        // Few cells, far to the right: the room they need is what counts.
+        let far: String = (1..=2_000)
+            .map(|row| format!("<c r=\"ALK{row}\"><v>1</v></c>"))
+            .collect();
+        assert!(first_sheet(&workbook(&sheet(far), "<sst/>", target)).is_err());
+        // Many cells that share one long text.
+        let shared = format!("<sst><si><t>{}</t></si></sst>", "x".repeat(1024 * 1024));
+        let same: String = (1..=20)
+            .map(|row| format!("<c r=\"A{row}\" t=\"s\"><v>0</v></c>"))
+            .collect();
+        assert!(first_sheet(&workbook(&sheet(same), &shared, target)).is_err());
+        // An ordinary sheet with a gap keeps its shape.
+        let plain = "<c r=\"A1\"><v>1</v></c><c r=\"C3\"><v>2</v></c>".to_string();
+        let grid = first_sheet(&workbook(&sheet(plain), "<sst/>", target)).unwrap();
+        assert_eq!(grid, vec![vec!["1"], vec![], vec!["", "", "2"]]);
     }
     #[test]
     fn workbook_rejects_traversal_entities_and_bad_shared_indices() {

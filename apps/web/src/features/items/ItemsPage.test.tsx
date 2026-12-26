@@ -245,7 +245,7 @@ describe("bill lines keep their item", () => {
         ],
       } as never,
       "book-1",
-      1,
+      "key-1",
     );
     const lines = (calls[0]?.payload as { lines: Array<Record<string, unknown>> }).lines;
     expect(lines[0]).toMatchObject({ catalog_item_id: "item-1", uom_code: "EA" });

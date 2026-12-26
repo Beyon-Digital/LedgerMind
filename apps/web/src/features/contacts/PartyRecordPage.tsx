@@ -53,6 +53,7 @@ import {
 } from "./PartyDialogs";
 import { DuplicateList, MergeDialog, recordHref } from "./PartyDuplicates";
 import { PartyTransactions } from "./PartyTransactions";
+import { PartyWithholding } from "./PartyWithholding";
 import {
   ADDRESS_ICON,
   ROLE_LABEL,
@@ -559,6 +560,8 @@ export function PartyRecordPage({
                 </ul>
               )}
             </Section>
+
+            <PartyWithholding partyId={p.party_id} />
 
             {wantsBank ? (
               <Section

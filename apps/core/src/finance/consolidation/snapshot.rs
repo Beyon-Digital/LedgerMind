@@ -162,7 +162,7 @@ pub async fn read_source(
              FROM book_journals \
              WHERE book_id = $1::uuid AND head_seq <= $2 \
                AND accounting_date <= $3::date \
-             ORDER BY head_seq",
+             ORDER BY book_journals.head_seq",
             vec![
                 member.source_book_id.to_string().into(),
                 head_before.into(),
@@ -180,7 +180,8 @@ pub async fn read_source(
                         functional_debit::text AS functional_debit, \
                         functional_credit::text AS functional_credit, \
                         functional_currency::text AS functional_currency \
-                 FROM book_journal_lines WHERE journal_id = $1::uuid ORDER BY ordinal",
+                 FROM book_journal_lines WHERE journal_id = $1::uuid \
+                 ORDER BY book_journal_lines.ordinal",
                 vec![journal_id.to_string().into()],
             ))
             .await

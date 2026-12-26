@@ -170,7 +170,7 @@ pub async fn latest_approval(
                parity_report_id::text AS parity_report_id, schema_head, build_id, \
                command_id::text AS command_id \
              FROM migration_approvals WHERE operation_id = $1::uuid \
-             ORDER BY seq DESC LIMIT 1",
+             ORDER BY migration_approvals.seq DESC LIMIT 1",
             vec![op.to_string().into()],
         ))
         .await

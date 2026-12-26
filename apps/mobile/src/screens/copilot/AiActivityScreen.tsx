@@ -41,6 +41,9 @@ import {
   RowSkeleton,
   useTheme,
   IconChip,
+  PaginationLoadMore,
+  Beside,
+  MoneyText,
 } from "@finops/ui-native";
 import { radius } from "@finops/design-tokens";
 
@@ -177,7 +180,14 @@ function ActivityRow({
             icon={stateIcon(outcomeTone(entry.outcome))}
             tone={outcomeTone(entry.outcome) === "danger" ? "danger" : "accent"}
           />
-          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+          <Beside
+            end={
+              <MoneyText
+                amount={amount ?? "No amount"}
+                color={colors.textPrimary}
+              />
+            }
+          >
             <Badge tone={outcomeTone(entry.outcome)}>
               {entry.outcome_words}
             </Badge>
@@ -186,10 +196,7 @@ function ActivityRow({
                 {`Decided ${decided}`}
               </NText>
             ) : null}
-          </View>
-          <NText variant="strong" color={colors.textPrimary}>
-            {amount ?? "No amount"}
-          </NText>
+          </Beside>
         </View>
         <NText variant="strong" color={colors.textPrimary}>
           {entry.headline}
@@ -323,6 +330,7 @@ export function AiActivityScreen(): React.JSX.Element {
           </NText>
           <DateField
             value={from}
+            label="From (UTC)"
             placeholder="From (UTC)"
             required={false}
             onChange={setFrom}
@@ -334,6 +342,7 @@ export function AiActivityScreen(): React.JSX.Element {
           </NText>
           <DateField
             value={to}
+            label="To (UTC)"
             placeholder="To (UTC)"
             required={false}
             onChange={setTo}
@@ -415,15 +424,12 @@ export function AiActivityScreen(): React.JSX.Element {
           {entries.map((entry) => (
             <ActivityRow key={entry.key} entry={entry} onUndo={setUndoing} />
           ))}
-          {state.hasMore && !state.partial ? (
-            <Button
-              variant="secondary"
-              loading={state.loadingMore}
-              onPress={state.loadMore}
-            >
-              Show more
-            </Button>
-          ) : null}
+          <PaginationLoadMore
+            hasMore={state.hasMore && !state.partial}
+            pending={state.loadingMore}
+            onLoadMore={state.loadMore}
+            label="Show more"
+          />
         </View>
       )}
       {undoing ? (

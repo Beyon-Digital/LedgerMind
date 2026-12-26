@@ -25,6 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -32,6 +33,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 
 use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
+use crate::enterprise::api_keys;
 use crate::errors::{AuthError, PersistenceError};
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::authorization::{self, RequestSelection};
@@ -53,6 +55,8 @@ pub const MAX_BATCH_ITEMS: usize = 100;
 pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
 pub const MAX_STRING_FIELD_LEN: usize = 512;
 pub const MAX_REFERENCE_LEN: usize = 128;
+/// A cursor carries the value a list was ordered by, which may be long text.
+pub const MAX_CURSOR_LEN: usize = 4096;
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -63,12 +67,15 @@ pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// `code` uses the locked command vocabulary for execution results; request
 /// decode failures surface as `INVALID_REQUEST` (they never reach a
 /// command so they cannot claim an execution vocabulary code).
+#[derive(Debug)]
 pub struct ApiErr {
     pub status: StatusCode,
     pub code: String,
     pub reason: String,
     pub next_action: String,
     pub field: Option<String>,
+    /// Seconds to wait before asking again; sent as `Retry-After` too.
+    pub retry_after: Option<u64>,
 }
 
 impl ApiErr {
@@ -84,6 +91,7 @@ impl ApiErr {
             reason: reason.into(),
             next_action: next.into(),
             field: None,
+            retry_after: None,
         }
     }
 
@@ -114,6 +122,7 @@ impl ApiErr {
 pub fn status_for_code(code: &str) -> StatusCode {
     match code {
         "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
+        "RATE_LIMITED" => StatusCode::TOO_MANY_REQUESTS,
         "FORBIDDEN" => StatusCode::FORBIDDEN,
         "RESOURCE_NOT_FOUND" => StatusCode::NOT_FOUND,
         "VERSION_CONFLICT"
@@ -144,7 +153,17 @@ impl IntoResponse for ApiErr {
         if let Some(f) = self.field {
             err.insert("field".into(), Value::String(f));
         }
-        (self.status, Json(json!({ "error": Value::Object(err) }))).into_response()
+        if let Some(seconds) = self.retry_after {
+            err.insert("retry_after_seconds".into(), json!(seconds));
+        }
+        let mut response =
+            (self.status, Json(json!({ "error": Value::Object(err) }))).into_response();
+        if let Some(seconds) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, seconds.into());
+        }
+        response
     }
 }
 
@@ -567,13 +586,104 @@ fn header_string(headers: &HeaderMap, name: &str, field: &str) -> Result<Option<
     }
 }
 
+fn selection(headers: &HeaderMap) -> Result<RequestSelection, ApiErr> {
+    Ok(RequestSelection {
+        entity_id: header_uuid(headers, "x-entity-id", "x-entity-id")?,
+        book_id: header_uuid(headers, "x-book-id", "x-book-id")?,
+        correlation_id: header_string(headers, "x-correlation-id", "x-correlation-id")?,
+        causation_id: header_string(headers, "x-causation-id", "x-causation-id")?,
+    })
+}
+
+/// The API key the request carries instead of a person's token.
+fn api_key(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+        .filter(|token| token.starts_with(api_keys::PREFIX))
+}
+
+/// [`resolve`] for the routes that are open to API keys as well: commands and
+/// reads. A key works in its own workspace only.
+async fn resolve_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Arc<DbRegistry>, ResolvedExecutionContext), ApiErr> {
+    let Some(key) = api_key(headers) else {
+        return resolve(state, headers).await;
+    };
+    let registry = state
+        .registry
+        .clone()
+        .ok_or_else(|| ApiErr::dependency("registry_not_configured"))?;
+    let (key_id, tenant_id) = api_keys::authenticate(&registry, key)
+        .await
+        .map_err(|_| ApiErr::dependency("api_key_lookup"))?
+        .ok_or_else(|| {
+            ApiErr::new(
+                "UNAUTHENTICATED",
+                "api_key_invalid",
+                "use a key that is not revoked or expired",
+            )
+        })?;
+    if let Err(seconds) = api_keys::admit(key_id) {
+        let mut refused = ApiErr::new(
+            "RATE_LIMITED",
+            "api_key_rate",
+            format!("wait {seconds} seconds and retry"),
+        );
+        refused.retry_after = Some(seconds);
+        return Err(refused);
+    }
+    let named = header_uuid(headers, crate::auth::TENANT_CONTEXT_HEADER, "x-tenant-id")?;
+    if named.is_some_and(|named| named != tenant_id) {
+        return Err(ApiErr::new(
+            "FORBIDDEN",
+            "api_key_other_workspace",
+            "leave out x-tenant-id or name the key's own workspace",
+        ));
+    }
+    let ctx = authorization::resolve_api_key(&registry, key_id, tenant_id, &selection(headers)?)
+        .await
+        .map_err(ApiErr::from)?;
+    Ok((registry, ctx))
+}
+
+/// [`resolve_caller`] for a read. A key reads only when it holds a capability
+/// that reads; it then sees what any member of the workspace can.
+async fn resolve_reader(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Arc<DbRegistry>, ResolvedExecutionContext), ApiErr> {
+    let (registry, ctx) = resolve_caller(state, headers).await?;
+    if ctx.is_api_key() && !ctx.has_scope("ledger:read") {
+        return Err(ApiErr::new(
+            "FORBIDDEN",
+            "api_key_cannot_read",
+            "use a key with a reading capability",
+        ));
+    }
+    Ok((registry, ctx))
+}
+
 /// Authenticate (`tenant_context`) then resolve the canonical execution
 /// context (`resolve_rest`) — scope arrives ONLY through the server-side
-/// catalog; the request carries entity/book selection headers.
+/// catalog; the request carries entity/book selection headers. A person only:
+/// an API key is refused here, so a new route is closed to keys by default.
 pub async fn resolve(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Arc<DbRegistry>, ResolvedExecutionContext), ApiErr> {
+    if api_key(headers).is_some() {
+        return Err(ApiErr::new(
+            "FORBIDDEN",
+            "person_required",
+            "sign in as a person",
+        ));
+    }
     let registry = state
         .registry
         .clone()
@@ -581,26 +691,61 @@ pub async fn resolve(
     let tenant = crate::api::tenant_context(state, headers)
         .await
         .map_err(|e| ApiErr::from(e))?;
-    let selection = RequestSelection {
-        entity_id: header_uuid(headers, "x-entity-id", "x-entity-id")?,
-        book_id: header_uuid(headers, "x-book-id", "x-book-id")?,
-        correlation_id: header_string(headers, "x-correlation-id", "x-correlation-id")?,
-        causation_id: header_string(headers, "x-causation-id", "x-causation-id")?,
-    };
+    let selection = selection(headers)?;
     let ctx = authorization::resolve_rest(&registry, &tenant, &selection)
         .await
         .map_err(ApiErr::from)?;
     Ok((registry, ctx))
 }
 
+/// Why a request body was not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyFault {
+    TooLarge,
+    /// What is wrong with it, for the caller who sent it.
+    Unreadable(String),
+}
+
+/// A request body as `T`. The one place a v2 body is read, so none is read
+/// without its size being checked first.
+pub fn json_body<T: DeserializeOwned>(body: &[u8], max: usize) -> Result<T, BodyFault> {
+    if body.len() > max {
+        return Err(BodyFault::TooLarge);
+    }
+    let Json(value) =
+        Json::from_bytes(body).map_err(|refused| BodyFault::Unreadable(refused.body_text()))?;
+    Ok(value)
+}
+
+/// [`json_body`] for a read whose input does not fit a query string. It is held
+/// to a command's payload, so whatever can be previewed can also be sent.
+pub fn read_body(body: &Bytes) -> Result<Value, ApiErr> {
+    let max = crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+    json_body(body, max).map_err(|fault| {
+        let reason = match fault {
+            BodyFault::TooLarge => format!("payload_too_large:max:{max}"),
+            BodyFault::Unreadable(_) => "expected_json".to_string(),
+        };
+        ApiErr::invalid_field("body", reason)
+    })
+}
+
+/// [`json_body`] for the routes that take a body of their own shape.
+pub fn typed_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiErr> {
+    json_body(body, MAX_BODY_BYTES).map_err(|fault| {
+        ApiErr::invalid(match fault {
+            BodyFault::TooLarge => "body_too_large",
+            BodyFault::Unreadable(_) => "the body has the wrong fields",
+        })
+    })
+}
+
 /// Decode the command envelope body `{idempotency_key, payload}`.
 pub fn envelope_body(body: &Bytes) -> Result<(String, Value), ApiErr> {
-    if body.len() > MAX_BODY_BYTES {
-        return Err(ApiErr::invalid(format!(
-            "body_too_large:max:{MAX_BODY_BYTES}"
-        )));
-    }
-    let v: Value = serde_json::from_slice(body).map_err(|_| ApiErr::invalid("malformed_json"))?;
+    let v: Value = json_body(body, MAX_BODY_BYTES).map_err(|fault| match fault {
+        BodyFault::TooLarge => ApiErr::invalid(format!("body_too_large:max:{MAX_BODY_BYTES}")),
+        BodyFault::Unreadable(_) => ApiErr::invalid("malformed_json"),
+    })?;
     if !v.is_object() {
         return Err(ApiErr::invalid("expected_object_body"));
     }
@@ -666,7 +811,12 @@ where
     ) -> Pin<Box<dyn Future<Output = Result<Execution, ApiErr>> + Send + 'c>>,
 {
     let (key, payload) = envelope_body(&body)?;
-    let (registry, ctx) = resolve(&state, &headers).await?;
+    let (registry, ctx) = resolve_caller(&state, &headers).await?;
+    if ctx.is_api_key() {
+        if let Some(reason) = api_keys::refused(operation) {
+            return Err(ApiErr::new("FORBIDDEN", reason, "a person has to do this"));
+        }
+    }
     let cmd = Cmd {
         registry: &registry,
         ctx: &ctx,
@@ -769,7 +919,12 @@ impl<'a> ReadCtx<'a> {
         }
     }
     pub fn cursor(&self) -> Result<Option<String>, ApiErr> {
-        self.q_string("cursor")
+        match self.qstr("cursor") {
+            Some(c) if c.len() > MAX_CURSOR_LEN => {
+                Err(ApiErr::invalid_field("cursor", "string_too_long"))
+            }
+            cursor => Ok(cursor),
+        }
     }
 }
 
@@ -804,7 +959,7 @@ where
     ) -> Pin<Box<dyn Future<Output = Result<T, ApiErr>> + Send + 'c>>,
     T: Into<Value>,
 {
-    let (registry, ctx) = resolve(&state, &headers).await?;
+    let (registry, ctx) = resolve_reader(&state, &headers).await?;
     let r = ReadCtx {
         registry: &registry,
         ctx: &ctx,
@@ -866,6 +1021,33 @@ where
     }
 }
 
+/// [`read_tx`] for a read whose answer is a file. Never cached: it is a
+/// customer's document.
+pub async fn read_file<F>(
+    state: AppState,
+    headers: HeaderMap,
+    query: Map<String, Value>,
+    f: F,
+) -> Response
+where
+    F: for<'c> FnOnce(
+            &'c ReadCtx<'c>,
+            &'c DatabaseTransaction,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<crate::finance::documents_out::load::File, ApiErr>>
+                    + Send
+                    + 'c,
+            >,
+        > + Send
+        + 'static,
+{
+    match read_tx_inner(state, headers, query, |_, _| Box::pin(async { Ok(()) }), f).await {
+        Ok(file) => file.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn read_tx_inner<F, T, P>(
     state: AppState,
     headers: HeaderMap,
@@ -886,9 +1068,9 @@ where
         ) -> Pin<Box<dyn Future<Output = Result<T, ApiErr>> + Send + 'c>>
         + Send
         + 'static,
-    T: Into<Value> + 'static + Send,
+    T: 'static + Send,
 {
-    let (registry, ctx) = resolve(&state, &headers).await?;
+    let (registry, ctx) = resolve_reader(&state, &headers).await?;
     prepare(&registry, &ctx).await?;
     let target: Target = authorization::open_routing_target(&registry, ctx.route())
         .await
@@ -1407,5 +1589,57 @@ impl<'a> ReadCtx<'a> {
     pub fn q_enum_req<T: ParseEnum>(&self, f: &str) -> Result<T, ApiErr> {
         self.q_enum::<T>(f)?
             .ok_or_else(|| ApiErr::invalid_field(f, "missing_required"))
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    #[test]
+    fn a_body_is_measured_before_it_is_read() {
+        let body = br#"{"a":1}"#;
+        let read: Value = json_body(body, body.len()).expect("it fits");
+        assert_eq!(read, json!({"a": 1}));
+        assert_eq!(
+            json_body::<Value>(body, body.len() - 1),
+            Err(BodyFault::TooLarge)
+        );
+        // Too long is said even of what could never be read.
+        assert_eq!(json_body::<Value>(b"{{{{", 3), Err(BodyFault::TooLarge));
+        for wrong in [&b""[..], b"{", b"{} {}", b"nonsense"] {
+            assert!(matches!(
+                json_body::<Value>(wrong, 64),
+                Err(BodyFault::Unreadable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn each_kind_of_body_keeps_its_own_words() {
+        let reason = |e: ApiErr| (e.reason, e.field);
+        let max = crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+        let field = Some("body".to_string());
+        assert_eq!(
+            reason(read_body(&Bytes::from(vec![b' '; max + 1])).unwrap_err()),
+            ("payload_too_large:max:65536".to_string(), field.clone())
+        );
+        assert_eq!(
+            reason(read_body(&Bytes::from_static(b"{")).unwrap_err()),
+            ("expected_json".to_string(), field)
+        );
+        let long = Bytes::from(vec![b' '; MAX_BODY_BYTES + 1]);
+        assert_eq!(
+            reason(typed_body::<Value>(&long).unwrap_err()),
+            ("body_too_large".to_string(), None)
+        );
+        assert_eq!(
+            reason(envelope_body(&long).unwrap_err()),
+            ("body_too_large:max:262144".to_string(), None)
+        );
+        assert_eq!(
+            reason(envelope_body(&Bytes::from_static(b"{")).unwrap_err()),
+            ("malformed_json".to_string(), None)
+        );
     }
 }

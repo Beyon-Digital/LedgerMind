@@ -18,8 +18,10 @@ use super::corrections::{compute_line, insert_draft_line};
 use super::digest;
 use super::draft_tax::{self, HeaderTax, LineInput, LineSettlement, TaxDoc};
 use super::error::DocumentError;
+use super::input_credit;
 use super::rows;
 use super::types::*;
+use super::withholding;
 
 /// Settle and write the lines of a draft (requirements 1.1, 3.2 to 3.5): the
 /// tax of every line is settled in this transaction before the line is
@@ -30,6 +32,9 @@ pub async fn write_lines(
     doc: &TaxDoc<'_>,
     specs: &[DraftLineSpec],
 ) -> Result<(), DocumentError> {
+    let principal_kind = ctx.principal().kind_str();
+    input_credit::check_overrides(&doc.header_id, doc.kind, specs, principal_kind)?;
+    input_credit::check_codes(doc.kind, specs)?;
     let inputs: Vec<LineInput<'_>> = specs
         .iter()
         .enumerate()
@@ -41,7 +46,7 @@ pub async fn write_lines(
         .map(|i| i.ordinal)
         .zip(settlements.iter())
         .collect();
-    draft_tax::record_audit(doc, &marks, ctx.principal().kind_str());
+    draft_tax::record_audit(doc, &marks, principal_kind);
     let direction = super::tax::direction_of(doc.kind);
     for (input, (spec, settlement)) in inputs.iter().zip(specs.iter().zip(&settlements)) {
         insert_draft_line(
@@ -158,6 +163,7 @@ pub async fn create_draft(
         return Ok(existing);
     }
     let header_tax = HeaderTax::default().apply(&spec.tax, ctx.principal().kind_str())?;
+    withholding::check_draft(tx, &entity_id, spec.kind, &header_tax).await?;
     rows::insert_header_draft(
         tx,
         &entity_id,
@@ -177,6 +183,7 @@ pub async fn create_draft(
             kind: spec.kind,
             party_id: Some(spec.party_id),
             original_header_id: spec.original_header_id,
+            series_id: spec.series_id,
             tax: &header_tax,
         },
         &spec.lines,
@@ -185,6 +192,19 @@ pub async fn create_draft(
     rows::get_header(tx, &entity_id, &header_id)
         .await?
         .ok_or_else(|| DocumentError::dependency("draft_after_insert"))
+}
+
+/// Whether a draft's number series is for one GST registration, so the draft
+/// may now belong to another.
+async fn series_names_registration(
+    tx: &DatabaseTransaction,
+    header: &DocumentHeader,
+) -> Result<bool, DocumentError> {
+    let Some(id) = &header.series_id else {
+        return Ok(false);
+    };
+    let series = rows::get_series(tx, &header.entity_id, id).await?;
+    Ok(series.is_some_and(|s| s.tax_registration_id.is_some()))
 }
 
 /// `commercial.document.update` — patch editable fields + optionally
@@ -209,6 +229,7 @@ pub async fn update_draft(
     }
 
     let party_before = header.party_id;
+    let series_before = header.series_id;
     if let Some(v) = spec.party_id {
         header.party_id = Some(rows::resolve_party_alias(tx, v).await?);
     }
@@ -251,6 +272,9 @@ pub async fn update_draft(
     }
     let tax_before = HeaderTax::from_detail(&header.detail);
     let tax_after = tax_before.apply(&spec.tax, ctx.principal().kind_str())?;
+    if tax_after != tax_before {
+        withholding::check_draft(tx, &entity_id, header.kind, &tax_after).await?;
+    }
     rows::update_draft_header(
         tx,
         &entity_id,
@@ -264,6 +288,7 @@ pub async fn update_draft(
         kind: header.kind,
         party_id: header.party_id,
         original_header_id: header.original_header_id,
+        series_id: header.series_id,
         tax: &tax_after,
     };
     if let Some(lines) = &spec.lines {
@@ -272,6 +297,7 @@ pub async fn update_draft(
     } else if header.party_id != party_before
         || tax_after != tax_before
         || spec.tax.tax_date.is_some()
+        || (header.series_id != series_before && series_names_registration(tx, &header).await?)
     {
         // A stated tax date always determines the saved lines again, even when
         // it equals the stored one: "Review tax for <issue date>" must show the
@@ -475,7 +501,27 @@ pub async fn preview_with_tax(
         .await?
         .ok_or_else(|| DocumentError::not_found("document", *header_id))?;
     let lines = rows::list_lines(tx, header_id).await?;
-    let view = draft_tax::preview_view(tx, ctx, &header, &lines).await?;
+    let mut view = draft_tax::preview_view(tx, ctx, &header, &lines).await?;
+    // A purchase says for each line whether its tax would be claimed as credit,
+    // and whether anything was checked at all (requirement 5.1 of
+    // `india-tax-depth`).
+    let credits = input_credit::preview(tx, &entity_id, &header, &lines).await?;
+    view.header["input_credit_checked"] = match header.kind.side() {
+        DocumentSide::Payable => credits.iter().any(Option::is_some).into(),
+        DocumentSide::Receivable => serde_json::Value::Null,
+    };
+    for (line, credit) in lines.iter().zip(&credits) {
+        if let Some(entry) = view.lines.get_mut(&line.line_id.to_string()) {
+            entry["input_credit"] = credit
+                .as_ref()
+                .map_or(serde_json::Value::Null, |c| c.to_json());
+        }
+    }
+    view.header["withholding"] =
+        withholding::preview(tx, &entity_id, &header, calc.net_total, calc.gross_total).await?;
+    view.header["collection"] =
+        withholding::preview_collection(tx, &entity_id, &header, calc.net_total, calc.gross_total)
+            .await?;
     Ok((calc, view))
 }
 

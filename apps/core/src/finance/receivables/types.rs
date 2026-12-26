@@ -118,6 +118,9 @@ pub enum SettlementKind {
     WriteOff,
     /// The absorption record a voided document's close creates.
     VoidAbsorb,
+    /// Income tax the customer withheld from a receipt; it ends with the
+    /// receipt.
+    Withholding,
 }
 
 impl SettlementKind {
@@ -127,6 +130,7 @@ impl SettlementKind {
             Self::CreditNote => "CREDIT_NOTE",
             Self::WriteOff => "WRITE_OFF",
             Self::VoidAbsorb => "VOID_ABSORB",
+            Self::Withholding => "WITHHOLDING",
         }
     }
 
@@ -136,6 +140,7 @@ impl SettlementKind {
             "CREDIT_NOTE" => Some(Self::CreditNote),
             "WRITE_OFF" => Some(Self::WriteOff),
             "VOID_ABSORB" => Some(Self::VoidAbsorb),
+            "WITHHOLDING" => Some(Self::Withholding),
             _ => None,
         }
     }

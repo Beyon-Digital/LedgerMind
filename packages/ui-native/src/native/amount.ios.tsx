@@ -1,6 +1,6 @@
 import React from "react";
 import { Text } from "@expo/ui";
-import { monospacedDigit } from "@expo/ui/swift-ui/modifiers";
+import { fixedSize, monospacedDigit } from "@expo/ui/swift-ui/modifiers";
 
 import type { NativeAmountProps } from "./amount";
 
@@ -13,7 +13,11 @@ export function NativeAmount({
   return (
     <Text
       numberOfLines={1}
-      modifiers={[monospacedDigit()]}
+      // Its whole width first: a long name wraps, an amount is never cut.
+      modifiers={[
+        monospacedDigit(),
+        fixedSize({ horizontal: true, vertical: false }),
+      ]}
       textStyle={{ color, fontWeight: "500" }}
     >
       {children}

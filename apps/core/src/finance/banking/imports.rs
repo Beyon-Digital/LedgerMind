@@ -38,10 +38,19 @@ use crate::finance::workflow::workitem;
 const WORKITEM_FIELD_CAP: usize = 64;
 const MAX_FIELD_NAME_LEN: usize = 64;
 
-const COLS: &str = "import_id::text, entity_id::text, bank_account_id::text, \
-     source_kind, source_name, source_sha256, content_bytes::text, \
-     parser_name, parser_version::text, mapping::text, status, stats::text, \
-     assumptions::text, unmapped_fields::text, evidence_id::text, row_version::text";
+fn cols() -> String {
+    format!(
+        "import_id::text, entity_id::text, bank_account_id::text, \
+         source_kind, source_name, source_sha256, content_bytes::text, \
+         parser_name, parser_version::text, mapping::text, status, stats::text, \
+         assumptions::text, unmapped_fields::text, evidence_id::text, row_version::text, \
+         {}::text AS posted_by_rules",
+        super::rules::store::posted_by_rules_sql(
+            "bank_imports.import_id",
+            "bank_imports.entity_id"
+        )
+    )
+}
 
 fn row_of(r: &sea_orm::QueryResult) -> Result<BankImportRow, BankingError> {
     Ok(BankImportRow {
@@ -61,6 +70,7 @@ fn row_of(r: &sea_orm::QueryResult) -> Result<BankImportRow, BankingError> {
         assumptions: opt_json(opt_str(r, "assumptions")?).unwrap_or(json!([])),
         unmapped_fields: opt_json(opt_str(r, "unmapped_fields")?).unwrap_or(json!([])),
         evidence_id: opt_uuid(opt_str(r, "evidence_id")?, "evidence_id")?,
+        posted_by_rules: req_i64(r, "posted_by_rules")?,
         row_version: req_i64(r, "row_version")?,
     })
 }
@@ -71,7 +81,10 @@ pub async fn get_import(
 ) -> Result<Option<BankImportRow>, BankingError> {
     let row = tx
         .query_one(rowutil::stmt(
-            &format!("SELECT {COLS} FROM bank_imports WHERE import_id = $1::uuid"),
+            &format!(
+                "SELECT {} FROM bank_imports WHERE import_id = $1::uuid",
+                cols()
+            ),
             vec![import_id.to_string().into()],
         ))
         .await
@@ -85,7 +98,10 @@ pub async fn get_import_for_update(
 ) -> Result<Option<BankImportRow>, BankingError> {
     let row = tx
         .query_one(rowutil::stmt(
-            &format!("SELECT {COLS} FROM bank_imports WHERE import_id = $1::uuid FOR UPDATE"),
+            &format!(
+                "SELECT {} FROM bank_imports WHERE import_id = $1::uuid FOR UPDATE",
+                cols()
+            ),
             vec![import_id.to_string().into()],
         ))
         .await
@@ -134,6 +150,8 @@ fn validate_stage(spec: &ImportStageSpec) -> Result<(), BankingError> {
     let kind_ok = match spec.source_kind {
         ImportSourceKind::Csv => spec.parser_name == "csv",
         ImportSourceKind::Ofx | ImportSourceKind::Qfx => spec.parser_name == "ofx",
+        ImportSourceKind::Mt940 => spec.parser_name == "mt940",
+        ImportSourceKind::Camt053 => spec.parser_name == "camt053",
     };
     if !kind_ok {
         return Err(BankingError::forbidden("parser_kind_mismatch"));
@@ -149,9 +167,39 @@ fn validate_stage(spec: &ImportStageSpec) -> Result<(), BankingError> {
     Ok(())
 }
 
+/// The resumable pipeline job, which parses and commits. Dedupe-keyed to the
+/// import so a re-stage never spawns a twin.
+async fn queue_job(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    import_id: Uuid,
+) -> Result<(), BankingError> {
+    jobs::queue::enqueue(
+        tx,
+        &inv.context.tenant_id(),
+        &jobs::NewJob {
+            handler: super::service::IMPORT_JOB_HANDLER.to_string(),
+            handler_version: 1,
+            dedupe_key: digest::import_job_dedupe(&import_id),
+            input: json!({"import_id": import_id.to_string()}),
+            entity_id: inv.envelope.entity_id,
+            book_id: None,
+            command_id: Some(inv.command_id),
+            effect_id: None,
+            due_at: None,
+            max_attempts: 5,
+            correlation_id: inv.envelope.correlation_id.clone(),
+            causation_id: inv.envelope.causation_id.clone(),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// `banking.import.stage` — records the import (content + parser pin +
 /// mapping + sha256), registers the evidence object (the file content
-/// IS the provenance), and enqueues the resumable import job. The
+/// IS the provenance), and enqueues the resumable import job unless a
+/// person is to check the lines first (`review`). The
 /// `(entity, account, source_sha256)` UNIQUE makes re-staging the same
 /// source an adopt — never a second import.
 pub async fn stage(
@@ -225,6 +273,11 @@ pub async fn stage(
         {
             return Err(BankingError::idempotency_conflict("bank_import", import_id));
         }
+        // Staged before for a person to check, and now without: it goes in on
+        // its own. An import that already has its job keeps that one.
+        if !spec.review && row.status != "COMMITTED" {
+            queue_job(tx, inv, import_id).await?;
+        }
         let evidence_id = row.evidence_id;
         return Ok((row, true, evidence_id));
     }
@@ -266,27 +319,9 @@ pub async fn stage(
     .await
     .map_err(BankingError::storage)?;
 
-    // The resumable pipeline job — dedupe-keyed to the import so a
-    // re-stage never spawns a twin.
-    jobs::queue::enqueue(
-        tx,
-        &ctx.tenant_id(),
-        &jobs::NewJob {
-            handler: super::service::IMPORT_JOB_HANDLER.to_string(),
-            handler_version: 1,
-            dedupe_key: digest::import_job_dedupe(&import_id),
-            input: json!({"import_id": import_id.to_string()}),
-            entity_id,
-            book_id: None,
-            command_id: Some(inv.command_id),
-            effect_id: None,
-            due_at: None,
-            max_attempts: 5,
-            correlation_id: inv.envelope.correlation_id.clone(),
-            causation_id: inv.envelope.causation_id.clone(),
-        },
-    )
-    .await?;
+    if !spec.review {
+        queue_job(tx, inv, import_id).await?;
+    }
 
     let row = get_import(tx, import_id)
         .await?
@@ -313,12 +348,14 @@ pub async fn parse(
     }
 
     let content = import_content(tx, import_id).await?;
-    let report = parsers::parse(
-        &import.parser_name,
-        import.parser_version,
-        &content,
-        &import.mapping,
-    )?;
+    // A few megabytes take a while to read: on a thread of its own, so that the
+    // other requests this runtime serves go on.
+    let (name, version) = (import.parser_name.clone(), import.parser_version);
+    let mapping = import.mapping.clone();
+    let report =
+        tokio::task::spawn_blocking(move || parsers::parse(&name, version, &content, &mapping))
+            .await
+            .map_err(|_| BankingError::dependency("statement_reader_stopped"))??;
 
     let mut parsed = 0i64;
     let mut malformed = 0i64;

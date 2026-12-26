@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,8 +20,10 @@ const target = resolveTarget(['--target', process.argv[2]], undefined, undefined
 const { sidecar, webDir } = verifyInputs(join(root, 'apps', 'desktop', 'src-tauri'), target);
 // Include spaces as in macOS Application Support and Windows user profiles.
 // Native temp paths also exercise macOS's short Unix-socket path limit.
-const dataDir = await mkdtemp(join(tmpdir(), 'ledgermind runtime smoke-'));
-const childEnv = { ...process.env, RUST_LOG: 'warn', LEDGERMIND_PARENT_STDIN: '1', LEDGERMIND_LAUNCH_STDIN: '1' };
+const scratch = await mkdtemp(join(tmpdir(), 'ledgermind runtime smoke-'));
+let dataDir = join(scratch, 'first computer');
+await mkdir(dataDir);
+const childEnv = { ...process.env, RUST_LOG: 'warn', LEDGERMIND_PARENT_STDIN: '1', LEDGERMIND_LAUNCH_STDIN: '1', LEDGERMIND_WORKSPACE_NAME: 'Smoke Shop' };
 // The runtime must use the models in its executable, not developer overrides.
 delete childEnv.LEDGERMIND_OCR_MODELS_DIR;
 
@@ -128,10 +130,47 @@ async function checkRuntime(runtime) {
   assert.equal(status.mode, 'local');
   assert.equal(status.ocr.models_bundled, true, 'Desktop packages must contain the OCR models');
   await json(origin, '/api/v2/finance/capabilities', { headers });
+  // The name given at setup is the one that prints on documents.
+  const profile = await json(origin, '/api/v2/finance/reads/context/get_entity_profile', { headers });
+  assert.equal(profile.data.display_name, 'Smoke Shop');
+  assert.equal(profile.data.legal_name, 'Smoke Shop');
+  const entities = await json(origin, '/api/v2/finance/identity/entities', { headers });
+  assert.deepEqual(entities.items.map((entity) => entity.display_name), ['Smoke Shop']);
   const tax = await checkTaxRuntime(origin, headers, taxRuntimeReopened);
   taxRuntimeReopened = true;
   documentRuntime = await checkDocumentRuntime(origin, headers, documentRuntime);
   return { tenant: session.tenant_id, user: session.user_id, tax, document: documentRuntime };
+}
+
+/** One request to the app's backup tool, run by the Node the app bundles. */
+async function books(request) {
+  const node = join(root, 'apps', 'desktop', 'src-tauri', 'binaries',
+    `ledgermind-agent-node-${target}${process.platform === 'win32' ? '.exe' : ''}`);
+  const child = spawn(node, [join(root, 'apps', 'desktop', 'books', 'main.ts')], {
+    stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stdin.write(`${JSON.stringify(request)}\n`);
+  await new Promise((done, failed) => { child.once('exit', done); child.once('error', failed); });
+  const answer = JSON.parse(output.trim().split('\n').at(-1));
+  assert.ok(answer.ok, `${request.op}: ${answer.error}`);
+  return answer.result;
+}
+
+/** Back the books up, restore them as on another computer, and open them there. */
+async function checkBackup() {
+  const file = join(scratch, 'Smoke.lmbackup');
+  const app = '0.1.0';
+  const made = await books({ op: 'backup', dataDir, file, workspace: 'Smoke', app, includeKey: true });
+  assert.equal(made.about.postgres, 18);
+  const other = join(scratch, 'other computer');
+  await mkdir(other);
+  const ready = await books({ op: 'prepare', dataDir: other, file, runtime: sidecar, app });
+  assert.notEqual(ready.records, 'unreadable');
+  await books({ op: 'putInPlace', dataDir: other });
+  await books({ op: 'export', dataDir: other, into: scratch, workspace: 'Smoke' });
+  dataDir = other;
 }
 
 let runtime;
@@ -143,8 +182,12 @@ try {
   const reopened = await checkRuntime(runtime);
   assert.deepEqual(reopened, first, 'Relaunch must preserve the same local tenant and user');
   await stopRuntime(runtime, true);
-  console.log('Desktop runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, PDF/image/scan extraction, durable extraction worker, graceful close, same-database relaunch, exact tax draft revisions, replay and historical previews.');
+  await checkBackup();
+  runtime = startRuntime();
+  assert.deepEqual(await checkRuntime(runtime), first, 'A restored backup must hold the same books');
+  await stopRuntime(runtime, true);
+  console.log('Desktop runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, PDF/image/scan extraction, durable extraction worker, graceful close, same-database relaunch, backup restored into a second data folder, export, exact tax draft revisions, replay and historical previews.');
 } finally {
   if (runtime && !runtime.exited) await stopRuntime(runtime);
-  await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }

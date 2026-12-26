@@ -161,6 +161,17 @@ fn claim_json(claim: &ExpenseClaim) -> serde_json::Value {
     })
 }
 
+/// `expenses/preview_claim_line`: what a claim's line would claim and send to
+/// cost. `bill:draft`, as registering it needs.
+pub async fn preview_claim_line(
+    tx: &sea_orm::DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    spec: &LinePreviewSpec,
+) -> Result<serde_json::Value, ExpenseError> {
+    require(ctx, capability::BILL_DRAFT)?;
+    claims::preview_line(tx, ctx, spec).await
+}
+
 // ---------------------------------------------------------------------------
 // register — intake the report
 // ---------------------------------------------------------------------------
@@ -191,17 +202,24 @@ pub async fn register_claim(
             "beneficiary_id": spec.beneficiary_id.map(|b| b.to_string()),
             "received_channel": spec.received_channel,
             "memo": spec.memo,
-            "lines": spec.lines.iter().map(|l| serde_json::json!({
-                "description": l.description,
-                "expense_date": l.expense_date.to_db_string(),
-                "category": l.category,
-                "paid_by": l.paid_by.as_str(),
-                "amount": l.amount,
-                "quantity": l.quantity,
-                "rate_kind": l.rate_kind.map(|k| k.as_str()),
-                "account_id": l.account_id.map(|a| a.to_string()),
-                "tax_code": l.tax_code,
-            })).collect::<Vec<_>>(),
+            "lines": spec.lines.iter().map(|l| {
+                let mut line = serde_json::json!({
+                    "description": l.description,
+                    "expense_date": l.expense_date.to_db_string(),
+                    "category": l.category,
+                    "paid_by": l.paid_by.as_str(),
+                    "amount": l.amount,
+                    "quantity": l.quantity,
+                    "rate_kind": l.rate_kind.map(|k| k.as_str()),
+                    "account_id": l.account_id.map(|a| a.to_string()),
+                    "tax_code": l.tax_code,
+                });
+                l.purchase.insert_into(&mut line);
+                if let Some(invoice) = &l.supplier_invoice {
+                    line["supplier_invoice"] = serde_json::json!(invoice);
+                }
+                line
+            }).collect::<Vec<_>>(),
             "receipts": spec.receipts.iter().map(|r| serde_json::json!({
                 "line_ordinal": r.line_ordinal,
                 "evidence_id": r.evidence_id.map(|e| e.to_string()),

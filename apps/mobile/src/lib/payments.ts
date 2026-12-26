@@ -1,27 +1,35 @@
 //! Dependent-actions wire surface for the native app (UX v2.0.1 Phase 4):
-//! payments (prepare → approve → release → sent → settled) and the bank
+//! payments (prepare → approve → record, or a bank file) and the bank
 //! recon session/match lane.
 //!
 //! Same contract as `apps/web/src/features/payments/paymentsLib.ts`:
-//! commands post `{idempotency_key, payload}` with a content-derived key and
+//! commands post `{idempotency_key, payload}` with an entry's or a decision's key and
 //! `commandWithRecovery` (transport failure → same-key retry → outcome
 //! resolution; NEVER a fresh payment because a response disappeared). Money
 //! stays a Monetary_String everywhere.
 
 import {
   ApiError,
-  commandIdempotencyKey,
   financeV2Api,
+  loadPayingAccounts,
   requestJson,
   unwrapV2Read,
   type CallOptions,
   type CommandReceipt,
   type JsonRecord,
   type JsonValue,
+  type OwnBankAccount,
+  type PaidBy,
 } from "@finops/api-client";
 
 import { recoveryRoute } from "./settings";
 import { activeTenantId } from "./workspace";
+import {
+  decide,
+  CHANGED_AFTER_RECORDING,
+  changedAfterRecording,
+} from "./attempt-key";
+import { recorded } from "./finance";
 
 // ---------------------------------------------------------------------------
 // Wire row types
@@ -42,15 +50,21 @@ export interface PaymentIntent {
   entity_id: string;
   book_id: string;
   party_id: string;
-  beneficiary_id: string;
+  /** None on a payment made by hand. */
+  beneficiary_id: string | null;
   funding_account_id: string;
   value_date: string;
   connector: string;
+  /** By hand: how it was paid, and the person's own reference. */
+  paid_by?: string | null;
+  paid_reference?: string | null;
   targets: PaymentTarget[] | JsonValue;
-  /** PREPARED | APPROVED | REJECTED | CANCELLED | RELEASED_SANDBOX | RELEASE_DISABLED */
+  /** In words by `stateWords`. */
   lifecycle: string;
-  total_amount?: string | null;
-  currency?: string | null;
+  total: string;
+  currency: string;
+  approval_id?: string | null;
+  payment_id?: string | null;
   row_version: number;
   [k: string]: unknown;
 }
@@ -61,7 +75,13 @@ export interface PaymentRecord {
   settlement_id?: string | null;
   journal_id?: string | null;
   provider_ref?: string | null;
-  status?: string;
+  book_id?: string | null;
+  channel?: string;
+  /** How it was paid, and the person's own reference. */
+  method?: string | null;
+  reference?: string | null;
+  /** REVERSED once it was taken back. */
+  lifecycle?: string;
   amount?: string;
   currency?: string;
   accounting_date?: string | null;
@@ -84,6 +104,8 @@ export interface ApprovalRow {
   expires_at?: string | null;
   state: string;
   decision_reason?: string | null;
+  /** What the approver is shown; for a payment, who it goes to. */
+  impact_preview?: JsonRecord;
   row_version: number;
   [k: string]: unknown;
 }
@@ -267,6 +289,20 @@ export function listOpenItems(
   );
 }
 
+export function getOpenItem(
+  openItemId: string,
+  bookId: string | null,
+  options: CallOptions = {},
+) {
+  return readFound<OpenItem>(
+    "/api/v2/finance/reads/payables/get_open_item",
+    { open_item_id: openItemId },
+    bookId
+      ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
+      : options,
+  );
+}
+
 export function listContacts(
   kind: "VENDOR" | "CUSTOMER",
   options: CallOptions = {},
@@ -282,18 +318,26 @@ export function listContacts(
 }
 
 /** `treasury/list_cash_accounts` — book scope binds through `x-book-id`;
- * without it the read 403s `book_required`. */
-export function listCashAccounts(
+ * without it the read 403s `book_required`. The workspace's own bank accounts
+ * are listed too: most workspaces declare none. */
+export async function listCashAccounts(
   bookId: string | null = null,
   options: CallOptions = {},
 ) {
-  return readPath<{ cash_accounts?: CashAccountRow[] }>(
-    "/api/v2/finance/reads/treasury/list_cash_accounts",
-    {},
-    bookId
-      ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
-      : options,
-  ).then((r) => r.cash_accounts ?? []);
+  return loadPayingAccounts<CashAccountRow>(
+    readPath<{ cash_accounts?: CashAccountRow[] }>(
+      "/api/v2/finance/reads/treasury/list_cash_accounts",
+      {},
+      bookId
+        ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
+        : options,
+    ),
+    readPath<{ items?: OwnBankAccount[] }>(
+      "/api/v2/finance/reads/banking/list_accounts",
+      {},
+      options,
+    ),
+  );
 }
 
 export function listSettlementAllocations(
@@ -308,7 +352,7 @@ export function listSettlementAllocations(
 }
 
 // ---------------------------------------------------------------------------
-// Commands — content-derived key + commandWithRecovery, never optimistic.
+// Commands — commandWithRecovery, never optimistic, a refusal never a success.
 // ---------------------------------------------------------------------------
 
 export interface CommandOutcome {
@@ -322,36 +366,50 @@ export async function runV2Command(
   payload: JsonRecord,
   opts: {
     bookId?: string | null;
+    /** An entry's own key (a payment being prepared). A decision on one record
+     * goes without: see `attempt-key`. */
+    entry?: string;
     /** Opens the recovery screen a closed period or an unknown outcome has. */
     recovery?: { back: string; open: (route: string) => void };
   } & CallOptions = {},
 ): Promise<CommandOutcome> {
-  const { bookId, recovery, ...call } = opts;
-  const key = commandIdempotencyKey(
-    `${operation}:${activeTenantId() ?? "default"}`,
-    payload,
-  );
-  let res: Awaited<ReturnType<typeof financeV2Api.commandWithRecovery>>;
-  try {
-    res = await financeV2Api.commandWithRecovery(operation, payload, key, {
-      ...call,
-      headers: bookId ? { "x-book-id": bookId, ...call.headers } : call.headers,
-    });
-  } catch (error) {
-    const route = recoveryRoute(error, {
-      operation,
-      idempotencyKey: key,
-      back: recovery?.back,
-    });
-    if (route) recovery?.open(route);
-    throw error;
-  }
-  const result =
-    (res as { result?: JsonRecord }).result ?? (res as unknown as JsonRecord);
-  return { receipt: res as unknown as CommandReceipt, result };
+  const { bookId, recovery, entry, ...call } = opts;
+  const send = async (key: string): Promise<CommandOutcome> => {
+    try {
+      const answer = await financeV2Api.commandWithRecovery(
+        operation,
+        payload,
+        key,
+        {
+          ...call,
+          headers: bookId
+            ? { "x-book-id": bookId, ...call.headers }
+            : call.headers,
+        },
+      );
+      const { receipt } = recorded(answer);
+      return {
+        receipt: receipt as unknown as CommandReceipt,
+        result: (receipt.result ?? {}) as JsonRecord,
+        recovered: answer.recovered,
+      };
+    } catch (error) {
+      const route = recoveryRoute(error, {
+        operation,
+        idempotencyKey: key,
+        back: recovery?.back,
+      });
+      if (route) recovery?.open(route);
+      throw error;
+    }
+  };
+  return entry
+    ? send(entry)
+    : decide(operation, [activeTenantId(), payload], send);
 }
 
 export function commandErrorText(error: unknown): string {
+  if (changedAfterRecording(error)) return CHANGED_AFTER_RECORDING;
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
   return "The command did not go through.";
@@ -369,14 +427,22 @@ export function preparePayload(input: {
   party_id: string;
   book_id: string;
   targets: PaymentTarget[];
-  beneficiary_id: string;
   funding_account_id: string;
   value_date: string;
-  connector: "SANDBOX" | "LIVE";
   ttl_secs?: number;
+  /** A bank file pays an account; by hand, a person says how. */
+  pay:
+    | { connector: "LIVE"; beneficiary_id: string }
+    | {
+        connector: "SANDBOX";
+        paid_by: PaidBy;
+        paid_reference: string | null;
+      };
 }): JsonRecord {
+  const { pay, ...rest } = input;
   return {
-    ...input,
+    ...rest,
+    ...pay,
     targets: input.targets.map((t) => ({ ...t })),
   } as JsonRecord;
 }
@@ -393,11 +459,14 @@ export function releasePayload(
   intentId: string,
   bookId: string,
   accountingDate?: string,
+  /** Only when the payment has none: the server takes it once. */
+  reference?: string | null,
 ): JsonRecord {
   return {
     intent_id: intentId,
     book_id: bookId,
     accounting_date: accountingDate ?? null,
+    ...(reference ? { paid_reference: reference } : {}),
   };
 }
 
@@ -424,6 +493,10 @@ export function intentStage(lifecycle: string | null | undefined) {
       return "approved";
     case "RELEASED_SANDBOX":
       return "released";
+    case "RELEASED_TO_FILE":
+    case "PAID":
+    case "FILE_RETURNED":
+      return "file";
     case "RELEASE_DISABLED":
       return "parked";
     case "REJECTED":

@@ -20,7 +20,7 @@
 - Credits are `NUMERIC(20,6)`, never money, nothing held in flight (`docs/finance-os/operations/ai-credits.md`).
 - Web: Tailwind token classes only, primitives from `@finops/ui/primitives`; ADR-0017 limits (money never animates; Home has no in-page primary action).
 - Release: tag `desktop-vX.Y.Z` on a commit that is an ancestor of `origin/main`; first tag is `desktop-v0.1.0`.
-- Defaults from the spec: hosts `ledgerminds.site` / `api.ledgerminds.site`; 100-credit signup grant; relay stores metering only.
+- Defaults from the spec: hosts `ledgerminds.site` / `api.ledgerminds.site`; 100-credit signup grant; relay stores metering only (replaced on 2026-12-25: it records every call, see `docs/finance-os/operations/ai-records.md`).
 
 ## Review Focus
 

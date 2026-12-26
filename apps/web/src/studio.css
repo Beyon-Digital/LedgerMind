@@ -270,13 +270,19 @@ textarea {
     padding: 17px 12px;
     border-bottom: 1px solid var(--lm-border-default);
   }
-  .lm-wb-table .lm-wb-tr:last-child {
+  .lm-wb-table tbody .lm-wb-tr:last-child {
     border-bottom: 0;
   }
+  /* Out of sight, still read: each value shows its own label here. */
   .lm-wb-table .lm-wb-tr-head {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
-  .lm-wb-cell {
+  .lm-wb-table .lm-wb-cell {
     display: grid;
     grid-template-columns: 76px minmax(0, 1fr);
     align-items: start;

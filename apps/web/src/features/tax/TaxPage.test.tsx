@@ -281,8 +281,8 @@ describe("India-only tabs", () => {
   const tabNames = () => screen.queryAllByRole("tab").map((tab) => tab.textContent);
 
   it("lists GST preparation only for India, and never while the country is loading", () => {
-    expect(taxTabs("IN", false).map((t) => t.key)).toEqual(["gst", "setup"]);
-    expect(taxTabs("in", false)[0]!.key).toBe("gst");
+    expect(taxTabs("IN", false).map((t) => t.key)).toEqual(["returns", "papers", "setup"]);
+    expect(taxTabs("in", false)[0]!.key).toBe("returns");
     for (const country of ["GB", "US", "DE", "", null, undefined])
       expect(taxTabs(country, false).map((t) => t.key)).toEqual(["setup"]);
     expect(taxTabs("IN", true).map((t) => t.key)).toEqual(["setup"]);

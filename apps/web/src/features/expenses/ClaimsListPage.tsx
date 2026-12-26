@@ -1,5 +1,12 @@
-import { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CLAIM_SORTS,
+  commandIdempotencyKey,
+  formatAmount,
+  sortParams,
+  type ExecutionResult,
+} from "@finops/api-client";
 import { Plus } from "@finops/ui/icons";
 
 import { PageHeader } from "@finops/ui";
@@ -10,27 +17,46 @@ import {
   Field,
   IconChip,
   InlineError,
+  PaginationLoadMore,
   Select,
   Skeleton,
 } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
+import { formatDate } from "../../lib/dates";
+import { usePrimaryBook } from "../../lib/finance";
 import { useNewParam } from "../../lib/new-param";
 import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import {
+  BulkBar,
+  exportRows,
+  keepWhileSorting,
+  ListTable,
+  ListTools,
+  useListSelection,
+  useListView,
+  type BulkAction,
+  type ListColumn,
+} from "../common/list";
 import { initialsOf } from "../money-in/shared";
 import { ClaimActions } from "./ClaimActions";
 import {
+  cancelClaimWithReason,
+  decideClaim,
   expenseKeys,
   isZeroMoney,
   LIFECYCLE_LABELS,
   listClaims,
+  outcomeOf,
+  postApprovedClaim,
+  submitForReview,
   type ClaimLifecycle,
   type ClaimRow,
   type EmployeeOption,
+  type ReviewAction,
 } from "./api";
 import { EmployeePicker } from "./EmployeePicker";
-import { formatAmount } from "@finops/api-client";
 
 const PAGE_SIZE = 25;
 
@@ -48,48 +74,166 @@ function badgeTone(lifecycle: ClaimLifecycle): "neutral" | "success" | "danger" 
   return "neutral";
 }
 
-function formatDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+function claimDate(value: string): string {
+  return formatDate(value, { month: "short", day: "numeric", year: "numeric" }) ?? value;
 }
 
-function ClaimItem({ claim }: { claim: ClaimRow }) {
-  const showCard = !isZeroMoney(claim.card_total);
-  return (
-    <li
-      data-testid="claim-row"
-      className="flex flex-col gap-3 border-b border-border py-3 sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div className="flex min-w-0 items-center gap-3">
-        <IconChip icon="expenses" initials={initialsOf(claim.employee_name)} />
-        <div className="flex min-w-0 flex-col">
-          <span className="truncate text-sm font-medium text-text">
-            {claim.employee_name ?? "Unnamed employee"}
+const statusWords = (claim: ClaimRow) => LIFECYCLE_LABELS[claim.lifecycle] ?? claim.lifecycle;
+
+const COLUMNS: ListColumn<ClaimRow>[] = [
+  {
+    id: "claimant",
+    label: "Claimant",
+    lead: true,
+    sortBy: "server",
+    csv: [{ label: "Claimant", value: (claim) => claim.employee_name }],
+    cell: (claim) => (
+      <span className="flex min-w-0 items-center gap-3">
+        <IconChip
+          icon="expenses"
+          initials={initialsOf(claim.employee_name)}
+          size="sm"
+          className="hidden md:inline-flex"
+        />
+        <span className="min-w-0 text-base font-medium">
+          {claim.employee_name ?? "Unnamed employee"}
+        </span>
+      </span>
+    ),
+  },
+  {
+    id: "reference",
+    label: "Reference",
+    sortBy: "server",
+    csv: [{ label: "Reference", value: (claim) => claim.claim_reference }],
+    cell: (claim) => <span className="whitespace-nowrap">{claim.claim_reference}</span>,
+  },
+  {
+    id: "date",
+    label: "Date",
+    sortBy: "server",
+    csv: [{ label: "Date", value: (claim) => claim.report_date.slice(0, 10) }],
+    cell: (claim) => <span className="whitespace-nowrap">{claimDate(claim.report_date)}</span>,
+  },
+  {
+    id: "status",
+    label: "Status",
+    sortBy: "server",
+    csv: [{ label: "Status", value: statusWords }],
+    cell: (claim) => <Badge tone={badgeTone(claim.lifecycle)}>{statusWords(claim)}</Badge>,
+  },
+  {
+    id: "amount",
+    label: "Amount",
+    numeric: true,
+    phone: "end",
+    sortBy: "server",
+    csv: [
+      { label: "Amount", value: (claim) => claim.personal_total },
+      { label: "Card amount", value: (claim) => claim.card_total },
+      { label: "Currency", value: (claim) => claim.currency },
+    ],
+    cell: (claim) => (
+      <>
+        <span className="block font-medium">
+          {formatAmount(claim.personal_total, claim.currency)}
+        </span>
+        {isZeroMoney(claim.card_total) ? null : (
+          <span className="block text-xs text-text-3">
+            card {formatAmount(claim.card_total, claim.currency)}
           </span>
-          <span className="truncate text-xs text-text-3">
-            {claim.claim_reference} · {formatDate(claim.report_date)}
-          </span>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 sm:justify-end">
-        <div className="flex flex-col sm:items-end">
-          <span className="text-sm font-medium whitespace-nowrap text-text tabular-nums">
-            {formatAmount(claim.personal_total, claim.currency)}
-          </span>
-          {showCard ? (
-            <span className="text-xs whitespace-nowrap text-text-3 tabular-nums">
-              card {formatAmount(claim.card_total, claim.currency)}
-            </span>
-          ) : null}
-        </div>
-        <Badge tone={badgeTone(claim.lifecycle)}>
-          {LIFECYCLE_LABELS[claim.lifecycle] ?? claim.lifecycle}
-        </Badge>
-        <ClaimActions claim={claim} />
-      </div>
-    </li>
-  );
+        )}
+      </>
+    ),
+  },
+  {
+    id: "actions",
+    label: "Actions",
+    controls: true,
+    cell: (claim) => <ClaimActions claim={claim} />,
+  },
+];
+
+const claimId = (claim: ClaimRow) => claim.claim_id;
+const claimTitle = (claim: ClaimRow) =>
+  `${claim.employee_name ?? "Unnamed employee"} ${claim.claim_reference}`;
+
+/** The review steps for many claims: the same command as on each row, once per
+ * claim, only where the claim is at that step. */
+function useClaimActions(): BulkAction<ClaimRow>[] {
+  const book = usePrimaryBook();
+  const key = (action: ReviewAction, claim: ClaimRow, attempt: string) =>
+    commandIdempotencyKey(`expenses.claim.${action}`, { claim_id: claim.claim_id, attempt });
+  const check = (action: ReviewAction, result: ExecutionResult) => {
+    const outcome = outcomeOf(action, result);
+    if (outcome.kind !== "ok") throw new Error(outcome.message);
+  };
+  return [
+    {
+      id: "submit",
+      label: "Submit",
+      done: "submitted",
+      applies: (claim) => claim.lifecycle === "DRAFT",
+      run: async (claim, { attempt }) =>
+        check("submit", await submitForReview(claim, key("submit", claim, attempt))),
+    },
+    {
+      id: "approve",
+      label: "Approve",
+      done: "approved",
+      applies: (claim) => claim.lifecycle === "SUBMITTED",
+      run: async (claim, { attempt }) =>
+        check(
+          "approve",
+          await decideClaim(claim.claim_id, "APPROVE", null, key("approve", claim, attempt)),
+        ),
+    },
+    {
+      id: "post",
+      label: "Post",
+      done: "posted",
+      consequence: "Each posts to the books on its own date.",
+      applies: (claim) => claim.lifecycle === "APPROVED",
+      run: async (claim, { attempt }) => {
+        if (!book.data) throw new Error("This workspace has no books yet.");
+        check("post", await postApprovedClaim(claim, book.data, key("post", claim, attempt)));
+      },
+    },
+    {
+      id: "reject",
+      label: "Reject",
+      done: "rejected",
+      danger: true,
+      consequence: "The employees won't be reimbursed.",
+      reason: { required: false },
+      applies: (claim) => claim.lifecycle === "SUBMITTED",
+      run: async (claim, { attempt, reason }) =>
+        check(
+          "reject",
+          await decideClaim(
+            claim.claim_id,
+            "REJECT",
+            reason || null,
+            key("reject", claim, attempt),
+          ),
+        ),
+    },
+    {
+      id: "cancel",
+      // "Cancel" alone would read as closing the bar.
+      label: "Cancel claim",
+      done: "cancelled",
+      danger: true,
+      consequence: "A cancelled claim can't be submitted again.",
+      reason: { required: true },
+      applies: (claim) => claim.lifecycle === "DRAFT",
+      run: async (claim, { attempt, reason }) =>
+        check(
+          "cancel",
+          await cancelClaimWithReason(claim.claim_id, reason, key("cancel", claim, attempt)),
+        ),
+    },
+  ];
 }
 
 function ListSkeleton() {
@@ -117,8 +261,26 @@ export function ClaimsListPage(): React.JSX.Element {
   const [claimant, setClaimant] = useState<EmployeeOption | null>(null);
   const filter = { lifecycle: status === "ALL" ? "" : status, employeePartyId: claimant?.id ?? "" };
 
+  const view = useListView<ClaimRow>({
+    list: "claims",
+    columns: COLUMNS,
+    filters: {
+      status: filter.lifecycle,
+      claimant: claimant?.id ?? "",
+      claimantName: claimant?.label ?? "",
+    },
+    onFilters: (next) => {
+      setStatus(next.status || "ALL");
+      setClaimant(
+        next.claimant ? { id: next.claimant, label: next.claimantName ?? "Claimant" } : null,
+      );
+    },
+  });
+  const order = sortParams(CLAIM_SORTS, view.sort);
+  const key = [...expenseKeys.claimList(filter), order];
   const claims = useInfiniteQuery({
-    queryKey: expenseKeys.claimList(filter),
+    queryKey: key,
+    placeholderData: keepWhileSorting(key),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>
       listClaims({
@@ -126,12 +288,16 @@ export function ClaimsListPage(): React.JSX.Element {
         employee_party_id: filter.employeePartyId,
         limit: PAGE_SIZE,
         cursor: pageParam,
+        ...order,
       }),
     getNextPageParam: (last) => last.next_cursor,
     retry: false,
   });
 
-  const rows = claims.data?.pages.flatMap((page) => page.items) ?? [];
+  const queryClient = useQueryClient();
+  const rows = useMemo(() => claims.data?.pages.flatMap((page) => page.items) ?? [], [claims.data]);
+  const selection = useListSelection(rows.map(claimId));
+  const actions = useClaimActions();
   const filtered = filter.lifecycle !== "" || filter.employeePartyId !== "";
   const newClaim = () => navigate("/app/tools/expense");
   useNewParam(newClaim);
@@ -140,7 +306,12 @@ export function ClaimsListPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Expenses"
-        actions={<HeaderAction icon={Plus} label="New claim" primary onClick={newClaim} />}
+        actions={
+          <>
+            <ListTools view={view} rows={rows} file="expense-claims" />
+            <HeaderAction icon={Plus} label="New claim" primary onClick={newClaim} />
+          </>
+        }
       />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Status">
@@ -190,21 +361,31 @@ export function ClaimsListPage(): React.JSX.Element {
         />
       ) : (
         <>
-          <ul className="flex flex-col border-t border-border" aria-label="Expense claims">
-            {rows.map((claim) => (
-              <ClaimItem key={claim.claim_id} claim={claim} />
-            ))}
-          </ul>
-          {claims.hasNextPage ? (
-            <div>
-              <Button
-                onClick={() => void claims.fetchNextPage()}
-                disabled={claims.isFetchingNextPage}
-              >
-                {claims.isFetchingNextPage ? "Loading" : "Show more"}
-              </Button>
-            </div>
-          ) : null}
+          <ListTable
+            label="Expense claims"
+            view={view}
+            rows={rows}
+            rowId={claimId}
+            rowName={claimTitle}
+            selection={selection}
+            busy={claims.isPlaceholderData}
+          />
+          <PaginationLoadMore
+            hasMore={claims.hasNextPage}
+            pending={claims.isFetchingNextPage}
+            onLoadMore={() => void claims.fetchNextPage()}
+            label="Show more"
+          />
+          <BulkBar
+            rows={rows}
+            selection={selection}
+            rowId={claimId}
+            rowName={claimTitle}
+            noun={{ one: "claim", many: "claims" }}
+            actions={actions}
+            onExport={(chosen) => exportRows("expense-claims", view.visible, chosen)}
+            onDone={() => void queryClient.invalidateQueries({ queryKey: expenseKeys.claims() })}
+          />
           {claims.isFetchNextPageError ? (
             <InlineError
               message={`Couldn't load more claims. ${queryError(claims.error)}`}

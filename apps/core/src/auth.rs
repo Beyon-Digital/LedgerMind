@@ -75,6 +75,7 @@ pub struct ExternalUser {
     is_system_admin: bool,
     jti: Option<String>,
     session_id: Option<String>,
+    client: Option<String>,
     exp: i64,
 }
 
@@ -105,6 +106,11 @@ impl ExternalUser {
     /// The auth-service session the token belongs to (`session_id`).
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    /// The OAuth client the token was issued to, when the token names it.
+    pub fn client(&self) -> Option<&str> {
+        self.client.as_deref()
     }
 
     /// The token's expiry as a Unix timestamp (seconds).
@@ -155,6 +161,8 @@ struct ExternalClaims {
     typ: String,
     jti: Option<String>,
     session_id: Option<String>,
+    client_id: Option<String>,
+    azp: Option<String>,
     central_user_id: Option<String>,
     auth_user_id: Option<String>,
     scopes: Option<Vec<String>>,
@@ -347,6 +355,7 @@ fn project_claims(claims: ExternalClaims) -> ExternalUser {
         is_system_admin,
         jti: clean_id(claims.jti),
         session_id: clean_id(claims.session_id),
+        client: clean_id(claims.client_id).or_else(|| clean_id(claims.azp)),
         exp: claims.exp,
     }
 }
@@ -413,7 +422,15 @@ pub async fn ensure_not_revoked(
     registry: &crate::db::DbRegistry,
     user: &ExternalUser,
 ) -> Result<(), AuthError> {
-    ensure_ids_not_revoked(registry, user.jti(), user.session_id()).await
+    ensure_ids_not_revoked(registry, user.jti(), user.session_id()).await?;
+    // So an operator can see and end the session; never delays the request.
+    crate::admin::account_sessions::seen(
+        registry,
+        user.central_identity_id(),
+        user.session_id(),
+        user.client(),
+    );
+    Ok(())
 }
 
 /// Same gate for call sites whose registry is optional. A token that carries
@@ -503,11 +520,156 @@ pub async fn ensure_account(
     Ok(user_id)
 }
 
+/// One workspace a person belongs to, as the workspace list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceMembership {
+    pub tenant_id: String,
+    pub label: String,
+    /// The person's role there (`COMPANY_OWNER`, `CA_PARTNER`, ...).
+    pub role: String,
+    /// The workspace's own state (`ACTIVE`, `PROVISIONING`, ...).
+    pub status: String,
+    pub granted_scopes: Vec<String>,
+    /// The accounting firm this membership comes from (id, name), when the
+    /// person is on the workspace as one of a firm's people.
+    pub firm: Option<(String, String)>,
+}
+
+/// The workspaces a person can open, oldest membership first.
+///
+/// A suspended workspace is left out: opening it is refused
+/// (`resolve_external_tenant_context`), so listing it only offers a dead end.
+pub async fn workspace_memberships(
+    registry: &crate::db::DbRegistry,
+    user_id: Uuid,
+) -> Result<Vec<WorkspaceMembership>, sea_orm::DbErr> {
+    let rows = registry
+        .catalog
+        .query_all(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT ta.tenant_id::text AS tenant_id, t.name, ta.granted_scopes, \
+                    ta.assigned_role::text AS role, \
+                    f.id::text AS firm_id, f.name AS firm_name, \
+                    COALESCE((SELECT d.status::text FROM global_catalog.legal_entity_directory d \
+                              WHERE d.tenant_id = ta.tenant_id LIMIT 1), 'ACTIVE') AS status \
+             FROM global_catalog.tenant_assignments ta \
+             JOIN global_catalog.tenants t ON t.id = ta.tenant_id \
+             LEFT JOIN global_catalog.firms f ON f.id = ta.firm_id \
+             WHERE ta.user_id = $1::uuid \
+               AND NOT EXISTS (SELECT 1 FROM global_catalog.legal_entity_directory d \
+                               WHERE d.tenant_id = ta.tenant_id AND d.status = 'SUSPENDED') \
+             ORDER BY ta.created_at ASC",
+            [user_id.to_string().into()],
+        ))
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(WorkspaceMembership {
+                tenant_id: row.try_get("", "tenant_id")?,
+                label: row.try_get("", "name")?,
+                role: row.try_get("", "role")?,
+                status: row.try_get("", "status")?,
+                granted_scopes: row.try_get("", "granted_scopes")?,
+                firm: row
+                    .try_get::<Option<String>>("", "firm_id")?
+                    .zip(row.try_get::<Option<String>>("", "firm_name")?),
+            })
+        })
+        .collect()
+}
+
+/// Refuse an account an operator has deactivated.
+///
+/// The workspace paths check this in their membership query. A path that
+/// serves an account without a workspace (the AI relay, firms, making or joining
+/// a workspace) has no such query, so it must call this, or a deactivated person
+/// keeps using it until their token expires. An account with no catalog row yet is active, as
+/// in the membership query.
+pub async fn ensure_account_active(
+    registry: &crate::db::DbRegistry,
+    user_id: Uuid,
+) -> Result<(), AuthError> {
+    let row = registry
+        .catalog
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT is_active FROM global_catalog.users WHERE id = $1::uuid",
+            vec![user_id.to_string().into()],
+        ))
+        .await
+        .map_err(|_| AuthError::ServerMisconfiguration("account lookup unavailable"))?;
+    let active = match row {
+        Some(row) => row
+            .try_get::<Option<bool>>("", "is_active")
+            .map_err(|_| AuthError::ServerMisconfiguration("account lookup unavailable"))?
+            .unwrap_or(true),
+        None => true,
+    };
+    if active {
+        Ok(())
+    } else {
+        Err(AuthError::Forbidden("This account is deactivated"))
+    }
+}
+
+/// The refusal a request gets when it names no workspace and its caller
+/// belongs to several. Clients match on the leading token.
+pub const WORKSPACE_REQUIRED: &str = "workspace_required: name the workspace with x-tenant-id";
+
+/// How many workspaces a person can open, counted no further than two.
+pub async fn open_workspace_count(
+    registry: &crate::db::DbRegistry,
+    user_id: Uuid,
+) -> Result<i64, AuthError> {
+    let row = registry
+        .catalog
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT count(*)::bigint AS n FROM ( \
+               SELECT 1 FROM global_catalog.tenant_assignments ta \
+               LEFT JOIN global_catalog.users u ON u.id = ta.user_id \
+               WHERE ta.user_id = $1::uuid AND COALESCE(u.is_active, TRUE) \
+                 AND NOT EXISTS (SELECT 1 FROM global_catalog.legal_entity_directory d \
+                                 WHERE d.tenant_id = ta.tenant_id AND d.status = 'SUSPENDED') \
+               LIMIT 2) open",
+            vec![user_id.to_string().into()],
+        ))
+        .await
+        .map_err(|_| unauthorized("Invalid or expired token"))?;
+    row.map(|row| row.try_get::<i64>("", "n"))
+        .transpose()
+        .map_err(|_| unauthorized("Invalid or expired token"))
+        .map(|n| n.unwrap_or(0))
+}
+
+/// [`resolve_external_tenant_context`] for the REST routes: a request that
+/// names no workspace is refused when its caller belongs to several, instead
+/// of being answered from the oldest membership. A person in one workspace is
+/// served as before. GraphQL keeps the fallback (its contract is frozen).
+pub async fn resolve_external_tenant_context_named(
+    verifier: &ExternalVerifier,
+    registry: &crate::db::DbRegistry,
+    token: &str,
+    requested_tenant: Option<&str>,
+) -> Result<TenantContext, AuthError> {
+    resolve_external(verifier, registry, token, requested_tenant, true).await
+}
+
 pub async fn resolve_external_tenant_context(
     verifier: &ExternalVerifier,
     registry: &crate::db::DbRegistry,
     token: &str,
     requested_tenant: Option<&str>,
+) -> Result<TenantContext, AuthError> {
+    resolve_external(verifier, registry, token, requested_tenant, false).await
+}
+
+async fn resolve_external(
+    verifier: &ExternalVerifier,
+    registry: &crate::db::DbRegistry,
+    token: &str,
+    requested_tenant: Option<&str>,
+    must_name_workspace: bool,
 ) -> Result<TenantContext, AuthError> {
     let user = verifier
         .verify(token)
@@ -516,6 +678,10 @@ pub async fn resolve_external_tenant_context(
     ensure_not_revoked(registry, &user).await?;
     let user_id = Uuid::parse_str(user.central_identity_id())
         .map_err(|_| unauthorized("Malformed token claims"))?;
+    let named = requested_tenant.is_some_and(|value| !value.trim().is_empty());
+    if must_name_workspace && !named && open_workspace_count(registry, user_id).await? > 1 {
+        return Err(AuthError::Forbidden(WORKSPACE_REQUIRED));
+    }
 
     let (sql, values) = match requested_tenant.filter(|value| !value.trim().is_empty()) {
         Some(tenant_id) => (

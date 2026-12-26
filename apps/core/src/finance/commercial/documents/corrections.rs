@@ -19,6 +19,7 @@ use super::error::DocumentError;
 use super::posting;
 use super::rows;
 use super::types::*;
+use super::withholding;
 
 pub struct VoidOutcome {
     pub header_id: Uuid,
@@ -51,6 +52,15 @@ pub async fn void_document(
     }
     if spec.reason.trim().is_empty() {
         return Err(DocumentError::forbidden("void_requires_reason"));
+    }
+    // A bill in an exported payment file may already be being paid. Other
+    // documents have no payable, so the check finds nothing.
+    if let Some(reason) =
+        crate::finance::payment_runs::guard::void_blocked(tx, entity_id, header.header_id)
+            .await
+            .map_err(DocumentError::storage)?
+    {
+        return Err(DocumentError::forbidden(reason));
     }
 
     // Void is an irreversible posting op — a bound approval is verified
@@ -138,6 +148,8 @@ pub async fn void_document(
             .await
             .map_err(DocumentError::from)?;
     }
+    // Income tax the document withheld is no longer owed.
+    withholding::on_voided(tx, ctx, inv, &header, &spec.accounting_date).await?;
 
     Ok(VoidOutcome {
         header_id: header.header_id,
@@ -272,7 +284,10 @@ pub async fn create_correction_draft(
                     account_id: l.account_id,
                     dimension_set_id: l.dimension_set_id,
                     source_line_ref: Some(l.line_id.to_string()),
-                    tax: LineTaxIntent::default(),
+                    tax: LineTaxIntent {
+                        hsn_sac: super::input_credit::stored_code(l),
+                        ..LineTaxIntent::default()
+                    },
                 })
                 .collect()
         }
@@ -285,6 +300,7 @@ pub async fn create_correction_draft(
             kind,
             party_id: Some(draft.party_id),
             original_header_id: spec.original_header_id,
+            series_id: spec.series_id,
             tax: &header_tax,
         },
         &line_specs,
@@ -452,8 +468,14 @@ pub async fn cancel_replace(
         lines: Vec::new(),
         tax: HeaderTaxIntent::default(),
     };
-    // The replacement issues in this one command, on the accounting date.
-    let header_tax = HeaderTax::on(&spec.accounting_date);
+    // The replacement issues in this one command, on the accounting date, and
+    // withholds or collects under the section the original named.
+    let original_tax = HeaderTax::from_detail(&original_pre.detail);
+    let header_tax = HeaderTax {
+        withholding: original_tax.withholding,
+        collection: original_tax.collection,
+        ..HeaderTax::on(&spec.accounting_date)
+    };
     rows::insert_header_draft(
         tx,
         &entity_id,
@@ -503,7 +525,10 @@ pub async fn cancel_replace(
                     account_id: l.account_id,
                     dimension_set_id: l.dimension_set_id,
                     source_line_ref: Some(l.line_id.to_string()),
-                    tax: LineTaxIntent::default(),
+                    tax: LineTaxIntent {
+                        hsn_sac: super::input_credit::stored_code(l),
+                        ..LineTaxIntent::default()
+                    },
                 })
                 .collect()
         }
@@ -516,6 +541,7 @@ pub async fn cancel_replace(
             kind: draft.kind,
             party_id: Some(draft.party_id),
             original_header_id: Some(original.header_id),
+            series_id: draft.series_id,
             tax: &header_tax,
         },
         &line_specs,

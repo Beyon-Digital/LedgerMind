@@ -46,7 +46,9 @@ describe("+ New", () => {
       expect(screen.getByRole("header", { name: label })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Quote" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Credit note" })).toBeTruthy();
-    await waitFor(() => expect(screen.queryByText("Journal entry")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText("Journal entry") === null).toBe(true),
+    );
     expect(screen.queryByText("Frequent")).toBeNull();
     expect((await getDeniedOperations()).has("journal.post")).toBe(true);
   });

@@ -475,6 +475,35 @@ pub async fn request_approval(
     .await
 }
 
+/// Operations whose own command asks for their approval and sets who may decide
+/// it. Nobody else may ask for one.
+const ASKED_BY_THEIR_OWN_COMMAND: &[&str] = &[
+    "close.period.reopen",
+    "expenses.claim.post",
+    "intercompany.counterpart.accept",
+    "payables.bill.post",
+    "payments.release",
+    "procurement.po.decide",
+    "procurement.requisition.decide",
+    "projects.recurring.issue",
+    "projects.wip.recognize",
+];
+
+/// `workflow.approval.request` as a caller outside the server reaches it: the
+/// approver rules are held to [`approval::caller_spec`].
+pub async fn request_approval_from_caller(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    mut input: NewApproval,
+) -> Result<Execution, CommandError> {
+    if ASKED_BY_THEIR_OWN_COMMAND.contains(&input.operation.trim()) {
+        return Err(CommandError::forbidden("approval_asked_for_elsewhere"));
+    }
+    input.approver_spec = approval::caller_spec(input.approver_spec);
+    request_approval(registry, ctx, idempotency_key, input).await
+}
+
 /// `workflow.approval.decide` — append an APPROVE/REJECT step under the
 /// row lock; terminal transitions resolve the approver WorkItem in the
 /// same UoW. A decide-on-expired request marks EXPIRED and records a

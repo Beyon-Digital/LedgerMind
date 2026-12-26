@@ -1,0 +1,20 @@
+# Settings: the theme is kept across a restart, and app lock is offered or said
+# to be unavailable. The lock is not turned on: that needs a face.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+---
+- runFlow: common/sign-in.yaml
+- openLink: "ledgermind://settings"
+- scrollUntilVisible:
+    element: "Appearance"
+- assertVisible: "App lock"
+- assertVisible: "Require (Face ID|Touch ID|fingerprint|face|face or fingerprint)|Not available on this device"
+- tapOn: "Dark"
+- stopApp
+- runFlow: common/sign-in.yaml
+- openLink: "ledgermind://settings"
+- scrollUntilVisible:
+    element: "Appearance"
+- assertVisible:
+    text: "Dark"
+    selected: true
+- tapOn: "System"

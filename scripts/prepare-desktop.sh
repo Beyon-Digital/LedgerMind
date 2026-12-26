@@ -17,6 +17,10 @@ TRIPLE="${CARGO_BUILD_TARGET:-$(rustc --print host-tuple)}"
 # req plus a prefetched archive in the theseus cache.
 export POSTGRESQL_VERSION="${POSTGRESQL_VERSION:-=18.6.0}"
 export CARGO_BUILD_TARGET="$TRIPLE"
+# Built in, not linked: the crate that unpacks PostgreSQL otherwise takes the
+# build machine's own liblzma (Homebrew's on macOS), and the app would not start
+# on a computer without it.
+export LZMA_API_STATIC=1
 "$ROOT/scripts/fetch-pg-archive.sh"
 # Desktop packages promise on-device extraction. Fail the package build if
 # the pinned models cannot be acquired rather than shipping an OCR-less app.
@@ -43,6 +47,7 @@ case "$TRIPLE" in
 esac
 
 test -s "$ROOT/target/$TRIPLE/release/ledgermind-local$EXT"
+"$ROOT/scripts/check-desktop-links.sh" "$ROOT/target/$TRIPLE/release/ledgermind-local$EXT"
 test -s "$ROOT/apps/web/dist/index.html"
 # A rebuild must not retain old hashed SPA assets or a stale sidecar from
 # another target. These are generated staging inputs, never user data.

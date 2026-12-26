@@ -4,6 +4,7 @@ import {
   activeTenantId,
   activeWorkspace,
   clearWorkspace,
+  hydrateWorkspace,
   resolveActiveWorkspace,
   selectWorkspace,
 } from "./active-workspace";
@@ -97,6 +98,29 @@ describe("workspace query keys", () => {
     clearWorkspace();
     await new Promise((r) => setTimeout(r, 0));
     expect(client.getQueryData(workspaceKeys.tenants())).toBeUndefined();
+    unbind();
+  });
+
+  it("a stale stored choice replaced during the tenants fetch lets that fetch land", async () => {
+    const client = createAppQueryClient();
+    const unbind = bindWorkspaceCache(client);
+    localStorage.setItem("ledgermind.active_tenant_id", "gone");
+    hydrateWorkspace();
+    expect(activeTenantId()).toBe("gone");
+
+    // The membership fetch finds the stored choice is no longer a member and
+    // switches: tenant queries are cancelled, the list itself must arrive.
+    const listed = await client.fetchQuery({
+      queryKey: workspaceKeys.tenants(),
+      queryFn: async () => {
+        await new Promise((r) => setTimeout(r, 0));
+        resolve("tenant-a");
+        return TWO;
+      },
+    });
+    expect(listed).toEqual(TWO);
+    expect(activeTenantId()).toBe("tenant-a");
+    expect(client.getQueryData(workspaceKeys.tenants())).toEqual(TWO);
     unbind();
   });
 

@@ -69,7 +69,11 @@ export {
 export type { Streak, TodayCheck, TodayCheckId, TodayInput } from "./today";
 export * from "./types";
 export * from "./copilot-types";
-export { sha256Hex, commandIdempotencyKey } from "./idempotency";
+export {
+  sha256Hex,
+  commandIdempotencyKey,
+  keyedByContent,
+} from "./idempotency";
 export { financeV2Api, financeV2, unwrapV2Read } from "./finance-v2";
 export { taxV2Api } from "./tax-v2";
 export {
@@ -98,6 +102,7 @@ export {
   reasonError,
   carriedLineFields,
   lineSetPayload,
+  creditPayload,
   codeWordsOf,
 } from "./line-tax";
 export type {
@@ -297,8 +302,107 @@ export {
 } from "./surface-words";
 export type { DescribedField } from "./surface-words";
 export * from "./gst";
+export * from "./enterprise";
+export * from "./migration";
 export * from "./gmail";
 
 export * from "./gst-import";
 export * from "./statement-import";
+export * from "./payment-runs";
+export * from "./ai-records";
+export * from "./bank-rules";
+export * from "./list-sort";
+export * from "./reports";
+export * from "./budgets";
+export * from "./purchase-credit";
 export { runErrorText } from "./run-error";
+export {
+  CLIENT_STATUS_LABELS,
+  FIRM_CLIENT_ROLES,
+  FIRM_REFUSALS,
+  FIRM_ROLES,
+  assignableRoles,
+  clientStatuses,
+  firmApi,
+  firmRoleLabel,
+  roleWithin,
+} from "./firm";
+export type {
+  CreatedFirmLink,
+  Firm,
+  FirmAssignment,
+  FirmAttachment,
+  FirmClient,
+  FirmClientCurrencyTotals,
+  FirmClientRole,
+  FirmClientStatus,
+  FirmClientSummary,
+  FirmCloseState,
+  FirmInboxItem,
+  FirmInboxPage,
+  FirmLink,
+  FirmLinkKind,
+  FirmMember,
+  FirmMembership,
+  FirmRole,
+  NewFirmLink,
+  WorkspaceFirm,
+} from "./firm";
+export {
+  CHART_ACCOUNT_TYPES,
+  CHART_IMPORT_MAX_BYTES,
+  CHART_IMPORT_MAX_ROWS,
+  OPTIONAL_SETUP_STEPS,
+  canImportChart,
+  chartTypeLabel,
+  commandResult,
+  onboardingApi,
+  openingTotals,
+} from "./onboarding";
+export type {
+  ChartAccountType,
+  ChartApplied,
+  ChartImportInput,
+  ChartImportPreview,
+  ChartPlanCounts,
+  ChartPlanRow,
+  ChartRowAction,
+  ChartRowChange,
+  ChartTemplateExport,
+  FirmTemplate,
+  FirmTemplateInput,
+  FirmTemplateSummary,
+  OpeningBatch,
+  OpeningBatchItem,
+  OpeningBatchLine,
+  OpeningBatchRecord,
+  OpeningItem,
+  OpeningJournalLine,
+  OpeningLine,
+  OpeningPreview,
+  OpeningPreviewTotals,
+  OpeningRead,
+  OpeningReverseInput,
+  OpeningTotals,
+  OptionalSetupStep,
+  SetupChecklist,
+  SetupHrefKind,
+  SetupItem,
+  SetupItemKey,
+  SetupNeed,
+  StarterChartApplied,
+  StarterChartParams,
+  StarterChartPreview,
+  TemplateAccount,
+  TemplateApplied,
+  TemplateApplyInput,
+} from "./onboarding";
+export * from "./documents-out";
+export * from "./india-tax";
+export * from "./india-tax-words";
+// Two modules have an `exportProblems`; each keeps a name of its own here.
+export { exportProblems } from "./payment-runs";
+export { exportProblems as taxExportProblems } from "./india-tax";
+// India GST returns from the books.
+export * from "./gst-returns";
+export * from "./paying-accounts";

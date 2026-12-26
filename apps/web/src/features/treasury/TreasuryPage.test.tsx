@@ -19,11 +19,13 @@ const run = (id: string, as_of: string) =>
 
 beforeEach(() => {
   vi.spyOn(finance, "usePrimaryBook").mockReturnValue({
-    data: null,
+    data: "book-1",
     isLoading: false,
     error: null,
   } as unknown as ReturnType<typeof finance.usePrimaryBook>);
   vi.spyOn(workbench, "listBookOptions").mockResolvedValue([]);
+  // Never answers: the position tiles are not what is tested here.
+  vi.spyOn(workbench, "getCashPositions").mockReturnValue(new Promise(() => undefined));
   vi.spyOn(workbench, "listForecastRuns").mockResolvedValue([
     run("newest", "2026-10-08"),
     run("older", "2026-10-01"),
@@ -49,6 +51,7 @@ it("shows the newest forecast first, with the rest behind tabs", async () => {
     </QueryClientProvider>,
   );
   expect(await screen.findByText(/As of Oct 8, 2026/)).toBeInTheDocument();
+  expect(workbench.listForecastRuns).toHaveBeenCalledWith("book-1", 20, expect.anything());
   expect(workbench.getForecast).toHaveBeenCalledWith("newest", expect.anything());
   expect(workbench.listTreasurySuggestions).not.toHaveBeenCalled();
 

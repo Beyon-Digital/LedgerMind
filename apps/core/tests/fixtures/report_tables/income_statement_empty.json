@@ -1,0 +1,23 @@
+{
+  "report": "income_statement",
+  "party_names": {},
+  "pages": [
+    {
+      "revenue": {
+        "name": "REVENUE",
+        "rows": [],
+        "total": "0.0000"
+      },
+      "expenses": {
+        "name": "EXPENSES",
+        "rows": [],
+        "total": "0.0000"
+      },
+      "net_income": "0.0000"
+    }
+  ],
+  "expected": {
+    "table": null,
+    "csv": null
+  }
+}

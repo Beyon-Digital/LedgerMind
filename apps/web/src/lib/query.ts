@@ -97,6 +97,8 @@ export const workspaceKeys = {
   autonomy: (t: string = tenant()) => [...workspaceKeys.tenant(t), "autonomy"] as const,
   /** The AI activity log: every page of every filter. */
   aiActivity: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ai-activity"] as const,
+  /** Every call to an AI model, with its own filters. */
+  aiRecords: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ai-records"] as const,
   copilotConversations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>
@@ -213,7 +215,10 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
     // First-ever resolve fires with switched=false — nothing to wipe, and
     // cancelling here would kill the tenants fetch that triggered it.
     if (!switched && !sessionEnded) return;
-    void client.cancelQueries();
+    // A switch cancels the tenant's queries only. The membership list is
+    // session-scoped and may be the very fetch that found the switch (a
+    // restored choice that is no longer a membership): it must land.
+    void client.cancelQueries(sessionEnded ? undefined : { queryKey: workspaceKeys.all() });
     client.removeQueries({ queryKey: workspaceKeys.all() });
     if (sessionEnded) {
       client.removeQueries({ queryKey: workspaceKeys.sessionAll() });

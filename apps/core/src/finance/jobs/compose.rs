@@ -27,7 +27,7 @@
 //!   `disabled_connector` parks a named provider truthfully.
 //! - **Lanes** — `automations.due` (due-dispatch emits
 //!   `agent.automation.run` jobs), `revenue.schedule.scan`,
-//!   `projects.recurring.scan`, `banking.import.process`,
+//!   `projects.recurring.scan`, `receivables.dunning`, `banking.import.process`,
 //!   `migration.backfill.batch`, `agent.run` (the conversation lane that
 //!   runs every model turn of a triggered agent run). Self-claiming lanes
 //!   (banking, migration, agent.run) own their job names — those rows are
@@ -44,12 +44,14 @@ use crate::copilot::conversations::lane::AgentRuns;
 use crate::copilot::conversations::runner::RunnerEngine;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commands::uow::{self, Execution};
 use crate::finance::context::values::AccountingDate;
 use crate::finance::copilot::enterprise::{
     self, LiveModelAdapter, ModelAdapter, PlatformLmSource, RefusingAdapter,
 };
-use crate::finance::{banking, intercompany, migration, projects, revenue};
+use crate::finance::{banking, documents_out, intercompany, migration, projects, revenue};
 
+use super::beside::Beside;
 use super::host;
 use super::worker::{
     CtxInbox, CtxJob, InboxBook, InboxHandler, JobBook, JobHandler, Registry, StaticJob,
@@ -214,6 +216,35 @@ impl host::PerEntityLane for AutomationsDue {
     }
 }
 
+/// Whether the day's scan already has its finished receipt. Asked before the
+/// command, because a replay adds a row to the permanent audit log, and a pass
+/// comes every few seconds for as long as the app is open.
+async fn already_scanned(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation: &str,
+    idempotency_key: &str,
+) -> Result<bool, JobsError> {
+    let recorded = uow::peek_receipt(registry, ctx, operation, idempotency_key)
+        .await
+        .map_err(|e| JobsError::dependency(format!("scan_receipt:{e:?}")))?;
+    Ok(recorded.is_some_and(|found| found.receipt.state.is_terminal()))
+}
+
+/// What a daily scan did. A receipt that another worker recorded first is no
+/// work: counted as work, it kept the host from ever resting between passes.
+fn scan_report(scan: &Execution) -> host::LaneReport {
+    match scan {
+        Execution::Committed { .. } => host::LaneReport {
+            processed: 1,
+            completed: 1,
+            detail: Some("scanned".into()),
+            ..Default::default()
+        },
+        Execution::Replay { .. } => host::LaneReport::default(),
+    }
+}
+
 /// `revenue.schedule.scan` — enqueues due billing/recognition events as
 /// durable jobs (idempotency-keyed per entity per day).
 struct RevenueScheduleScan;
@@ -243,15 +274,14 @@ impl host::PerEntityLane for RevenueScheduleScan {
             chrono::Utc::now().format("%Y-%m-%d")
         );
         Box::pin(async move {
-            revenue::service::scan_schedule(registry, ctx, &idem, spec)
+            let operation = revenue::service::OP_SCHEDULE_SCAN;
+            if already_scanned(registry, ctx, operation, &idem).await? {
+                return Ok(host::LaneReport::default());
+            }
+            let scan = revenue::service::scan_schedule(registry, ctx, &idem, spec)
                 .await
                 .map_err(|e| JobsError::dependency(format!("revenue_scan:{e:?}")))?;
-            Ok(host::LaneReport {
-                processed: 1,
-                completed: 1,
-                detail: Some("scanned".into()),
-                ..Default::default()
-            })
+            Ok(scan_report(&scan))
         })
     }
 }
@@ -284,13 +314,42 @@ impl host::PerEntityLane for RecurringScan {
             chrono::Utc::now().format("%Y-%m-%d")
         );
         Box::pin(async move {
-            projects::service::scan_recurring(registry, ctx, &idem, spec)
+            let operation = projects::service::OP_RECURRING_SCAN;
+            if already_scanned(registry, ctx, operation, &idem).await? {
+                return Ok(host::LaneReport::default());
+            }
+            let scan = projects::service::scan_recurring(registry, ctx, &idem, spec)
                 .await
                 .map_err(|e| JobsError::dependency(format!("recurring_scan:{e:?}")))?;
+            Ok(scan_report(&scan))
+        })
+    }
+}
+
+/// `receivables.dunning` — sends the payment reminders that are due today, for
+/// a workspace where a person turned them on.
+struct ReceivablesDunning;
+
+impl host::PerEntityLane for ReceivablesDunning {
+    fn name(&self) -> &'static str {
+        "receivables.dunning"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let ran = documents_out::dunning::run_due(registry, ctx, stop)
+                .await
+                .map_err(|e| JobsError::dependency(format!("dunning:{e}")))?;
             Ok(host::LaneReport {
-                processed: 1,
-                completed: 1,
-                detail: Some("scanned".into()),
+                processed: ran.handled,
+                completed: ran.queued,
                 ..Default::default()
             })
         })
@@ -363,6 +422,230 @@ impl host::PerEntityLane for MigrationBackfill {
                 ..Default::default()
             })
         })
+    }
+}
+
+/// `firms.client_summary`: for a workspace a firm is attached to, read what
+/// the firm may see of it (counts, dates, states and totals) and write its
+/// `firm_client_summary` row. A workspace no firm is attached to costs one
+/// catalog read and is never opened; a summary younger than
+/// `firms::summary::REFRESH_EVERY_SECS` is left alone.
+struct FirmClientSummaries;
+
+impl host::PerEntityLane for FirmClientSummaries {
+    fn name(&self) -> &'static str {
+        "firms.client_summary"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let done = crate::firms::summary::refresh_due(registry, ctx)
+                .await
+                .map_err(|e| JobsError::dependency(format!("firm_client_summary:{e}")))?;
+            let refreshed = usize::from(done == crate::firms::summary::Refresh::Refreshed);
+            Ok(host::LaneReport {
+                processed: refreshed,
+                completed: refreshed,
+                detail: (refreshed > 0).then(|| "refreshed".to_string()),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `ai.records_purge`: remove this workspace's AI records that are past their
+/// period, and the relay's when their turn has come. Each is due at most every
+/// `ai_records::purge::EVERY_HOURS` hours, so most passes cost one read.
+struct AiRecordsPurge;
+
+impl host::PerEntityLane for AiRecordsPurge {
+    fn name(&self) -> &'static str {
+        "ai.records_purge"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            use crate::ai_records::purge;
+            let failed = |e| JobsError::dependency(format!("ai_records_purge:{e}"));
+            let here = purge::due(registry, ctx.tenant_id())
+                .await
+                .map_err(failed)?
+                .unwrap_or(0);
+            let relayed = purge::relay_due(registry)
+                .await
+                .map_err(failed)?
+                .unwrap_or(0);
+            let gone = usize::try_from(here + relayed).unwrap_or(usize::MAX);
+            Ok(host::LaneReport {
+                processed: gone,
+                completed: gone,
+                detail: (gone > 0).then(|| format!("removed:{gone}")),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `workspace.exports`: prepare the export an owner asked for, step by step,
+/// beside the pass. Without a file store nothing can be prepared, and requests
+/// are refused by the API.
+struct WorkspaceExports {
+    registry: Arc<DbRegistry>,
+    media: Option<Arc<crate::media::MediaBackend>>,
+    beside: Beside,
+}
+
+impl host::PerEntityLane for WorkspaceExports {
+    fn name(&self) -> &'static str {
+        "workspace.exports"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            use crate::enterprise::exports;
+            let Some(media) = self.media.clone() else {
+                return Ok(host::LaneReport::default());
+            };
+            let work = exports::has_work(registry, ctx)
+                .await
+                .map_err(|e| JobsError::dependency(format!("workspace_exports:{e}")))?;
+            let (registry, ctx) = (self.registry.clone(), ctx.clone());
+            let started = work
+                && self.beside.start(ctx.tenant_id(), async move {
+                    loop {
+                        match exports::step(&registry, &ctx, &media).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(%error, "an export step could not be recorded");
+                                break;
+                            }
+                        }
+                    }
+                });
+            Ok(started_report(started))
+        })
+    }
+    fn drain<'a>(
+        &'a self,
+        grace: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.beside.drain(grace))
+    }
+}
+
+/// `setup.imports`: read the files of a client's import, and post or undo the
+/// import a person approved, beside the pass.
+struct ClientImports {
+    registry: Arc<DbRegistry>,
+    media: Option<Arc<crate::media::MediaBackend>>,
+    beside: Beside,
+}
+
+impl host::PerEntityLane for ClientImports {
+    fn name(&self) -> &'static str {
+        "setup.imports"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            use crate::finance::client_import::work;
+            let Some(media) = self.media.clone() else {
+                return Ok(host::LaneReport::default());
+            };
+            let due = work::has_work(registry, ctx)
+                .await
+                .map_err(|e| JobsError::dependency(format!("client_imports:{e}")))?;
+            let (registry, ctx) = (self.registry.clone(), ctx.clone());
+            let started = due
+                && self.beside.start(ctx.tenant_id(), async move {
+                    loop {
+                        match work::step(&registry, &ctx, &media, None).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(%error, "an import step could not be recorded");
+                                break;
+                            }
+                        }
+                    }
+                });
+            Ok(started_report(started))
+        })
+    }
+    fn drain<'a>(
+        &'a self,
+        grace: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.beside.drain(grace))
+    }
+}
+
+/// What a lane that works beside the pass reports: that it started something.
+fn started_report(started: bool) -> host::LaneReport {
+    host::LaneReport {
+        processed: usize::from(started),
+        completed: usize::from(started),
+        ..Default::default()
+    }
+}
+
+/// `webhooks.deliver`: send the events that are due, beside the pass.
+struct WebhookDeliveries(crate::enterprise::webhooks::Courier);
+
+impl host::PerEntityLane for WebhookDeliveries {
+    fn name(&self) -> &'static str {
+        "webhooks.deliver"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let work = crate::enterprise::webhooks::has_work(registry, ctx)
+                .await
+                .map_err(|e| JobsError::dependency(format!("webhooks:{e}")))?;
+            Ok(started_report(work && self.0.dispatch(ctx)))
+        })
+    }
+    fn drain<'a>(
+        &'a self,
+        grace: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.0.drain(grace))
     }
 }
 
@@ -532,10 +815,18 @@ pub fn standard_host_with_agent_runs(
     );
     let runner = Arc::new(RunnerEngine::new(
         registry.clone(),
-        media,
+        media.clone(),
         Fanout::default(),
     ));
-    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
+    compose_host(
+        registry,
+        cfg,
+        disabled_connectors,
+        jobs,
+        runner,
+        agent_runs,
+        media,
+    )
 }
 
 /// Local runtimes pin their media backend and model data directory; inherited
@@ -550,7 +841,7 @@ pub fn standard_host_with_media(
     let jobs = standard_jobs_with_media(registry.clone(), Some(media.clone()), data_dir);
     let runner = Arc::new(RunnerEngine::new(
         registry.clone(),
-        Some(media),
+        Some(media.clone()),
         Fanout::default(),
     ));
     compose_host(
@@ -560,6 +851,7 @@ pub fn standard_host_with_media(
         jobs,
         runner,
         AgentRunSettings::DEFAULT,
+        Some(media),
     )
 }
 
@@ -574,7 +866,16 @@ pub fn standard_host_with_runner(
     agent_runs: AgentRunSettings,
 ) -> host::WorkerHost {
     let jobs = standard_jobs(registry.clone());
-    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
+    let media = crate::media::MediaBackend::from_env().ok().map(Arc::new);
+    compose_host(
+        registry,
+        cfg,
+        disabled_connectors,
+        jobs,
+        runner,
+        agent_runs,
+        media,
+    )
 }
 
 fn compose_host(
@@ -584,6 +885,7 @@ fn compose_host(
     jobs: JobBook,
     runner: Arc<RunnerEngine>,
     agent_runs: AgentRunSettings,
+    media: Option<Arc<crate::media::MediaBackend>>,
 ) -> host::WorkerHost {
     let mut builder = host::WorkerHost::builder(registry.clone(), cfg)
         .jobs(jobs)
@@ -601,8 +903,27 @@ fn compose_host(
         .lane(Arc::new(AutomationsDue))
         .lane(Arc::new(RevenueScheduleScan))
         .lane(Arc::new(RecurringScan))
+        .lane(Arc::new(ReceivablesDunning))
         .lane(Arc::new(BankingImports))
         .lane(Arc::new(MigrationBackfill))
+        .lane(Arc::new(FirmClientSummaries))
+        .lane(Arc::new(AiRecordsPurge))
+        .lane(Arc::new(WorkspaceExports {
+            registry: registry.clone(),
+            media: media.clone(),
+            beside: Beside::new("workspace.exports", 2),
+        }))
+        .lane(Arc::new(ClientImports {
+            registry: registry.clone(),
+            media,
+            beside: Beside::new("setup.imports", 2),
+        }))
+        .lane(Arc::new(WebhookDeliveries(
+            crate::enterprise::webhooks::Courier::new(
+                registry.clone(),
+                Arc::new(crate::enterprise::webhooks::PublicHttps),
+            ),
+        )))
         .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);

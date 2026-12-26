@@ -205,6 +205,16 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/projects/list_projects",
     ),
     (
+        "projects",
+        "list_recurring_templates",
+        "/api/v2/finance/reads/projects/list_recurring_templates",
+    ),
+    (
+        "projects",
+        "list_recurring_occurrences",
+        "/api/v2/finance/reads/projects/list_recurring_occurrences",
+    ),
+    (
         "core",
         "search_accounts",
         "/api/v2/finance/reads/core/search_accounts",
@@ -220,6 +230,46 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/banking/review_queue",
     ),
     (
+        "banking",
+        "list_rules",
+        "/api/v2/finance/reads/banking/list_rules",
+    ),
+    (
+        "banking",
+        "preview_rules",
+        "/api/v2/finance/reads/banking/preview_rules",
+    ),
+    (
+        "payments",
+        "run_candidates",
+        "/api/v2/finance/reads/payments/run_candidates",
+    ),
+    (
+        "payments",
+        "list_runs",
+        "/api/v2/finance/reads/payments/list_runs",
+    ),
+    (
+        "payments",
+        "get_run",
+        "/api/v2/finance/reads/payments/get_run",
+    ),
+    (
+        "payments",
+        "preview_vendor_advance",
+        "/api/v2/finance/reads/payments/preview_vendor_advance",
+    ),
+    (
+        "commercial",
+        "issued_input_credit",
+        "/api/v2/finance/reads/commercial/issued_input_credit",
+    ),
+    (
+        "payments",
+        "list_waiting",
+        "/api/v2/finance/reads/payments/list_waiting",
+    ),
+    (
         "commercial",
         "list_with_status",
         "/api/v2/finance/reads/commercial/list_with_status",
@@ -228,6 +278,36 @@ pub static READS: &[(&str, &str, &str)] = &[
         "commercial",
         "status_totals",
         "/api/v2/finance/reads/commercial/status_totals",
+    ),
+    (
+        "reporting",
+        "cash_flow",
+        "/api/v2/finance/reads/reporting/cash_flow",
+    ),
+    (
+        "reporting",
+        "list_budgets",
+        "/api/v2/finance/reads/reporting/list_budgets",
+    ),
+    (
+        "reporting",
+        "get_budget",
+        "/api/v2/finance/reads/reporting/get_budget",
+    ),
+    (
+        "reporting",
+        "budget_vs_actual",
+        "/api/v2/finance/reads/reporting/budget_vs_actual",
+    ),
+    (
+        "reporting",
+        "budget_prefill",
+        "/api/v2/finance/reads/reporting/budget_prefill",
+    ),
+    (
+        "reporting",
+        "list_cash_classes",
+        "/api/v2/finance/reads/reporting/list_cash_classes",
     ),
     (
         "reporting",
@@ -373,12 +453,17 @@ WHERE p.entity_id = $1::uuid AND p.party_id = $2::uuid
 pub const Q_LIST_BENEFICIARIES: ReadSql = ReadSql {
     name: "list_beneficiaries",
     sql: r#"
-SELECT beneficiary_id::text AS beneficiary_id, party_id::text AS party_id, label,
-       currency, account_display, status, current_revision, row_version,
-       created_at, updated_at
-FROM beneficiary_details
-WHERE entity_id = $1::uuid AND party_id = $2::uuid
-  AND ($3::text IS NULL OR status = $3::text)
+SELECT d.beneficiary_id::text AS beneficiary_id, d.party_id::text AS party_id, d.label,
+       d.currency, d.account_display, d.status, d.current_revision, d.row_version,
+       d.created_at, d.updated_at,
+       -- Whether a bank file can pay it (`vault::problem_of`).
+       EXISTS (SELECT 1 FROM bank_detail_secrets s
+                WHERE s.secret_ref = d.secret_ref AND s.entity_id = d.entity_id
+                  AND s.retired_at IS NULL
+                  AND s.account_display = d.account_display) AS details_stored
+FROM beneficiary_details d
+WHERE d.entity_id = $1::uuid AND d.party_id = $2::uuid
+  AND ($3::text IS NULL OR d.status = $3::text)
 "#,
     order: "label, beneficiary_id",
 };
@@ -405,6 +490,8 @@ SELECT h.header_id::text AS header_id,
        (SELECT COALESCE(SUM(l.gross_amount), 0)::text
           FROM commercial_lines_v2 l WHERE l.header_id = h.header_id) AS lines_gross_total,
        h.memo, h.original_header_id::text AS original_header_id,
+       (SELECT o.template_id::text FROM proj_recur_occurrences o
+         WHERE o.draft_header_id = h.header_id LIMIT 1) AS recurring_template_id,
        h.row_version, h.created_at
 FROM commercial_headers_v2 h
 LEFT JOIN parties p ON p.party_id = h.party_id
@@ -1125,6 +1212,60 @@ ORDER BY l.ordinal
     ),
     order: "ordinal",
 };
+/// Recurring invoices and bills with the version in force now (the first one
+/// when none has started yet).
+pub const Q_LIST_RECURRING_TEMPLATES: ReadSql = ReadSql {
+    name: "list_recurring_templates",
+    sql: r#"
+SELECT t.template_id::text AS template_id, t.code, t.document_kind, t.generation_mode,
+       t.party_id::text AS party_id, p.display_name AS party_name, t.currency,
+       t.frequency, t.lifecycle, t.start_date::text AS start_date,
+       t.end_date::text AS end_date, t.cycles_total, t.renewal,
+       t.next_period_start::text AS next_period_start, t.generated_count,
+       t.row_version, t.created_at, v.version_no,
+       v.effective_from::text AS effective_from,
+       COALESCE(v.spec->>'kind', 'FIXED') AS amount_kind,
+       v.spec->>'amount' AS amount, v.spec->'lines' AS lines
+FROM proj_recur_templates t
+JOIN parties p ON p.party_id = t.party_id
+LEFT JOIN LATERAL (
+    SELECT x.version_no, x.effective_from, x.spec
+    FROM proj_recur_template_versions x
+    WHERE x.template_id = t.template_id
+    ORDER BY (x.effective_from <= CURRENT_DATE) DESC,
+             CASE WHEN x.effective_from <= CURRENT_DATE THEN x.effective_from END DESC,
+             x.effective_from
+    LIMIT 1) v ON TRUE
+WHERE t.entity_id = $1::uuid
+  AND ($2::text IS NULL OR t.document_kind = $2::text)
+  AND ($3::text IS NULL OR t.lifecycle = $3::text)
+  AND ($4::text IS NULL OR t.party_id IN (SELECT party_family($4::uuid)))
+  AND ($5::text IS NULL OR (t.created_at, t.template_id) < ($5::timestamptz, $6::uuid))
+ORDER BY t.created_at DESC, t.template_id DESC
+LIMIT $7
+"#,
+    order: "created_at DESC, template_id DESC",
+};
+
+pub const Q_LIST_RECURRING_OCCURRENCES: ReadSql = ReadSql {
+    name: "list_recurring_occurrences",
+    sql: r#"
+SELECT o.occurrence_id::text AS occurrence_id, o.occurrence_key, o.occurrence_index,
+       o.period_start::text AS period_start, o.period_end::text AS period_end,
+       o.state, o.template_version_no, o.expected_amount::text AS expected_amount,
+       o.currency, o.failure_reason, o.generated_at,
+       o.draft_header_id::text AS header_id, h.status AS document_status,
+       h.document_number, o.approval_id::text AS approval_id
+FROM proj_recur_occurrences o
+LEFT JOIN commercial_headers_v2 h ON h.header_id = o.draft_header_id
+WHERE o.entity_id = $1::uuid AND o.template_id = $2::uuid
+  AND ($3::text IS NULL OR o.occurrence_index < $3::int)
+ORDER BY o.occurrence_index DESC
+LIMIT $4
+"#,
+    order: "occurrence_index DESC",
+};
+
 pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
     name: "list_projects",
     sql: r#"
@@ -1254,6 +1395,27 @@ ORDER BY l.booking_date DESC, l.bank_line_id DESC
 LIMIT $5
 "#;
 
+/// The lines `banking/preview_rules` tries the rules on: the review queue's
+/// lines in its order and paging, without its per-line match lookups.
+pub const Q_PREVIEW_RULE_LINES: ReadSql = ReadSql {
+    name: "preview_rule_lines",
+    sql: r#"
+SELECT l.bank_line_id::text AS bank_line_id, l.bank_account_id::text AS bank_account_id,
+       a.display_name AS bank_account_name, l.booking_date::text AS booking_date,
+       l.amount::text AS amount,
+       CASE l.direction WHEN 'CREDIT' THEN 'IN' ELSE 'OUT' END AS direction,
+       l.currency::text AS currency, l.description, l.payee, l.reference
+FROM bank_statement_lines l
+JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id AND a.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
+  AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)
+  AND ($3::text IS NULL OR (l.booking_date, l.bank_line_id) < ($3::date, $4::uuid))
+ORDER BY l.booking_date DESC, l.bank_line_id DESC
+LIMIT $5
+"#,
+    order: "booking_date DESC, bank_line_id DESC",
+};
+
 /// B2 with the one definition of "already recorded" the command also uses.
 fn review_queue_sql() -> String {
     REVIEW_QUEUE.replace(
@@ -1334,6 +1496,57 @@ fn list_with_status_sql() -> String {
          LIMIT $9"
     )
 }
+
+/// B5 list ordered by a chosen column: `$6` bucket, `$7` to `$10` cursor, `$11`
+/// limit.
+fn sorted_documents_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+    sort.page(
+        DOC_STATUS,
+        "$6::text IS NULL OR d.display_status = $6::text",
+        "header_id",
+        7,
+    )
+}
+
+/// Claims ordered by a chosen column: `$1` to `$3` as in [`Q_LIST_CLAIMS`],
+/// `$4` to `$7` cursor, `$8` limit.
+fn sorted_claims_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+    // The list's own query up to its cursor, order and limit.
+    let (list, _) = Q_LIST_CLAIMS
+        .sql
+        .split_once("\n  AND ($4::text IS NULL")
+        .unwrap_or((Q_LIST_CLAIMS.sql, ""));
+    sort.page(list, "TRUE", "claim_id", 4)
+}
+
+/// Lines awaiting review ordered by a chosen column: `$2` bank account, `$3` to
+/// `$6` cursor, `$7` limit. The page is found first, on the plain lines, so the
+/// queue's per-line lookups run only for the lines on it.
+fn sorted_review_queue_sql(sort: &crate::api::v2::suite::sorting::Sort) -> String {
+    let page = sort.page(
+        "SELECT l.bank_line_id, l.booking_date, l.amount, l.currency, l.payee, l.description, \
+                l.reference, a.display_name AS bank_account_name \
+         FROM bank_statement_lines l \
+         JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id \
+                             AND a.entity_id = l.entity_id \
+         WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED' \
+           AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)",
+        "TRUE",
+        "bank_line_id",
+        3,
+    );
+    let queue = review_queue_sql();
+    let (line, _) = queue
+        .split_once("\n  AND ($2::text IS NULL")
+        .unwrap_or((queue.as_str(), ""));
+    format!(
+        "SELECT q.*, p.sort_group, p.sort_key, p.sort_position FROM ({page}) p \
+         CROSS JOIN LATERAL ({line} AND l.bank_line_id = p.bank_line_id) q"
+    )
+}
+
+/// The order `rows` applies outside a sorted query.
+const SORTED_ORDER: &str = "sort_position";
 
 /// B5 totals: outstanding for awaiting payment and overdue; otherwise gross
 /// (a draft's header totals are zero, so its lines' gross).
@@ -1482,17 +1695,24 @@ SELECT r.payment_id::text AS payment_id,
        CASE r.kind WHEN 'RECEIPT' THEN 'RECEIVED' ELSE 'MADE' END AS direction,
        r.accounting_date::text AS payment_date,
        r.party_id::text AS party_id, p.display_name AS party_name,
-       r.amount::text AS amount, r.currency, r.channel AS method,
+       r.amount::text AS amount, r.currency,
+       -- A payment made by hand: how it was paid and the person's own reference
+       -- (`PaymentRecord::method` and `::reference` say the same).
+       COALESCE(h.paid_by, CASE r.channel WHEN 'SANDBOX' THEN 'MANUAL'
+                                          ELSE r.channel END) AS method,
        CASE WHEN r.source_ref LIKE 'quick:%' THEN NULLIF(substr(r.source_ref, 40), '')
+            WHEN r.source_ref LIKE 'intent:%' THEN h.paid_reference
             ELSE r.source_ref END AS reference,
        r.lifecycle AS status
 FROM payment_records r
 JOIN parties p ON p.party_id = r.party_id
+LEFT JOIN payment_intents h ON h.intent_id = r.intent_id
 WHERE r.entity_id = $1::uuid
   AND r.kind IN ('RECEIPT','PAYMENT')
   AND ($2::text IS NULL OR r.kind = $2::text)
   AND ($3::text IS NULL OR r.party_id IN (SELECT party_family($3::uuid)))
-  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text)
+  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text
+       OR h.paid_reference ILIKE $4::text)
   AND ($5::text IS NULL OR (r.accounting_date, r.payment_id) < ($5::date, $6::uuid))
 ORDER BY r.accounting_date DESC, r.payment_id DESC
 LIMIT $7
@@ -1571,12 +1791,12 @@ fn uuid_text(v: Option<uuid::Uuid>) -> Option<String> {
     v.map(|u| u.to_string())
 }
 
-fn encode_cursor(parts: &[String]) -> String {
+pub(crate) fn encode_cursor(parts: &[String]) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(parts).unwrap_or_default())
 }
 
 /// Decode a cursor made by [`encode_cursor`] with exactly `n` parts.
-fn decode_cursor(raw: Option<String>, n: usize) -> Result<Option<Vec<String>>, ApiErr> {
+pub(crate) fn decode_cursor(raw: Option<String>, n: usize) -> Result<Option<Vec<String>>, ApiErr> {
     let Some(raw) = raw else { return Ok(None) };
     let bytes = URL_SAFE_NO_PAD
         .decode(raw.trim())
@@ -1825,9 +2045,16 @@ async fn preview_party_import(
     body: Bytes,
 ) -> Response {
     use crate::finance::commercial::master_data::import::{self, ImportRow, MAX_ROWS};
-    let rows: Result<Vec<ImportRow>, ApiErr> = serde_json::from_slice::<Value>(&body)
-        .map_err(|_| ApiErr::invalid_field("body", "expected_json"))
-        .and_then(|v| {
+    // Held to a command's size, so whatever can be previewed can also be sent.
+    let rows: Result<Vec<ImportRow>, ApiErr> = wire::json_body(&body, wire::MAX_BODY_BYTES)
+        .map_err(|fault| {
+            let reason = match fault {
+                wire::BodyFault::TooLarge => "body_too_large",
+                wire::BodyFault::Unreadable(_) => "expected_json",
+            };
+            ApiErr::invalid_field("body", reason)
+        })
+        .and_then(|v: Value| {
             let items = v
                 .get("rows")
                 .and_then(Value::as_array)
@@ -2001,6 +2228,12 @@ async fn preview_totals(
                         "net": m(&l.net),
                         "tax": m(&l.tax),
                         "gross": m(&l.gross),
+                        // `REVERSE_CHARGE`: the components are tax the
+                        // business assesses on itself (`self_assessed`), owed
+                        // to the tax authority and in neither `tax` nor
+                        // `gross`.
+                        "charge_basis": l.charge_basis.as_str(),
+                        "self_assessed": m(&l.self_assessed),
                         "tax_code": l.tax_code,
                         "components": l.components.iter().map(|c| json!({
                             "name": c.name,
@@ -2029,6 +2262,7 @@ async fn preview_totals(
                 "net_total": m(&calc.net_total),
                 "tax_total": m(&calc.tax_total),
                 "gross_total": m(&calc.gross_total),
+                "self_assessed_total": m(&calc.self_assessed_total),
                 "residual_net": m(&calc.residual_net),
             }))
         })
@@ -2094,6 +2328,7 @@ SELECT bank_account_id::text AS bank_account_id, party_id::text AS party_id,
        external_ref_masked, connector, posting_role,
        ledger_account_id::text AS ledger_account_id,
        clearing_account_id::text AS clearing_account_id,
+       (secret_ref IS NOT NULL) AS bank_details_stored,
        status, opened_at, closed_at, row_version
 FROM bank_accounts
 "#;
@@ -2221,8 +2456,19 @@ async fn list_claims(
             )?;
             let employee = uuid_text(r.q_uuid("employee_party_id")?);
             let limit = r.limit(50)?;
-            let after = decode_cursor(r.cursor()?, 2)?;
+            let sort = crate::api::v2::suite::sorting::chosen(
+                crate::api::v2::suite::sorting::CLAIMS,
+                r.q_string("sort")?,
+                r.q_string("direction")?,
+            )?;
             let mut params = vec![s(r.entity().to_string()), opt(lifecycle), opt(employee)];
+            if let Some(sort) = sort {
+                params.extend(sort.cursor(r.cursor()?)?);
+                params.push(DbValue::BigInt(Some(limit + 1)));
+                let items = rows(tx, &sorted_claims_sql(&sort), SORTED_ORDER, params).await?;
+                return Ok(sort.finish(items, limit, "claim_id"));
+            }
+            let after = decode_cursor(r.cursor()?, 2)?;
             params.extend(cursor_values(&after, 2));
             params.push(DbValue::BigInt(Some(limit + 1)));
             let items = rows(tx, Q_LIST_CLAIMS.sql, Q_LIST_CLAIMS.order, params).await?;
@@ -3194,6 +3440,65 @@ async fn list_projects(
     .await
 }
 
+/// `projects/list_recurring_templates` — recurring invoices, newest first, with
+/// the amount and lines of the version in force.
+async fn list_recurring_templates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let kind = one_of(r.q_string("kind")?, "kind", &["INVOICE", "BILL"])?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &["ACTIVE", "SUSPENDED", "CANCELLED", "COMPLETED"],
+            )?;
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(kind),
+                opt(lifecycle),
+                opt(party),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let q = &Q_LIST_RECURRING_TEMPLATES;
+            let items = rows(tx, q.sql, q.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "template_id"]))
+        })
+    })
+    .await
+}
+
+/// `projects/list_recurring_occurrences?template_id=` — what a recurring
+/// invoice has generated, latest period first.
+async fn list_recurring_occurrences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let template = r.q_uuid_req("template_id")?;
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 1)?;
+            let mut params = vec![s(r.entity().to_string()), s(template.to_string())];
+            params.extend(cursor_values(&after, 1));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let q = &Q_LIST_RECURRING_OCCURRENCES;
+            let items = rows(tx, q.sql, q.order, params).await?;
+            Ok(finish(items, limit, &["occurrence_index"]))
+        })
+    })
+    .await
+}
+
 /// `core/search_accounts` — chart-of-accounts picker with text and type filters
 /// (`core/accounts` has neither). Balances are not returned.
 async fn search_accounts(
@@ -3263,7 +3568,9 @@ async fn account_summaries(
     .await
 }
 
-/// `banking/review_queue` — lines awaiting review, newest first.
+/// `banking/review_queue` — lines awaiting review, newest first. Each carries
+/// `rule_suggestion` (the bank rule that wins it, or null) and
+/// `payment_suggestions` (the exported payments it could confirm, best first).
 async fn review_queue(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3274,18 +3581,271 @@ async fn review_queue(
             need_any(r, BANK_READ)?;
             let account = uuid_text(r.q_uuid("bank_account_id")?);
             let limit = r.limit(50)?;
+            let sort = crate::api::v2::suite::sorting::chosen(
+                crate::api::v2::suite::sorting::BANK_LINES,
+                r.q_string("sort")?,
+                r.q_string("direction")?,
+            )?;
+            let mut params = vec![s(r.entity().to_string()), opt(account)];
+            let mut page = if let Some(sort) = sort {
+                params.extend(sort.cursor(r.cursor()?)?);
+                params.push(DbValue::BigInt(Some(limit + 1)));
+                let items = rows(tx, &sorted_review_queue_sql(&sort), SORTED_ORDER, params).await?;
+                sort.finish(items, limit, "bank_line_id")
+            } else {
+                let after = decode_cursor(r.cursor()?, 2)?;
+                params.extend(cursor_values(&after, 2));
+                params.push(DbValue::BigInt(Some(limit + 1)));
+                let items = rows(
+                    tx,
+                    &review_queue_sql(),
+                    "booking_date DESC, bank_line_id DESC",
+                    params,
+                )
+                .await?;
+                finish(items, limit, &["booking_date", "bank_line_id"])
+            };
+            if let Some(items) = page["items"].as_array_mut() {
+                crate::finance::banking::rules::store::suggest(tx, r.entity(), items).await?;
+                crate::finance::payment_runs::confirm::suggest(tx, r.entity(), items).await?;
+            }
+            Ok(page)
+        })
+    })
+    .await
+}
+
+/// `banking/list_rules` — the workspace's bank rules, active ones first in
+/// priority order.
+async fn list_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let status = one_of(r.q_string("status")?, "status", &["ACTIVE", "ARCHIVED"])?;
+            let items = rows(
+                tx,
+                &crate::finance::banking::rules::store::list_sql(),
+                crate::finance::banking::rules::store::LIST_ORDER,
+                vec![s(r.entity().to_string()), opt(status), opt(None)],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `banking/preview_rules` — which lines awaiting review the rules match, and
+/// which rule wins each. Reads only. `rule_id` keeps the lines that rule
+/// matches; `candidate` (the body of `banking.rule.upsert`) tries a rule that
+/// is not saved, in place of `rule_id` when both are given.
+async fn preview_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let account = uuid_text(r.q_uuid("bank_account_id")?);
+            let rule = r.q_uuid("rule_id")?;
+            let candidate = r.q_json("candidate")?;
+            let limit = r.limit(100)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(account)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let lines = rows(
+                tx,
+                Q_PREVIEW_RULE_LINES.sql,
+                Q_PREVIEW_RULE_LINES.order,
+                params,
+            )
+            .await?;
+            let mut page = finish(lines, limit, &["booking_date", "bank_line_id"]);
+            crate::api::v2::suite::bank_rules::preview(tx, r.ctx, rule, candidate, &mut page)
+                .await?;
+            Ok(page)
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// payment runs
+// ---------------------------------------------------------------------------
+
+const PAYMENT_RUN_READ: &[&str] = &[
+    cap::PAYMENT_PREPARE,
+    cap::PAYMENT_APPROVE,
+    cap::PAYMENT_RELEASE,
+    cap::PAYMENT_RECORD,
+    cap::AUDIT_READ,
+];
+
+/// `payments/preview_vendor_advance` — the income tax a payment on account to a
+/// vendor would withhold under `section`: `amount` is what the vendor gets.
+async fn preview_vendor_advance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let party = r.q_uuid_req("party_id")?;
+            let section = r.q_string_req("section")?;
+            let currency = r.q_string_req("currency")?;
+            let amount = wire::money_v(&Value::String(r.q_string_req("amount")?))
+                .map_err(|e| e.field("amount"))?;
+            let date = r.q_date_req("accounting_date")?;
+            Ok(crate::finance::settlements::withholding::preview_advance(
+                tx,
+                &r.entity(),
+                &party,
+                &section,
+                &currency,
+                &date,
+                amount,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// `commercial/issued_input_credit` — what became of the tax on each line of an
+/// issued bill or debit note: claimed as credit or added to the cost, and why.
+async fn issued_input_credit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let header = r.q_uuid_req("header_id")?;
+            Ok(crate::finance::commercial::documents::input_credit::issued(
+                tx,
+                &r.entity(),
+                &header,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// `payments/list_waiting` — payments sent to a bank in a file and not recorded
+/// yet, oldest pay date first, each with the statement lines that could confirm
+/// it (`bank_lines`, best first).
+async fn list_waiting(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let account = uuid_text(r.q_uuid("bank_account_id")?);
+            let limit = r.limit(50)?;
             let after = decode_cursor(r.cursor()?, 2)?;
             let mut params = vec![s(r.entity().to_string()), opt(account)];
             params.extend(cursor_values(&after, 2));
             params.push(DbValue::BigInt(Some(limit + 1)));
             let items = rows(
                 tx,
-                &review_queue_sql(),
-                "booking_date DESC, bank_line_id DESC",
+                crate::finance::payment_runs::store::WAITING,
+                crate::finance::payment_runs::store::WAITING_ORDER,
                 params,
             )
             .await?;
-            Ok(finish(items, limit, &["booking_date", "bank_line_id"]))
+            let mut page = finish(items, limit, &["pay_date", "payment_run_line_id"]);
+            if let Some(items) = page["items"].as_array_mut() {
+                // What a statement says is the bank readers' to see.
+                if need_any(r, BANK_READ).is_ok() {
+                    crate::finance::payment_runs::confirm::suggest_lines(tx, r.entity(), items)
+                        .await?;
+                }
+            }
+            Ok(page)
+        })
+    })
+    .await
+}
+
+/// `payments/run_candidates` — approved payments in no run, grouped by pay
+/// date, bank account and currency, with totals per vendor and the reason
+/// beside each payment that cannot go in a file.
+async fn run_candidates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let items = rows(
+                tx,
+                crate::finance::payment_runs::store::CANDIDATES,
+                crate::finance::payment_runs::store::CANDIDATES_ORDER,
+                vec![
+                    s(r.entity().to_string()),
+                    opt(None),
+                    DbValue::BigInt(Some(crate::finance::payment_runs::store::MAX_CANDIDATES)),
+                ],
+            )
+            .await?;
+            let groups = crate::finance::payment_runs::store::grouped(items)?;
+            Ok(json!({ "groups": groups }))
+        })
+    })
+    .await
+}
+
+/// `payments/list_runs` — payment runs, newest first.
+async fn list_runs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["DRAFT", "EXPORTED", "CLOSED", "CANCELLED"],
+            )?;
+            let items = rows(
+                tx,
+                crate::finance::payment_runs::store::RUNS,
+                crate::finance::payment_runs::store::RUNS_ORDER,
+                vec![s(r.entity().to_string()), opt(status), opt(None)],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `payments/get_run` — one run with its lines and totals per vendor. Account
+/// numbers are the masked displays only.
+async fn get_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let id = r.q_uuid_req("run_id")?;
+            Ok(crate::finance::payment_runs::store::shown(tx, r.entity(), id).await?)
         })
     })
     .await
@@ -3316,7 +3876,11 @@ async fn list_with_status(
             let party = uuid_text(r.q_uuid("party_id")?);
             let pattern = like(r.q_string("q")?);
             let limit = r.limit(50)?;
-            let after = decode_cursor(r.cursor()?, 2)?;
+            let sort = crate::api::v2::suite::sorting::chosen(
+                crate::api::v2::suite::sorting::DOCUMENTS,
+                r.q_string("sort")?,
+                r.q_string("direction")?,
+            )?;
             let today = workspace_today(r, tx).await?;
             let mut params = vec![
                 s(r.entity().to_string()),
@@ -3326,6 +3890,13 @@ async fn list_with_status(
                 s(today),
                 opt(bucket),
             ];
+            if let Some(sort) = sort {
+                params.extend(sort.cursor(r.cursor()?)?);
+                params.push(DbValue::BigInt(Some(limit + 1)));
+                let items = rows(tx, &sorted_documents_sql(&sort), SORTED_ORDER, params).await?;
+                return Ok(sort.finish(items, limit, "header_id"));
+            }
+            let after = decode_cursor(r.cursor()?, 2)?;
             params.extend(cursor_values(&after, 2));
             params.push(DbValue::BigInt(Some(limit + 1)));
             let items = rows(
@@ -3377,6 +3948,136 @@ fn months_param(raw: Option<i64>) -> Result<i64, ApiErr> {
         months @ 1..=24 => Ok(months),
         _ => Err(ApiErr::invalid_field("months", "range_1_24")),
     }
+}
+
+/// `reporting/cash_flow?start&end` — the cash-flow statement of the entity's
+/// primary book, by the indirect method.
+async fn cash_flow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let period = crate::finance::reporting::cash_flow::Period {
+                start: r.q_date_req("start")?.naive(),
+                end: r.q_date_req("end")?.naive(),
+            };
+            Ok(crate::finance::reporting::cash_flow::read(tx, r.entity(), period).await?)
+        })
+    })
+    .await
+}
+
+/// `reporting/list_budgets` — the entity's budgets, newest year first, each with
+/// its latest revision's totals.
+async fn list_budgets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let items = rows(
+                tx,
+                crate::finance::reporting::budgets::store::BUDGETS,
+                crate::finance::reporting::budgets::store::BUDGETS_ORDER,
+                vec![s(r.entity().to_string()), opt(None)],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `reporting/get_budget` — one revision of a budget (the latest unless
+/// `revision` says another) as a grid of accounts and periods.
+async fn get_budget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let budget = r.q_uuid_req("budget_id")?;
+            let revision = r.q_i64("revision")?;
+            Ok(
+                crate::finance::reporting::budgets::service::get(tx, r.entity(), budget, revision)
+                    .await?,
+            )
+        })
+    })
+    .await
+}
+
+/// `reporting/budget_vs_actual` — a budget against the books, by account and
+/// period. `from_period` and `to_period` count the year's periods from 1.
+async fn budget_vs_actual(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            Ok(crate::finance::reporting::budgets::service::against_actual(
+                tx,
+                r.entity(),
+                r.q_uuid_req("budget_id")?,
+                r.q_i64("revision")?,
+                r.q_i64("from_period")?,
+                r.q_i64("to_period")?,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// `reporting/budget_prefill` — the prior fiscal year's income and spending as a
+/// first draft for `fiscal_year_id`, raised by `uplift` percent when given.
+async fn budget_prefill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let uplift = match r.q_string("uplift")? {
+                Some(raw) => wire::dec_v(&Value::String(raw)).map_err(|e| e.field("uplift"))?,
+                None => rust_decimal::Decimal::ZERO,
+            };
+            Ok(crate::finance::reporting::budgets::service::prefill(
+                tx,
+                r.entity(),
+                r.q_uuid_req("fiscal_year_id")?,
+                uplift,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// `reporting/list_cash_classes` — each balance-sheet account with the part of
+/// the cash-flow statement it belongs to, and why.
+async fn list_cash_classes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            Ok(crate::finance::reporting::cash_flow::list_classes(tx, r.entity()).await?)
+        })
+    })
+    .await
 }
 
 /// `reporting/cash_flow_monthly`.
@@ -3584,8 +4285,11 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_INVOICE_FULFILMENT,
         &Q_INVOICE_FULFILMENT_LINES,
         &Q_LIST_PROJECTS,
+        &Q_LIST_RECURRING_TEMPLATES,
+        &Q_LIST_RECURRING_OCCURRENCES,
         &Q_SEARCH_ACCOUNTS,
         &Q_ACCOUNT_SUMMARIES,
+        &Q_PREVIEW_RULE_LINES,
         &Q_SEARCH_CONTACTS,
         &Q_SEARCH_RECORD_ACCOUNTS,
         &Q_CASH_FLOW_MONTHLY,
@@ -3611,6 +4315,71 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             list_with_status_sql(),
             "created_at DESC, header_id DESC",
         ),
+        (
+            "list_rules",
+            crate::finance::banking::rules::store::list_sql(),
+            crate::finance::banking::rules::store::LIST_ORDER,
+        ),
+        (
+            "run_candidates",
+            crate::finance::payment_runs::store::CANDIDATES.to_string(),
+            crate::finance::payment_runs::store::CANDIDATES_ORDER,
+        ),
+        (
+            "list_runs",
+            crate::finance::payment_runs::store::RUNS.to_string(),
+            crate::finance::payment_runs::store::RUNS_ORDER,
+        ),
+        (
+            "list_budgets",
+            crate::finance::reporting::budgets::store::BUDGETS.to_string(),
+            crate::finance::reporting::budgets::store::BUDGETS_ORDER,
+        ),
+        (
+            "budget_revisions",
+            crate::finance::reporting::budgets::store::REVISIONS.to_string(),
+            "revision DESC",
+        ),
+        (
+            "budget_lines",
+            crate::finance::reporting::budgets::store::LINES.to_string(),
+            "account_id, period_id",
+        ),
+        (
+            "budget_year",
+            crate::finance::reporting::budgets::store::YEAR.to_string(),
+            "seq",
+        ),
+        (
+            "budget_actuals",
+            crate::finance::reporting::budgets::store::ACTUALS.to_string(),
+            "account_id, period_id",
+        ),
+        (
+            "cash_flow_accounts",
+            crate::finance::reporting::cash_flow::ACCOUNTS.to_string(),
+            "account_number, account_id",
+        ),
+        (
+            "issued_input_credit",
+            crate::finance::commercial::documents::input_credit::ISSUED.to_string(),
+            "ordinal, line_id",
+        ),
+        (
+            "list_waiting",
+            crate::finance::payment_runs::store::WAITING.to_string(),
+            crate::finance::payment_runs::store::WAITING_ORDER,
+        ),
+        (
+            "list_waiting_lines",
+            crate::finance::payment_runs::confirm::WAITING_LINES.to_string(),
+            "booking_date, bank_line_id",
+        ),
+        (
+            "get_run_lines",
+            crate::finance::payment_runs::store::LINES.to_string(),
+            crate::finance::payment_runs::store::LINES_ORDER,
+        ),
         ("status_totals", status_totals_sql(), "currency, bucket"),
         (
             "search_records_documents",
@@ -3619,6 +4388,32 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         ),
     ] {
         out.push((name.into(), sql, order.into()));
+    }
+    use crate::api::v2::suite::sorting::{Sort, BANK_LINES, CLAIMS, DOCUMENTS};
+    type SortedSql = fn(&Sort) -> String;
+    for (list, columns, sql) in [
+        (
+            "list_with_status",
+            DOCUMENTS,
+            sorted_documents_sql as SortedSql,
+        ),
+        ("list_claims", CLAIMS, sorted_claims_sql as SortedSql),
+        (
+            "review_queue",
+            BANK_LINES,
+            sorted_review_queue_sql as SortedSql,
+        ),
+    ] {
+        for column in columns {
+            for descending in [false, true] {
+                let direction = if descending { "desc" } else { "asc" };
+                out.push((
+                    format!("{list}:{}:{direction}", column.name),
+                    sql(&Sort { column, descending }),
+                    SORTED_ORDER.into(),
+                ));
+            }
+        }
     }
     out.push((
         "list_accounts".into(),
@@ -3758,6 +4553,14 @@ pub fn router() -> Router<AppState> {
             get(list_projects),
         )
         .route(
+            "/api/v2/finance/reads/projects/list_recurring_templates",
+            get(list_recurring_templates),
+        )
+        .route(
+            "/api/v2/finance/reads/projects/list_recurring_occurrences",
+            get(list_recurring_occurrences),
+        )
+        .route(
             "/api/v2/finance/reads/core/search_accounts",
             get(search_accounts),
         )
@@ -3769,6 +4572,29 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/banking/review_queue",
             get(review_queue),
         )
+        .route("/api/v2/finance/reads/banking/list_rules", get(list_rules))
+        .route(
+            "/api/v2/finance/reads/banking/preview_rules",
+            get(preview_rules),
+        )
+        .route(
+            "/api/v2/finance/reads/payments/run_candidates",
+            get(run_candidates),
+        )
+        .route("/api/v2/finance/reads/payments/list_runs", get(list_runs))
+        .route("/api/v2/finance/reads/payments/get_run", get(get_run))
+        .route(
+            "/api/v2/finance/reads/payments/preview_vendor_advance",
+            get(preview_vendor_advance),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/issued_input_credit",
+            get(issued_input_credit),
+        )
+        .route(
+            "/api/v2/finance/reads/payments/list_waiting",
+            get(list_waiting),
+        )
         .route(
             "/api/v2/finance/reads/commercial/list_with_status",
             get(list_with_status),
@@ -3776,6 +4602,27 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/commercial/status_totals",
             get(status_totals),
+        )
+        .route("/api/v2/finance/reads/reporting/cash_flow", get(cash_flow))
+        .route(
+            "/api/v2/finance/reads/reporting/list_budgets",
+            get(list_budgets),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/get_budget",
+            get(get_budget),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/budget_vs_actual",
+            get(budget_vs_actual),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/budget_prefill",
+            get(budget_prefill),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/list_cash_classes",
+            get(list_cash_classes),
         )
         .route(
             "/api/v2/finance/reads/reporting/cash_flow_monthly",

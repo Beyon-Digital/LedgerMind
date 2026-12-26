@@ -8,7 +8,6 @@ export {
   MoneyText,
   NIcon,
   NText,
-  NSwitch,
   SearchField,
   Segmented,
   Skeleton,
@@ -85,6 +84,14 @@ export {
   useReducedMotion,
 } from "./motion";
 export type { PressableScaleProps, SpringName } from "./motion";
+export {
+  Beside,
+  FieldNameProvider,
+  TARGET,
+  slopFor,
+  useFieldName,
+  useLargeText,
+} from "./access";
 export { SuccessMark } from "./success-mark";
 export type { SuccessMarkProps } from "./success-mark";
 export { CompletionHero } from "./completion-hero";
@@ -105,3 +112,4 @@ export { AreaFill, AreaTile, LedgerIcon } from "./ledger-icon";
 export { MonthBars, ProgressRing, SplitBar } from "./charts";
 export type { MonthBar, SplitSegment, SplitTone } from "./charts";
 export * from "./native";
+export * from "./primitives";

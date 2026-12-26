@@ -27,6 +27,7 @@ use super::{
     bind_profile, member_status, sql, token_hash, Workspace, WorkspaceError, OWNER_SCOPES,
 };
 use crate::db::DbRegistry;
+use crate::finance::authorization::roles::BASE_OF_CHOSEN;
 use crate::finance::identity::{self, directory, EntityStatus};
 
 /// Roles an owner may hand out. `SYSTEM_ADMIN` is a platform role.
@@ -66,9 +67,14 @@ pub fn default_scopes(role: &str) -> Vec<String> {
             "media:write",
             "workspace:read",
         ],
+        // An accountant drafts invoices and bills (`ledger:write`) and saves
+        // tax drafts (`tax:write`); without them the role's own capabilities
+        // are filtered out and it can only read.
         "CA_PARTNER" => &[
             "ledger:read",
+            "ledger:write",
             "tax:read",
+            "tax:write",
             "media:read",
             "media:write",
             "workspace:read",
@@ -112,7 +118,66 @@ fn resolve_scopes(
     Ok(out)
 }
 
-async fn audit(
+/// What an owner hands out: a built-in role, or one the workspace defined.
+#[derive(Debug, Clone)]
+pub enum Access {
+    BuiltIn {
+        role: String,
+        /// `None`: the role's own defaults.
+        scopes: Option<Vec<String>>,
+    },
+    Custom(Uuid),
+}
+
+/// The three columns an [`Access`] is stored as, and what the log calls it.
+pub(crate) struct Grant {
+    pub role: String,
+    pub scopes: Vec<String>,
+    pub custom_role_id: Option<Uuid>,
+    pub name: String,
+    /// What a custom role gives and the scopes it adds; empty for a built-in one.
+    pub capabilities: Vec<String>,
+    pub extra_scopes: Vec<String>,
+}
+
+impl Access {
+    /// Judge it in the transaction that will store it. A custom role is locked
+    /// against change until that transaction ends.
+    pub(crate) async fn grant(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        tenant_id: Uuid,
+        actor_scopes: &[String],
+    ) -> Result<Grant, WorkspaceError> {
+        match self {
+            Access::BuiltIn { role, scopes } => {
+                check_role(role)?;
+                Ok(Grant {
+                    scopes: resolve_scopes(role, scopes.clone(), actor_scopes)?,
+                    role: role.clone(),
+                    custom_role_id: None,
+                    name: role.clone(),
+                    capabilities: Vec::new(),
+                    extra_scopes: Vec::new(),
+                })
+            }
+            Access::Custom(id) => {
+                let role = crate::enterprise::roles::shared(tx, tenant_id, *id).await?;
+                let scopes = resolve_scopes(BASE_OF_CHOSEN, Some(role.scopes()), actor_scopes)?;
+                Ok(Grant {
+                    role: BASE_OF_CHOSEN.to_string(),
+                    scopes,
+                    custom_role_id: Some(role.id),
+                    name: role.name,
+                    capabilities: role.capabilities,
+                    extra_scopes: role.extra_scopes,
+                })
+            }
+        }
+    }
+}
+
+pub(crate) async fn audit(
     tx: &sea_orm::DatabaseTransaction,
     tenant_id: Uuid,
     actor: Option<Uuid>,
@@ -136,7 +201,7 @@ async fn audit(
     Ok(())
 }
 
-async fn rows_json(
+pub(crate) async fn rows_json(
     conn: &impl ConnectionTrait,
     query: &str,
     values: Vec<sea_orm::Value>,
@@ -172,8 +237,32 @@ pub async fn create_link(
     note: Option<String>,
     ttl_hours: Option<i64>,
 ) -> Result<CreatedLink, WorkspaceError> {
-    check_role(role)?;
-    let scopes = resolve_scopes(role, scopes, actor_scopes)?;
+    let access = Access::BuiltIn {
+        role: role.to_string(),
+        scopes,
+    };
+    invite(
+        registry,
+        tenant_id,
+        actor,
+        actor_scopes,
+        &access,
+        note,
+        ttl_hours,
+    )
+    .await
+}
+
+/// Create a link that gives `access` to whoever opens it first.
+pub async fn invite(
+    registry: &DbRegistry,
+    tenant_id: Uuid,
+    actor: Uuid,
+    actor_scopes: &[String],
+    access: &Access,
+    note: Option<String>,
+    ttl_hours: Option<i64>,
+) -> Result<CreatedLink, WorkspaceError> {
     let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
     if note
         .as_ref()
@@ -191,6 +280,7 @@ pub async fn create_link(
     let id = Uuid::new_v4();
 
     let tx = registry.catalog.begin().await?;
+    let grant = access.grant(&tx, tenant_id, actor_scopes).await?;
     let open = tx
         .query_one(sql(
             "SELECT count(*)::bigint AS n FROM global_catalog.workspace_invite_links \
@@ -209,17 +299,19 @@ pub async fn create_link(
     }
     tx.execute(sql(
         "INSERT INTO global_catalog.workspace_invite_links \
-         (id, tenant_id, token_hash, assigned_role, granted_scopes, note, created_by, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + make_interval(hours => $8::int))",
+         (id, tenant_id, token_hash, assigned_role, granted_scopes, note, created_by, expires_at, \
+          custom_role_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + make_interval(hours => $8::int), $9)",
         vec![
             id.into(),
             tenant_id.into(),
             token_hash(&token).into(),
-            role.into(),
-            scopes.clone().into(),
+            grant.role.clone().into(),
+            grant.scopes.clone().into(),
             note.clone().into(),
             actor.into(),
             (ttl as i32).into(),
+            grant.custom_role_id.into(),
         ],
     ))
     .await?;
@@ -229,12 +321,15 @@ pub async fn create_link(
         Some(actor),
         None,
         "INVITE_CREATED",
-        json!({ "link_id": id.to_string(), "role": role, "scopes": scopes, "ttl_hours": ttl }),
+        json!({
+            "link_id": id.to_string(), "role": grant.name, "scopes": grant.scopes, "ttl_hours": ttl
+        }),
     )
     .await?;
     let link = rows_json(
         &tx,
-        "SELECT id::text AS id, assigned_role AS role, granted_scopes, note, created_at, expires_at \
+        "SELECT id::text AS id, assigned_role AS role, custom_role_id::text AS custom_role_id, \
+                granted_scopes, note, created_at, expires_at \
          FROM global_catalog.workspace_invite_links WHERE id = $1",
         vec![id.into()],
     )
@@ -253,8 +348,8 @@ pub async fn list_links(
 ) -> Result<Vec<Value>, WorkspaceError> {
     rows_json(
         &registry.catalog,
-        "SELECT id::text AS id, assigned_role AS role, granted_scopes, note, created_at, \
-                expires_at, accepted_at, revoked_at, \
+        "SELECT id::text AS id, assigned_role AS role, custom_role_id::text AS custom_role_id, \
+                granted_scopes, note, created_at, expires_at, accepted_at, revoked_at, \
                 CASE WHEN accepted_at IS NOT NULL THEN 'ACCEPTED' \
                      WHEN revoked_at IS NOT NULL THEN 'REVOKED' \
                      WHEN expires_at <= NOW() THEN 'EXPIRED' \
@@ -309,7 +404,7 @@ pub(crate) async fn accept_link(
     let tx = registry.catalog.begin().await?;
     let Some(row) = tx
         .query_one(sql(
-            "SELECT id, tenant_id, assigned_role, granted_scopes, \
+            "SELECT id, tenant_id, assigned_role, granted_scopes, custom_role_id, \
                     (expires_at <= NOW()) AS expired, (accepted_at IS NOT NULL) AS accepted, \
                     (revoked_at IS NOT NULL) AS revoked \
              FROM global_catalog.workspace_invite_links WHERE token_hash = $1 FOR UPDATE",
@@ -322,7 +417,8 @@ pub(crate) async fn accept_link(
     let link_id: Uuid = row.try_get("", "id")?;
     let tenant_id: Uuid = row.try_get("", "tenant_id")?;
     let role: String = row.try_get("", "assigned_role")?;
-    let scopes: Vec<String> = row.try_get("", "granted_scopes")?;
+    let mut scopes: Vec<String> = row.try_get("", "granted_scopes")?;
+    let custom_role_id: Option<Uuid> = row.try_get("", "custom_role_id")?;
     if row.try_get::<bool>("", "expired")?
         || row.try_get::<bool>("", "accepted")?
         || row.try_get::<bool>("", "revoked")?
@@ -332,6 +428,13 @@ pub(crate) async fn accept_link(
     // Defence in depth: a stored row can only be made by `create_link`, but the
     // table check is the last line, so re-validate before granting anything.
     check_role(&role)?;
+    if let Some(id) = custom_role_id {
+        // As the role is now; one that was archived since opens nothing.
+        scopes = crate::enterprise::roles::shared(&tx, tenant_id, id)
+            .await
+            .map_err(|_| WorkspaceError::Forbidden)?
+            .scopes();
+    }
     bind_profile(&tx, identity_id, issuer).await?;
 
     let entity = identity::entity_by_tenant(registry, tenant_id)
@@ -380,6 +483,7 @@ pub(crate) async fn accept_link(
         .execute(sql(
             "UPDATE global_catalog.entity_memberships \
                 SET status = 'ACTIVE', role = $3::global_catalog.user_role, granted_scopes = $4, \
+                    firm_id = NULL, custom_role_id = NULL, \
                     authorization_version = authorization_version + 1, version = version + 1, \
                     tenant_assignment_id = (SELECT id FROM global_catalog.tenant_assignments \
                                              WHERE user_id = $2 AND tenant_id = $5), \
@@ -399,6 +503,18 @@ pub(crate) async fn accept_link(
             .await
             .map_err(|_| WorkspaceError::Storage)?;
     }
+    if custom_role_id.is_some() {
+        tx.execute(sql(
+            "UPDATE global_catalog.entity_memberships SET custom_role_id = $3 \
+             WHERE entity_id = $1 AND user_id = $2",
+            vec![
+                entity.entity_id.into(),
+                identity_id.into(),
+                custom_role_id.into(),
+            ],
+        ))
+        .await?;
+    }
     tx.execute(sql(
         "UPDATE global_catalog.workspace_invite_links SET accepted_by = $2, accepted_at = NOW() \
          WHERE id = $1",
@@ -411,9 +527,15 @@ pub(crate) async fn accept_link(
         Some(identity_id),
         Some(identity_id),
         "INVITE_ACCEPTED",
-        json!({ "link_id": link_id.to_string(), "role": role, "scopes": scopes }),
+        json!({
+            "link_id": link_id.to_string(), "role": role, "scopes": scopes,
+            "custom_role_id": custom_role_id.map(|id| id.to_string()),
+        }),
     )
     .await?;
+    if role == "COMPANY_OWNER" && custom_role_id.is_none() {
+        crate::firms::pass_ownership(&tx, tenant_id).await?;
+    }
     tx.commit().await?;
     member_status(registry, identity_id, tenant_id)
         .await
@@ -425,7 +547,8 @@ pub(crate) async fn accept_link(
 // ---------------------------------------------------------------------------
 
 /// Active human members of the entity. `label` is the note the owner put on the
-/// link the person joined through, the only name LedgerMind can offer.
+/// link the person joined through, the only name LedgerMind can offer;
+/// `firm_name` is the firm a person is here through, if they are.
 pub async fn list_members(
     registry: &DbRegistry,
     tenant_id: Uuid,
@@ -435,8 +558,12 @@ pub async fn list_members(
     let mut items = rows_json(
         &registry.catalog,
         "SELECT m.id::text AS membership_id, m.user_id::text AS user_id, m.role::text AS role, \
+                m.custom_role_id::text AS custom_role_id, \
+                (SELECT r.name FROM global_catalog.workspace_roles r \
+                  WHERE r.id = m.custom_role_id) AS custom_role_name, \
                 m.granted_scopes, m.status::text AS status, m.version, m.authorization_version, \
-                m.created_at, \
+                m.created_at, m.firm_id::text AS firm_id, \
+                (SELECT f.name FROM global_catalog.firms f WHERE f.id = m.firm_id) AS firm_name, \
                 (SELECT l.note FROM global_catalog.workspace_invite_links l \
                   WHERE l.tenant_id = $2 AND l.accepted_by = m.user_id \
                   ORDER BY l.accepted_at DESC LIMIT 1) AS label \
@@ -520,21 +647,56 @@ pub async fn change_role(
     role: &str,
     scopes: Option<Vec<String>>,
 ) -> Result<(), WorkspaceError> {
-    check_role(role)?;
-    let scopes = resolve_scopes(role, scopes, actor_scopes)?;
+    let access = Access::BuiltIn {
+        role: role.to_string(),
+        scopes,
+    };
+    change_access(
+        registry,
+        tenant_id,
+        entity_id,
+        actor,
+        actor_scopes,
+        membership_id,
+        expected_version,
+        &access,
+    )
+    .await
+}
+
+/// Give a member different access.
+#[allow(clippy::too_many_arguments)]
+pub async fn change_access(
+    registry: &DbRegistry,
+    tenant_id: Uuid,
+    entity_id: Uuid,
+    actor: Uuid,
+    actor_scopes: &[String],
+    membership_id: Uuid,
+    expected_version: i32,
+    access: &Access,
+) -> Result<(), WorkspaceError> {
     let tx = registry.catalog.begin().await?;
+    // The role before the member, the order every path that takes both uses.
+    let grant = access.grant(&tx, tenant_id, actor_scopes).await?;
     let (user, current_role) =
         locked_member(&tx, entity_id, membership_id, expected_version).await?;
-    if current_role == "COMPANY_OWNER" && role != "COMPANY_OWNER" {
+    crate::firms::ensure_within_ceiling(&tx, tenant_id, membership_id, &grant).await?;
+    if current_role == "COMPANY_OWNER" && grant.role != "COMPANY_OWNER" {
         ensure_other_owner(&tx, entity_id, membership_id).await?;
     }
     tx.execute(sql(
         "UPDATE global_catalog.entity_memberships \
-            SET role = $2::global_catalog.user_role, granted_scopes = $3, \
+            SET role = $2::global_catalog.user_role, granted_scopes = $3, custom_role_id = $4, \
                 authorization_version = authorization_version + 1, version = version + 1, \
                 updated_at = NOW() \
           WHERE id = $1",
-        vec![membership_id.into(), role.into(), scopes.clone().into()],
+        vec![
+            membership_id.into(),
+            grant.role.clone().into(),
+            grant.scopes.clone().into(),
+            grant.custom_role_id.into(),
+        ],
     ))
     .await?;
     tx.execute(sql(
@@ -544,8 +706,8 @@ pub async fn change_role(
         vec![
             user.into(),
             tenant_id.into(),
-            role.into(),
-            scopes.clone().into(),
+            grant.role.clone().into(),
+            grant.scopes.clone().into(),
         ],
     ))
     .await?;
@@ -555,9 +717,15 @@ pub async fn change_role(
         Some(actor),
         Some(user),
         "MEMBER_ROLE_CHANGED",
-        json!({ "from": current_role, "to": role, "scopes": scopes }),
+        json!({
+            "from": current_role, "to": grant.name, "scopes": grant.scopes,
+            "custom_role_id": grant.custom_role_id.map(|id| id.to_string()),
+        }),
     )
     .await?;
+    if grant.role == "COMPANY_OWNER" {
+        crate::firms::pass_ownership(&tx, tenant_id).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -640,6 +808,27 @@ mod tests {
         }
         // Read-only roles cannot write the ledger.
         assert!(!default_scopes("EXTERNAL_AUDITOR").contains(&"ledger:write".to_string()));
+    }
+
+    /// A role's default scopes must not cancel what the role exists to do.
+    #[test]
+    fn an_accountant_can_draft_and_save_tax_work_by_default() {
+        use crate::finance::authorization::roles::{capabilities_for, capability};
+        let scopes = default_scopes("CA_PARTNER");
+        let granted = capabilities_for("CA_PARTNER", &scopes);
+        for needed in [capability::INVOICE_DRAFT, capability::BILL_DRAFT] {
+            assert!(granted.iter().any(|c| c == needed), "missing {needed}");
+        }
+        assert!(scopes.contains(&"tax:write".to_string()));
+        // Still no approval, payment or period rights.
+        for denied in [
+            capability::PAYMENT_RELEASE,
+            capability::BILL_APPROVE,
+            capability::JOURNAL_POST,
+            capability::PERIOD_CLOSE,
+        ] {
+            assert!(!granted.iter().any(|c| c == denied), "unexpected {denied}");
+        }
     }
 
     #[test]

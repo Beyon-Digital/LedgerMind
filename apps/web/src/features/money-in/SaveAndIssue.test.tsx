@@ -30,8 +30,9 @@ function world(extra: (call: Call) => Response | undefined = () => undefined) {
 }
 
 async function fill(user: ReturnType<typeof userEvent.setup>) {
-  await user.selectOptions(await screen.findByRole("combobox", { name: /Customer/ }), "c1");
-  await user.type(screen.getByLabelText(/Line 1/), "Design");
+  await user.click(await screen.findByRole("combobox", { name: /Customer/ }));
+  await user.click(await screen.findByRole("option", { name: "Orbit Traders" }));
+  await user.type(screen.getByLabelText(/^Description/), "Design");
   await user.type(screen.getByLabelText(/Unit price/), "10.5000");
 }
 
@@ -62,16 +63,14 @@ describe("new invoice", () => {
     let refuse = true;
     const server = world((call) =>
       call.name === "commercial.document.issue" && refuse
-        ? receipt("FAILED", { error_reason: "tax_unresolved:1" })
+        ? receipt("FAILED", { error_reason: "book_unavailable" })
         : undefined,
     );
     const user = userEvent.setup();
     mount(<InvoiceNewPage tenant={TENANT} />);
     await fill(user);
     await saveAndIssue(user);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Saved as a draft, not issued. Line 1 needs a tax code",
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Saved as a draft, not issued.");
     expect(screen.getByRole("button", { name: "Open the draft" })).toBeVisible();
     refuse = false;
     await saveAndIssue(user);
@@ -80,6 +79,20 @@ describe("new invoice", () => {
     const issues = server.commands("commercial.document.issue");
     // A recorded refusal is judged afresh.
     expect(issues[0]!.body!.idempotency_key).not.toBe(issues[1]!.body!.idempotency_key);
+  });
+
+  it("opens the review, where tax is chosen, when only a line's tax is missing", async () => {
+    const server = world((call) =>
+      call.name === "commercial.document.issue"
+        ? receipt("FAILED", { error_reason: "tax_unresolved:1" })
+        : undefined,
+    );
+    const user = userEvent.setup();
+    mount(<InvoiceNewPage tenant={TENANT} />);
+    await fill(user);
+    await saveAndIssue(user);
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/invoices/h1/review"));
+    expect(server.commands("commercial.document.draft")).toHaveLength(1);
   });
 
   it("saves a draft and goes to the list, and drafts a quote with the same form", async () => {
@@ -95,5 +108,34 @@ describe("new invoice", () => {
       lines: [{ unit_price: "10.5000" }],
     });
     expect(server.commands("commercial.document.issue")).toHaveLength(0);
+  });
+
+  it("says what is missing by its field and sends nothing", async () => {
+    const server = world();
+    const user = userEvent.setup();
+    mount(<InvoiceNewPage tenant={TENANT} />);
+    await user.click(await screen.findByRole("button", { name: "Save and issue" }));
+    expect(screen.getByRole("combobox", { name: /Customer/ })).toHaveAccessibleDescription(
+      "Choose a customer.",
+    );
+    expect(screen.getByLabelText(/^Description/)).toHaveAccessibleDescription(
+      "Enter a description.",
+    );
+    expect(screen.getByLabelText(/^Unit price/)).toHaveAccessibleDescription("Enter a unit price.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.commands()).toHaveLength(0);
+  });
+
+  it("does not save a due date it could not read", async () => {
+    const server = world();
+    const user = userEvent.setup();
+    mount(<InvoiceNewPage tenant={TENANT} />);
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "More details" }));
+    const due = () => screen.getByRole("textbox", { name: /Due date/ });
+    await user.type(due(), "soon");
+    await user.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(due()).toHaveAccessibleDescription(/Enter a date/);
+    expect(server.commands()).toHaveLength(0);
   });
 });

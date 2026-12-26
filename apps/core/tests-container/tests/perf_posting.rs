@@ -511,8 +511,8 @@ async fn measured_bulk_queries() {
 
         counts.push((s.key, m.statements, m.db_ms, m.wall_ms));
         eprintln!(
-            "  post {:>5}: lines={:3} accounts={:3} dims={} -> {} stmts, {} db_ms, {} wall_ms",
-            s.key, s.lines, s.accounts, s.dims, m.statements, m.db_ms, m.wall_ms
+            "  post {:>5}: lines={:3} dims={} -> {} stmts, {} db_ms, {} wall_ms",
+            s.key, s.lines, s.dims, m.statements, m.db_ms, m.wall_ms
         );
     }
 
@@ -800,7 +800,7 @@ async fn canonical_reads_measured() {
         page_counts.push(s.statements);
         seen_rows += page.rows.len();
         eprintln!(
-            "  account_ledger_page {hot_account}: {} stmts, {} db_ms, {} rows",
+            "  account_ledger_page: {} stmts, {} db_ms, {} rows",
             s.statements,
             s.db_millis(),
             page.rows.len()

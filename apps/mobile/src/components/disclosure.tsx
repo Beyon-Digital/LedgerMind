@@ -22,13 +22,12 @@ export function Disclosure({
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ expanded: open }}
-        hitSlop={8}
         onPress={() => setOpen((v) => !v)}
         style={{
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
-          minHeight: 32,
+          minHeight: 44,
         }}
       >
         <NIcon

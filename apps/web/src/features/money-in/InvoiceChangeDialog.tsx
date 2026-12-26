@@ -22,6 +22,7 @@ import {
 } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
+import { useAttempt } from "../../lib/attempt";
 import { invalidateMoneyInWrites } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import type { DocumentHeader } from "./api";
@@ -95,11 +96,12 @@ export function InvoiceChangeDialog({
 
   const refresh = () => invalidateMoneyInWrites(queryClient, tenant);
 
+  const attempt = useAttempt("invoice.change");
   const change = useMutation({
     mutationFn: async (): Promise<Done | "replaced"> => {
       const input = { reason: trimmed, accounting_date: date };
       if (kind === "void") {
-        await voidInvoice(target, input);
+        await attempt.hold([kind, target, input], (key) => voidInvoice(target, input, key));
         return {
           message: `Invoice ${ref} is voided.`,
           href: null,
@@ -107,7 +109,9 @@ export function InvoiceChangeDialog({
         };
       }
       if (kind === "credit") {
-        const out = await creditInvoice(target, input);
+        const out = await attempt.hold([kind, target, input], (key) =>
+          creditInvoice(target, input, key),
+        );
         return {
           message: `Credit note${out.document_number ? ` ${out.document_number}` : ""} issued for invoice ${ref}.`,
           href: out.correction_header_id
@@ -116,7 +120,9 @@ export function InvoiceChangeDialog({
           hrefLabel: "View credit note",
         };
       }
-      const out = await cancelAndReplaceInvoice(target, input);
+      const out = await attempt.hold([kind, target, input], (key) =>
+        cancelAndReplaceInvoice(target, input, key),
+      );
       if (out.replacement_header_id) {
         // The replacement is issued in the same command: open it, not an editor.
         await refresh();

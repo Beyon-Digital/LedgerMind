@@ -580,7 +580,8 @@ pub fn committed(exec: &Execution) -> serde_json::Value {
     let receipt = match exec {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
-    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    let came_to = (receipt.state.as_str(), receipt.error_code.as_deref());
+    assert_eq!(came_to, ("SUCCEEDED", None));
     receipt.result.clone().expect("result json")
 }
 
@@ -914,6 +915,7 @@ async fn stage_and_drive(
             parser_name: "csv".into(),
             parser_version: 1,
             mapping: csv_mapping(),
+            review: false,
         },
         None,
         None,

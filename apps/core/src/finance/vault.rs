@@ -12,7 +12,11 @@
 //! * The ciphertext is bound to `(entity_id, secret_ref)` as associated data, so
 //!   a row copied to another entity or reference fails authentication.
 //! * Nothing here logs plaintext. There is deliberately no route that reveals a
-//!   stored number; [`open`] exists for the future payment-file writer.
+//!   stored number; [`opened`] exists for the payment-file writer
+//!   (`finance::payment_runs`) and for preparing a payment, which keeps only the
+//!   name the file will state.
+//! * The masked display on a payee is always the one sealed with the number: see
+//!   [`problem_of`], asked when a payee is saved and each time money moves.
 //! * The capability report marks the store operation unavailable, with a reason
 //!   (`vault_not_configured` or `vault_key_invalid`), unless the key is usable;
 //!   with no usable key, storing fails closed with `FEATURE_UNAVAILABLE`.
@@ -121,6 +125,13 @@ pub fn readiness_from(raw: Option<&str>) -> VaultReadiness {
             Err(_) => VaultReadiness::KeyInvalid,
         },
     }
+}
+
+/// The operations that cannot work without a usable vault key: the capability
+/// report says so before a person tries.
+pub fn needs_key(operation: &str) -> bool {
+    use crate::finance::payment_runs::{OP_DOWNLOAD, OP_EXPORT, OP_STORE_DETAILS};
+    [STORE_OPERATION, OP_STORE_DETAILS, OP_EXPORT, OP_DOWNLOAD].contains(&operation)
 }
 
 /// Readiness from the process environment.
@@ -252,8 +263,7 @@ pub fn seal(
     Ok((sealed, display))
 }
 
-/// Open stored details. No route calls this; it is the entry point for the
-/// payment-file writer, which must also check the caller's authority.
+/// Open stored details; use [`opened`], which reads the row.
 pub fn open(
     key: &SecretBox,
     entity_id: Uuid,
@@ -268,6 +278,118 @@ pub fn open(
 }
 
 // ---------------------------------------------------------------------------
+// what a payee row may say about its sealed details
+// ---------------------------------------------------------------------------
+
+/// The payee points at nothing sealed in this workspace.
+pub const NOT_IN_VAULT: &str = "payee_details_not_in_vault";
+/// The payee shows another account than the one sealed behind it.
+pub const ACCOUNT_MISMATCH: &str = "payee_account_mismatch";
+/// The payment was prepared before the payee's name was shown to approvers.
+pub const NAME_NOT_SHOWN: &str = "payee_name_not_shown";
+/// The file would state another name than the approver was shown.
+pub const NAME_CHANGED: &str = "payee_name_changed";
+
+/// The masked account sealed behind `secret_ref` in this workspace.
+pub async fn sealed_display(
+    tx: &sea_orm::DatabaseTransaction,
+    entity_id: Uuid,
+    secret_ref: &str,
+) -> Result<Option<String>, sea_orm::DbErr> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    tx.query_one(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT account_display FROM bank_detail_secrets \
+         WHERE secret_ref = $1 AND entity_id = $2::uuid AND retired_at IS NULL",
+        [secret_ref.into(), entity_id.to_string().into()],
+    ))
+    .await?
+    .map(|row| row.try_get("", "account_display"))
+    .transpose()
+}
+
+/// Why a payee showing `account_display` may not be paid through `secret_ref`;
+/// `None` when it shows the sealed account.
+pub async fn problem_of(
+    tx: &sea_orm::DatabaseTransaction,
+    entity_id: Uuid,
+    secret_ref: &str,
+    account_display: &str,
+) -> Result<Option<&'static str>, sea_orm::DbErr> {
+    Ok(match sealed_display(tx, entity_id, secret_ref).await? {
+        None => Some(NOT_IN_VAULT),
+        Some(sealed) if sealed != account_display => Some(ACCOUNT_MISMATCH),
+        Some(_) => None,
+    })
+}
+
+/// The vault key, or the refusal a command answers without one.
+pub fn required_key() -> Result<SecretBox, crate::finance::commands::CommandError> {
+    use crate::finance::commands::CommandError;
+    match secret_box_from_env() {
+        Ok(Some(key)) => Ok(key),
+        Ok(None) | Err(VaultError::NotConfigured) => {
+            Err(CommandError::feature_unavailable("bank_detail_vault"))
+        }
+        Err(_) => Err(CommandError::dependency("bank_detail_vault_key_invalid")),
+    }
+}
+
+/// Read and open sealed details. What it returns must not leave the caller,
+/// except the number in a payment file and the name in a payment's preview.
+pub async fn opened(
+    tx: &sea_orm::DatabaseTransaction,
+    key: &SecretBox,
+    entity_id: Uuid,
+    secret_ref: &str,
+) -> Result<StoredDetails, crate::finance::commands::CommandError> {
+    use crate::finance::commands::CommandError;
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let row = tx
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT ciphertext, nonce FROM bank_detail_secrets \
+             WHERE secret_ref = $1 AND entity_id = $2::uuid",
+            [secret_ref.into(), entity_id.to_string().into()],
+        ))
+        .await
+        .map_err(CommandError::storage)?
+        .ok_or_else(|| CommandError::dependency("bank_detail_missing"))?;
+    let bytes = |column: &str| -> Result<Vec<u8>, CommandError> {
+        row.try_get("", column).map_err(CommandError::storage)
+    };
+    open(
+        key,
+        entity_id,
+        secret_ref,
+        &bytes("ciphertext")?,
+        &bytes("nonce")?,
+    )
+    .map(|(_, details)| details)
+    .map_err(|_| CommandError::dependency("bank_detail_vault_crypto"))
+}
+
+/// The name a payment file states: the holder sealed with the account, else the
+/// vendor's own name.
+pub fn name_in_file(details: &StoredDetails, vendor_name: &str) -> String {
+    details
+        .account_holder
+        .clone()
+        .unwrap_or_else(|| vendor_name.to_string())
+}
+
+/// Whether two names differ by more than case, spaces and punctuation.
+pub fn names_differ(a: &str, b: &str) -> bool {
+    let plain = |name: &str| -> String {
+        name.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    plain(a) != plain(b)
+}
+
+// ---------------------------------------------------------------------------
 // storage — `commercial.bank_detail.store`
 // ---------------------------------------------------------------------------
 
@@ -278,7 +400,10 @@ pub const STORE_OPERATION: &str = "commercial.bank_detail.store";
 /// Fingerprint of the normalised details, safe to keep in the command payload.
 /// It makes a retry with the SAME idempotency key but DIFFERENT details a
 /// conflict instead of silently returning the first reference.
-fn details_fingerprint(key: &SecretBox, input: &BankDetailsInput) -> Result<String, VaultError> {
+pub(crate) fn details_fingerprint(
+    key: &SecretBox,
+    input: &BankDetailsInput,
+) -> Result<String, VaultError> {
     let account = normalize_account(&input.account_number)?;
     let routing = normalize_routing(input.routing_code.as_deref())?.unwrap_or_default();
     Ok(key.fingerprint(b"bank-details", format!("{account}\0{routing}").as_bytes()))
@@ -299,18 +424,11 @@ pub async fn store(
     use crate::finance::commands::envelope::CommandEnvelope;
     use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
     use crate::finance::commands::{uow, CommandError};
-    use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
     if !ctx.has_capability(crate::finance::authorization::capability::PARTY_WRITE) {
         return Err(CommandError::forbidden("capability:party:write"));
     }
-    let key = match secret_box_from_env() {
-        Ok(Some(key)) => key,
-        Ok(None) | Err(VaultError::NotConfigured) => {
-            return Err(CommandError::feature_unavailable("bank_detail_vault"))
-        }
-        Err(_) => return Err(CommandError::dependency("bank_detail_vault_key_invalid")),
-    };
+    let key = required_key()?;
     let fingerprint = details_fingerprint(&key, &input).map_err(invalid)?;
     let env = CommandEnvelope {
         command_type: STORE_OPERATION.into(),
@@ -334,24 +452,8 @@ pub async fn store(
                 Ok(Some(key)) => key,
                 _ => return Err(CommandError::dependency("bank_detail_vault_key_invalid")),
             };
-            let entity_id = inv.context.entity_id();
             let secret_ref = new_secret_ref();
-            let (sealed, display) = seal(&key, entity_id, &secret_ref, &input).map_err(invalid)?;
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO bank_detail_secrets \
-                 (secret_ref, entity_id, ciphertext, nonce, account_display, created_by) \
-                 VALUES ($1, $2::uuid, $3, $4, $5, $6::uuid)",
-                [
-                    secret_ref.clone().into(),
-                    entity_id.to_string().into(),
-                    sealed.ciphertext.into(),
-                    sealed.nonce.into(),
-                    display.clone().into(),
-                    inv.context.principal().id().to_string().into(),
-                ],
-            ))
-            .await?;
+            let display = insert_sealed(tx, &inv, &key, &secret_ref, &input).await?;
             Ok(uow::succeeded(
                 serde_json::json!({ "secret_ref": secret_ref, "account_display": display }),
                 vec![BusinessId {
@@ -373,7 +475,37 @@ pub async fn store(
     .await
 }
 
-fn invalid(e: VaultError) -> crate::finance::commands::CommandError {
+/// Seal details under a new reference inside a command's transaction, and
+/// return the masked display.
+pub(crate) async fn insert_sealed(
+    tx: &sea_orm::DatabaseTransaction,
+    inv: &crate::finance::commands::uow::Invocation,
+    key: &SecretBox,
+    secret_ref: &str,
+    input: &BankDetailsInput,
+) -> Result<String, crate::finance::commands::CommandError> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let entity_id = inv.context.entity_id();
+    let (sealed, display) = seal(key, entity_id, secret_ref, input).map_err(invalid)?;
+    tx.execute(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO bank_detail_secrets \
+         (secret_ref, entity_id, ciphertext, nonce, account_display, created_by) \
+         VALUES ($1, $2::uuid, $3, $4, $5, $6::uuid)",
+        [
+            secret_ref.into(),
+            entity_id.to_string().into(),
+            sealed.ciphertext.into(),
+            sealed.nonce.into(),
+            display.clone().into(),
+            inv.context.principal().id().to_string().into(),
+        ],
+    ))
+    .await?;
+    Ok(display)
+}
+
+pub(crate) fn invalid(e: VaultError) -> crate::finance::commands::CommandError {
     use crate::finance::commands::CommandError;
     match e {
         VaultError::Invalid { field, reason } => {
@@ -433,6 +565,21 @@ mod tests {
             routing_code: Some("hdfc 0001234".into()),
             account_holder: Some("  Acme Supplies  ".into()),
         }
+    }
+
+    #[test]
+    fn the_file_states_the_holder_and_only_a_real_difference_is_one() {
+        let mut details = StoredDetails {
+            account_number: "1234567890".into(),
+            routing_code: None,
+            account_holder: Some("Someone Else".into()),
+        };
+        assert_eq!(name_in_file(&details, "Acme"), "Someone Else");
+        assert!(names_differ("Someone Else", "Acme"));
+        details.account_holder = None;
+        assert_eq!(name_in_file(&details, "Acme"), "Acme");
+        assert!(!names_differ("ACME Supplies Ltd.", "Acme  Supplies, Ltd"));
+        assert!(names_differ("Acme Supplies", "Acme Supply"));
     }
 
     #[test]

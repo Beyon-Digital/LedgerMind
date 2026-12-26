@@ -374,32 +374,71 @@ pub fn provider_kind(settings: &LMSettings) -> Option<&'static str> {
     }
 }
 
-/// The models `GET /api/v1/copilot/models` lists for `settings`, each with
-/// its capabilities. Live evals compare a run's provider with the same
-/// [`provider_kind`], so a tenant can queue what this list shows.
+/// The model a run gets when it names none: the Azure deployment, the hosted
+/// model, or the mock model.
+pub fn default_model_id(settings: &LMSettings) -> Option<String> {
+    let kind = provider_kind(settings)?;
+    Some(
+        match kind {
+            PROVIDER_AZURE_OPENAI => settings
+                .param(AZURE_OPENAI_DEPLOYMENT_ENV)
+                .unwrap_or("deployment"),
+            PROVIDER_HOSTED => settings.param(HOSTED_MODEL).unwrap_or("ledgermind-copilot"),
+            _ => "openai:gpt-4o-mini",
+        }
+        .to_string(),
+    )
+}
+
+/// The model ids `GET /api/v1/copilot/models` lists: every published model
+/// ([`catalog_model_ids`]) once, the default model first.
+pub fn advertised_model_ids(settings: &LMSettings) -> Vec<String> {
+    let Some(default) = default_model_id(settings) else {
+        return Vec::new();
+    };
+    let mut ids = vec![default];
+    for id in catalog_model_ids(settings) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// The models `GET /api/v1/copilot/models` lists for `settings`: every
+/// published model, the default first and marked `auto_default`, each with its
+/// own label, limits and capabilities when the model catalogue has them
+/// ([`LMSettings::for_model`]) and the provider's otherwise. Live evals compare
+/// a run's provider with the same [`provider_kind`], so a tenant can queue what
+/// this list shows.
 pub fn advertised_models(settings: &LMSettings) -> Vec<serde_json::Value> {
     let Some(kind) = provider_kind(settings) else {
         return Vec::new();
     };
-    let model_id = match kind {
-        PROVIDER_AZURE_OPENAI => settings
-            .param(AZURE_OPENAI_DEPLOYMENT_ENV)
-            .unwrap_or("deployment"),
-        PROVIDER_HOSTED => settings.param(HOSTED_MODEL).unwrap_or("ledgermind-copilot"),
-        _ => "openai:gpt-4o-mini",
-    };
-    let caps = settings.capabilities();
-    vec![serde_json::json!({
-        "provider_id": kind, "model_id": model_id,
-        "tools": caps.tools.unwrap_or(true),
-        "structured_output": caps.structured_output.unwrap_or(true),
-        "vision": caps.vision.unwrap_or(false),
-        "documents": caps.documents.unwrap_or(false),
-        "streaming": caps.streaming.unwrap_or(true),
-        "max_output_tokens": settings.max_output_tokens().unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-        "context_window": settings.context_window(),
-        "available": true, "auto_default": true,
-    })]
+    let meta = settings.model_meta();
+    advertised_model_ids(settings)
+        .into_iter()
+        .enumerate()
+        .map(|(index, model_id)| {
+            let own = settings.for_model(Some(&model_id));
+            let caps = own.capabilities();
+            let label = meta
+                .get(&model_id)
+                .and_then(|m| m.label.clone())
+                .unwrap_or_else(|| model_id.clone());
+            serde_json::json!({
+                "provider_id": kind, "model_id": model_id, "label": label,
+                "tools": caps.tools.unwrap_or(true),
+                "structured_output": caps.structured_output.unwrap_or(true),
+                "vision": caps.vision.unwrap_or(false),
+                "documents": caps.documents.unwrap_or(false),
+                "streaming": caps.streaming.unwrap_or(true),
+                "max_output_tokens": own.max_output_tokens().unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+                "context_window": own.context_window(),
+                "available": true, "auto_default": index == 0,
+            })
+        })
+        .collect()
 }
 
 /// Build the LM honoring a per-request model override: the run's recorded
@@ -411,6 +450,9 @@ pub async fn build_lm_for_model(
     model_id: Option<&str>,
 ) -> Result<dsir::LM, CopilotConfigError> {
     let model_id = model_id.filter(|m| !m.trim().is_empty());
+    // The model's own output limit, when the catalogue has one.
+    let own = settings.for_model(model_id.or(default_model_id(settings).as_deref()));
+    let settings = &own;
     match (settings.provider.as_str(), model_id) {
         (PROVIDER_AZURE_OPENAI, Some(m)) => {
             let mut overridden = settings.clone();
@@ -444,6 +486,39 @@ pub const PLATFORM_PROVIDER_CODE_PARAM: &str = "LEDGERMIND_PLATFORM_PROVIDER_COD
 pub const PLATFORM_MAX_OUTPUT_TOKENS_PARAM: &str = "LEDGERMIND_PLATFORM_MAX_OUTPUT_TOKENS";
 pub const PLATFORM_CONTEXT_WINDOW_PARAM: &str = "LEDGERMIND_PLATFORM_CONTEXT_WINDOW";
 pub const PLATFORM_CAPABILITIES_PARAM: &str = "LEDGERMIND_PLATFORM_CAPABILITIES";
+
+/// Optional [`LMSettings::params`] key carrying what the model catalogue
+/// records per published model (label, limits, capabilities) as a JSON object
+/// keyed by model id. Not a credential.
+pub const PLATFORM_MODEL_META_PARAM: &str = "LEDGERMIND_PLATFORM_MODEL_META";
+
+/// What the model catalogue records for one published model beyond its id.
+/// Every field is optional: `None` means "as the provider".
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct ModelMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ProviderCapabilities>,
+}
+
+impl ProviderCapabilities {
+    /// These flags over `base`: a flag set here wins, an unset one keeps
+    /// `base`'s.
+    pub fn over(self, base: ProviderCapabilities) -> ProviderCapabilities {
+        ProviderCapabilities {
+            tools: self.tools.or(base.tools),
+            structured_output: self.structured_output.or(base.structured_output),
+            vision: self.vision.or(base.vision),
+            documents: self.documents.or(base.documents),
+            streaming: self.streaming.or(base.streaming),
+        }
+    }
+}
 
 /// Output tokens a model call may produce when the provider sets no limit.
 /// Long answers and tool-heavy turns need far more than dsir's 512 default.
@@ -486,6 +561,46 @@ impl LMSettings {
         self.param(PLATFORM_CAPABILITIES_PARAM)
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default()
+    }
+
+    /// What the model catalogue records per published model; a missing or
+    /// malformed value is "nothing recorded".
+    pub fn model_meta(&self) -> BTreeMap<String, ModelMeta> {
+        self.param(PLATFORM_MODEL_META_PARAM)
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Record per-model labels, limits and capabilities as one non-credential
+    /// param; an empty map is the absent default, so settings that never had
+    /// any are unchanged.
+    pub fn with_model_meta(mut self, meta: &BTreeMap<String, ModelMeta>) -> Self {
+        match serde_json::to_string(meta) {
+            Ok(raw) if !meta.is_empty() => {
+                self.params
+                    .insert(PLATFORM_MODEL_META_PARAM.to_string(), raw);
+            }
+            _ => {
+                self.params.remove(PLATFORM_MODEL_META_PARAM);
+            }
+        }
+        self
+    }
+
+    /// These settings as they apply to one model: its own limits and
+    /// capability flags over the provider's. A model the catalogue records
+    /// nothing for, or no model, gives the settings unchanged.
+    pub fn for_model(&self, model_id: Option<&str>) -> LMSettings {
+        let Some(meta) = model_id.and_then(|id| self.model_meta().remove(id)) else {
+            return self.clone();
+        };
+        self.clone().with_limits(
+            meta.max_output_tokens.or(self.max_output_tokens()),
+            meta.context_window.or(self.context_window()),
+            meta.capabilities
+                .unwrap_or_default()
+                .over(self.capabilities()),
+        )
     }
 
     /// Record limits and capabilities as non-credential params.
@@ -2155,6 +2270,104 @@ mod tests {
             clear_env();
             let err = load_lm_settings().unwrap_err();
             prop_assert_eq!(err.variable_name, COPILOT_LM_PROVIDER_ENV);
+        }
+    }
+
+    fn platform_settings(azure: bool, ids: &[String], default: usize) -> LMSettings {
+        let mut settings = if azure {
+            LMSettings {
+                provider: PROVIDER_AZURE_OPENAI.to_string(),
+                params: BTreeMap::from([(
+                    AZURE_OPENAI_DEPLOYMENT_ENV.to_string(),
+                    ids[default].clone(),
+                )]),
+            }
+        } else {
+            hosted_settings("https://x.example/v1", ids[0].clone(), "k")
+        };
+        settings.params.insert(
+            PLATFORM_MODEL_IDS_PARAM.to_string(),
+            serde_json::to_string(ids).unwrap(),
+        );
+        settings
+    }
+
+    #[tokio::test]
+    async fn a_models_own_limits_win_over_the_providers() {
+        let ids = ["a".to_string(), "b".to_string()];
+        let provider = ProviderCapabilities {
+            tools: Some(true),
+            vision: Some(false),
+            ..ProviderCapabilities::default()
+        };
+        let meta = BTreeMap::from([(
+            "b".to_string(),
+            ModelMeta {
+                label: Some("Model B".into()),
+                max_output_tokens: Some(9_000),
+                context_window: None,
+                capabilities: Some(ProviderCapabilities {
+                    vision: Some(true),
+                    ..ProviderCapabilities::default()
+                }),
+            },
+        )]);
+        let settings = platform_settings(false, &ids, 0)
+            .with_limits(Some(2_000), Some(64_000), provider)
+            .with_model_meta(&meta);
+        // Nothing recorded for `a`, or no model at all: unchanged.
+        assert_eq!(settings.for_model(Some("a")), settings);
+        assert_eq!(settings.for_model(None), settings);
+        let own = settings.for_model(Some("b"));
+        assert_eq!(own.max_output_tokens(), Some(9_000));
+        assert_eq!(own.context_window(), Some(64_000));
+        assert_eq!(own.capabilities().vision, Some(true));
+        assert_eq!(own.capabilities().tools, Some(true));
+        // The run on each model gets that model's limit.
+        let built = build_lm_for_model(&settings, Some("b")).await.unwrap();
+        assert_eq!((built.model.as_str(), built.max_tokens), ("b", 9_000));
+        let built = build_lm_for_model(&settings, None).await.unwrap();
+        assert_eq!((built.model.as_str(), built.max_tokens), ("a", 2_000));
+        // And the list says so.
+        let listed = advertised_models(&settings);
+        assert_eq!(listed[1]["label"], "Model B");
+        assert_eq!(listed[1]["vision"], true);
+        assert_eq!(listed[0]["label"], "a");
+        // No per-model records leaves the settings as they always were.
+        let bare = platform_settings(false, &ids, 0);
+        assert_eq!(bare.clone().with_model_meta(&BTreeMap::new()), bare);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        /// Property 8: the published list names every catalogue model once,
+        /// exactly one is the default, it is first, and it is the model a run
+        /// with no selector gets.
+        /// Validates: Requirements 4.1
+        #[test]
+        fn property_8_the_published_list(
+            ids in proptest::collection::btree_set("[a-z]{1,4}", 1..8),
+            pick in 0_usize..8,
+            azure in any::<bool>(),
+        ) {
+            let ids: Vec<String> = ids.into_iter().collect();
+            let default = if azure { pick % ids.len() } else { 0 };
+            let settings = platform_settings(azure, &ids, default);
+            let models = advertised_models(&settings);
+
+            let mut listed: Vec<&str> =
+                models.iter().map(|m| m["model_id"].as_str().unwrap()).collect();
+            prop_assert_eq!(listed[0], ids[default].as_str());
+            prop_assert_eq!(default_model_id(&settings), Some(ids[default].clone()));
+            listed.sort_unstable();
+            prop_assert_eq!(listed, ids.iter().map(String::as_str).collect::<Vec<_>>());
+            for (index, model) in models.iter().enumerate() {
+                prop_assert_eq!(model["auto_default"].as_bool(), Some(index == 0));
+                prop_assert_eq!(model["provider_id"].as_str(), provider_kind(&settings));
+                // Whatever is listed can be run.
+                prop_assert!(model_offered(&settings, model["model_id"].as_str()));
+            }
         }
     }
 }

@@ -15,6 +15,8 @@ import { listBeneficiaries, suiteKeys, type Beneficiary } from "./api";
 /** What the picker hands back. `id` is the payee's record id, for the bill's payee pin. */
 export interface PayeeOption extends PickerItem {
   currency: string;
+  /** False when no bank file can pay it: its number is not stored. */
+  stored?: boolean;
 }
 
 export function payeeOption(payee: Beneficiary): PayeeOption {
@@ -22,6 +24,8 @@ export function payeeOption(payee: Beneficiary): PayeeOption {
     id: payee.beneficiary_id,
     label: `${payee.label}, ${payee.account_display}, ${payee.currency}`,
     currency: payee.currency,
+    stored: payee.details_stored !== false,
+    detail: payee.details_stored === false ? "Account number not stored" : undefined,
   };
 }
 
