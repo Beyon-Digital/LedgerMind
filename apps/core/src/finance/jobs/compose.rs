@@ -44,6 +44,7 @@ use crate::copilot::conversations::lane::AgentRuns;
 use crate::copilot::conversations::runner::RunnerEngine;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commands::uow::Execution;
 use crate::finance::context::values::AccountingDate;
 use crate::finance::copilot::enterprise::{
     self, LiveModelAdapter, ModelAdapter, PlatformLmSource, RefusingAdapter,
@@ -215,6 +216,21 @@ impl host::PerEntityLane for AutomationsDue {
     }
 }
 
+/// What a daily scan did. The day's first one ran; every later pass gets its
+/// receipt back, which is no work: counted as work, it kept the host from ever
+/// resting between passes.
+fn scan_report(scan: &Execution) -> host::LaneReport {
+    match scan {
+        Execution::Committed { .. } => host::LaneReport {
+            processed: 1,
+            completed: 1,
+            detail: Some("scanned".into()),
+            ..Default::default()
+        },
+        Execution::Replay { .. } => host::LaneReport::default(),
+    }
+}
+
 /// `revenue.schedule.scan` — enqueues due billing/recognition events as
 /// durable jobs (idempotency-keyed per entity per day).
 struct RevenueScheduleScan;
@@ -244,15 +260,10 @@ impl host::PerEntityLane for RevenueScheduleScan {
             chrono::Utc::now().format("%Y-%m-%d")
         );
         Box::pin(async move {
-            revenue::service::scan_schedule(registry, ctx, &idem, spec)
+            let scan = revenue::service::scan_schedule(registry, ctx, &idem, spec)
                 .await
                 .map_err(|e| JobsError::dependency(format!("revenue_scan:{e:?}")))?;
-            Ok(host::LaneReport {
-                processed: 1,
-                completed: 1,
-                detail: Some("scanned".into()),
-                ..Default::default()
-            })
+            Ok(scan_report(&scan))
         })
     }
 }
@@ -285,15 +296,10 @@ impl host::PerEntityLane for RecurringScan {
             chrono::Utc::now().format("%Y-%m-%d")
         );
         Box::pin(async move {
-            projects::service::scan_recurring(registry, ctx, &idem, spec)
+            let scan = projects::service::scan_recurring(registry, ctx, &idem, spec)
                 .await
                 .map_err(|e| JobsError::dependency(format!("recurring_scan:{e:?}")))?;
-            Ok(host::LaneReport {
-                processed: 1,
-                completed: 1,
-                detail: Some("scanned".into()),
-                ..Default::default()
-            })
+            Ok(scan_report(&scan))
         })
     }
 }
