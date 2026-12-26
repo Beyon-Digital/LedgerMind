@@ -63,16 +63,14 @@ describe("new invoice", () => {
     let refuse = true;
     const server = world((call) =>
       call.name === "commercial.document.issue" && refuse
-        ? receipt("FAILED", { error_reason: "tax_unresolved:1" })
+        ? receipt("FAILED", { error_reason: "book_unavailable" })
         : undefined,
     );
     const user = userEvent.setup();
     mount(<InvoiceNewPage tenant={TENANT} />);
     await fill(user);
     await saveAndIssue(user);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Saved as a draft, not issued. Line 1 needs a tax code",
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Saved as a draft, not issued.");
     expect(screen.getByRole("button", { name: "Open the draft" })).toBeVisible();
     refuse = false;
     await saveAndIssue(user);
@@ -81,6 +79,20 @@ describe("new invoice", () => {
     const issues = server.commands("commercial.document.issue");
     // A recorded refusal is judged afresh.
     expect(issues[0]!.body!.idempotency_key).not.toBe(issues[1]!.body!.idempotency_key);
+  });
+
+  it("opens the review, where tax is chosen, when only a line's tax is missing", async () => {
+    const server = world((call) =>
+      call.name === "commercial.document.issue"
+        ? receipt("FAILED", { error_reason: "tax_unresolved:1" })
+        : undefined,
+    );
+    const user = userEvent.setup();
+    mount(<InvoiceNewPage tenant={TENANT} />);
+    await fill(user);
+    await saveAndIssue(user);
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/invoices/h1/review"));
+    expect(server.commands("commercial.document.draft")).toHaveLength(1);
   });
 
   it("saves a draft and goes to the list, and drafts a quote with the same form", async () => {

@@ -6,7 +6,7 @@
 //! Retries never duplicate: the form keeps the draft it made, and each command
 //! keeps its key until the server records a refusal.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { Plus, X } from "@finops/ui/icons";
@@ -297,6 +297,11 @@ export function InvoiceNewPage({
   const [confirming, setConfirming] = useState(false);
   /** The draft that was saved but could not be issued. */
   const [unissued, setUnissued] = useState<{ headerId: string; message: string } | null>(null);
+  // The buttons stay on screen while a long form scrolls; what went wrong must too.
+  const refusalRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || unissued) refusalRef.current?.scrollIntoView?.({ block: "center" });
+  }, [error, unissued]);
 
   const content = {
     party_id: partyId,
@@ -428,8 +433,10 @@ export function InvoiceNewPage({
     setBusy("issue");
     let id: string | null = null;
     const refuse = (message: string) => {
-      const refusal = describeTaxRefusal(message, { action: "issue" });
-      if (id) setUnissued({ headerId: id, message: refusal?.sentence ?? message });
+      // Only the tax is missing, and the review page is where it is chosen.
+      if (id && describeTaxRefusal(message, { action: "issue" }))
+        navigate(documentPath(docKind, id, "review"));
+      else if (id) setUnissued({ headerId: id, message });
       else setError(message);
     };
     try {
@@ -674,20 +681,22 @@ export function InvoiceNewPage({
             ))}
           </Disclosure>
 
-          {error ? <InlineError message={error} /> : null}
-          {unissued ? (
-            <InlineError
-              message={`Saved as a draft, not issued. ${unissued.message}`}
-              action={
-                <Button
-                  size="compact"
-                  onClick={() => navigate(documentPath(docKind, unissued.headerId, "review"))}
-                >
-                  Open the draft
-                </Button>
-              }
-            />
-          ) : null}
+          <div ref={refusalRef}>
+            {error ? <InlineError message={error} /> : null}
+            {unissued ? (
+              <InlineError
+                message={`Saved as a draft, not issued. ${unissued.message}`}
+                action={
+                  <Button
+                    size="compact"
+                    onClick={() => navigate(documentPath(docKind, unissued.headerId, "review"))}
+                  >
+                    Open the draft
+                  </Button>
+                }
+              />
+            ) : null}
+          </div>
 
           <DecisionBar>
             {/* A phone has Back in the header, and no room for a fourth button. */}
