@@ -120,6 +120,7 @@ mod commercial_ddl;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 use uuid::Uuid;
 
+use core_lib::finance::commands::types::CommandReceipt;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::jobs::ClaimSpec;
 use core_lib::finance::{authorization, context, identity};
@@ -347,12 +348,18 @@ where
 // helpers
 // ---------------------------------------------------------------------------
 
+/// What a command came to, without the record it is about: the logs of these
+/// tests are public.
+fn outcome(receipt: &CommandReceipt) -> (&str, Option<&str>) {
+    (receipt.state.as_str(), receipt.error_code.as_deref())
+}
+
 fn committed(exec: &Result<Execution, error::BankingError>) -> serde_json::Value {
     let exec = exec.as_ref().expect("execution");
     let Execution::Committed { receipt, .. } = exec else {
-        panic!("expected committed, got {exec:?}");
+        panic!("expected a new command, got a replay");
     };
-    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    assert_eq!(outcome(receipt), ("SUCCEEDED", None));
     receipt.result.clone().expect("result json")
 }
 
@@ -563,14 +570,14 @@ async fn bank_account_open_replays_and_conflicts() {
 
     // Same key + same payload → replay, same receipt identity.
     let again = open_account(&fx, "acct-main", Connector::Csv).await;
-    assert!(is_replay(&again), "{again:?}");
+    assert!(is_replay(&again), "the same key and payload replay");
 
     // Same key + different payload → IDEMPOTENCY_CONFLICT.
     let mut spec = account_spec("acct-main", Connector::Csv);
     spec.display_name = "Tampered".to_string();
     let conflict =
         service::open_bank_account(&fx.harness.registry, &fx.entity_ctx, "acct-main", spec).await;
-    assert_eq!(err_code(&conflict), "IDEMPOTENCY_CONFLICT", "{conflict:?}");
+    assert_eq!(err_code(&conflict), "IDEMPOTENCY_CONFLICT");
 
     // Different key, same account_key, same material → adopt (dedupe), not
     // a second row.
@@ -598,7 +605,7 @@ async fn bank_account_open_replays_and_conflicts() {
         divergent,
     )
     .await;
-    assert_eq!(err_code(&err), "IDEMPOTENCY_CONFLICT", "{err:?}");
+    assert_eq!(err_code(&err), "IDEMPOTENCY_CONFLICT");
 }
 
 /// Capability gate: EXTERNAL_AUDITOR (no `bank:import`) cannot open an
@@ -619,7 +626,7 @@ async fn banking_commands_require_bank_import_capability() {
         account_spec("cap-deny", Connector::Csv),
     )
     .await;
-    assert_eq!(err_code(&exec), "FORBIDDEN", "{exec:?}");
+    assert_eq!(err_code(&exec), "FORBIDDEN");
 
     let spec = stage_spec(Uuid::new_v4(), csv_statement(), "cap.csv");
     let exec = service::stage_import(
@@ -1258,7 +1265,7 @@ async fn closed_account_rejects_imports() {
         },
     )
     .await;
-    assert_eq!(err_code(&stale), "VERSION_CONFLICT", "{stale:?}");
+    assert_eq!(err_code(&stale), "VERSION_CONFLICT");
 }
 
 /// The stage envelope echoes the import contract (account, source hash,

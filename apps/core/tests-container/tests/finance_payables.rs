@@ -1667,7 +1667,7 @@ async fn beneficiary_revision_move_invalidates_pending_post() {
         },
     )
     .await;
-    assert!(exec.is_ok(), "{exec:?}");
+    exec.expect("the vendor's bank detail moves");
 
     let exec = service::post_bill(
         &fx.harness.registry,
@@ -1777,7 +1777,7 @@ async fn beneficiary_move_blocks_declared_payment_apply() {
         },
     )
     .await;
-    assert!(exec.is_ok(), "{exec:?}");
+    exec.expect("the vendor's bank detail moves");
 
     let exec = service::apply_allocation(
         &fx.harness.registry,

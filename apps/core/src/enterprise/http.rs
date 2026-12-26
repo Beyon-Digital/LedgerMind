@@ -10,7 +10,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::NaiveDate;
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -19,7 +18,7 @@ use uuid::Uuid;
 use super::roles::{Owner, RoleInput};
 use super::{api_keys, duties, exports, owner, roles, webhooks};
 use crate::admin::page;
-use crate::api::v2::wire::{self, ApiErr};
+use crate::api::v2::wire::{self, typed_body as body, ApiErr};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{capability, ResolvedExecutionContext};
 use crate::workspaces::WorkspaceError;
@@ -80,13 +79,6 @@ fn created(data: Value) -> Answer {
         Json(json!({ "ok": true, "data": data })),
     )
         .into_response())
-}
-
-fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, ApiErr> {
-    if bytes.len() > wire::MAX_BODY_BYTES {
-        return Err(ApiErr::invalid("body_too_large"));
-    }
-    serde_json::from_slice(bytes).map_err(|_| ApiErr::invalid("the body has the wrong fields"))
 }
 
 /// The acting owner and where they act.

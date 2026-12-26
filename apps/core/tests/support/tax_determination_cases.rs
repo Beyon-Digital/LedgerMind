@@ -134,7 +134,7 @@ pub async fn scalar(reg: &DbRegistry, schema: &str, sql: &str) -> String {
         .await
         .into_iter()
         .next()
-        .unwrap_or_else(|| panic!("no row: {sql}"))
+        .expect("the query answers with a row")
         .unwrap_or_default()
 }
 

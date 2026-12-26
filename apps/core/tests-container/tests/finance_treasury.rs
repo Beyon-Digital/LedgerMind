@@ -68,6 +68,7 @@ use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
 
+use core_lib::finance::commands::types::CommandReceipt;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types as mdty;
@@ -465,20 +466,25 @@ fn scopes_sql(scopes: &[&str]) -> String {
 
 // ---- helpers ---------------------------------------------------------------
 
+/// What a command came to, without the record it is about: the logs of these
+/// tests are public.
+fn outcome(receipt: &CommandReceipt) -> (&str, Option<&str>) {
+    (receipt.state.as_str(), receipt.error_code.as_deref())
+}
+
 fn committed(exec: &Result<Execution, TreasuryError>) -> serde_json::Value {
     let exec = exec.as_ref().expect("execution");
     let receipt = match exec {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
-    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    assert_eq!(outcome(receipt), ("SUCCEEDED", None));
     receipt.result.clone().expect("result json")
 }
 
 fn denied(exec: &Result<Execution, TreasuryError>, code: &str) -> String {
     match exec {
         Ok(Execution::Committed { receipt, .. }) | Ok(Execution::Replay { receipt, .. }) => {
-            assert_eq!(receipt.state.as_str(), "DENIED", "{receipt:?}");
-            assert_eq!(receipt.error_code.as_deref(), Some(code), "{receipt:?}");
+            assert_eq!(outcome(receipt), ("DENIED", Some(code)));
             receipt.error_reason.clone().unwrap_or_default()
         }
         Err(e) => {
@@ -1055,7 +1061,7 @@ async fn register_beneficiary(fx: &Fx) -> Uuid {
     let receipt = match exec {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
-    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    assert_eq!(outcome(&receipt), ("SUCCEEDED", None));
     let rb = receipt.result.clone().unwrap();
     rb["beneficiary_id"].as_str().unwrap().parse().unwrap()
 }

@@ -339,12 +339,27 @@ async fn end(
     .await
 }
 
+/// The key as [`create`] made it: [`PREFIX`] and 32 random bytes. Anything else
+/// is no key of ours, and is turned away before it is looked up. It is also why
+/// a fast hash is enough: what is hashed is never something a person chose.
+fn well_formed(presented: &str) -> Option<String> {
+    let random: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(presented.strip_prefix(PREFIX)?)
+        .ok()?
+        .try_into()
+        .ok()?;
+    Some(format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(random)))
+}
+
 /// The key's id and workspace, when it works. A wrong, revoked or expired key
 /// all read as `None`.
 pub async fn authenticate(
     registry: &DbRegistry,
     key: &str,
 ) -> Result<Option<(Uuid, Uuid)>, WorkspaceError> {
+    let Some(key) = well_formed(key) else {
+        return Ok(None);
+    };
     let Some(row) = registry
         .catalog
         .query_one(sql(
@@ -352,7 +367,7 @@ pub async fn authenticate(
                     (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '1 minute') AS stale \
              FROM global_catalog.api_keys \
              WHERE key_hash = $1 AND revoked_at IS NULL AND expires_at > NOW()",
-            vec![token_hash(key).into()],
+            vec![token_hash(&key).into()],
         ))
         .await?
     else {
@@ -370,4 +385,29 @@ pub async fn authenticate(
             .await?;
     }
     Ok(Some((id, row.try_get("", "tenant_id")?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_key_of_our_making_is_looked_up() {
+        let made = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode([7u8; 32]));
+        assert_eq!(well_formed(&made).as_deref(), Some(made.as_str()));
+        let short = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode([7u8; 31]));
+        let long = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode([7u8; 33]));
+        let padded = format!("{made}=");
+        for wrong in [
+            "",
+            PREFIX,
+            "lmk_password",
+            &made[1..],
+            &short,
+            &long,
+            &padded,
+        ] {
+            assert_eq!(well_formed(wrong), None);
+        }
+    }
 }

@@ -917,8 +917,9 @@ async fn a_run_goes_from_approved_payments_to_confirmed_ones() {
     assert_eq!(body.text_at(&["GrpHdr", "NbOfTxs"]), Some("3"));
     assert_eq!(body.text_at(&["GrpHdr", "CtrlSum"]), Some("275001.00"));
     let text = String::from_utf8(file.clone()).unwrap();
-    for account in w.vendors.iter().map(|v| v.account.as_str()) {
-        assert_eq!(text.matches(account).count(), 1, "{account}");
+    for (nth, vendor) in w.vendors.iter().enumerate() {
+        let written = text.matches(vendor.account.as_str()).count();
+        assert_eq!(written, 1, "vendor {nth}");
     }
     assert!(text.contains(OUR_ACCOUNT) && text.contains(OUR_IFSC));
     let moved = w

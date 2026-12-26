@@ -744,11 +744,12 @@ async fn return_export(
 }
 
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
-    if body.len() > wire::MAX_BODY_BYTES {
-        return Err(ApiErr::invalid("body_too_large"));
-    }
-    let v: Value =
-        serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
+    let v: Value = wire::json_body(body, wire::MAX_BODY_BYTES).map_err(|fault| {
+        ApiErr::invalid(match fault {
+            wire::BodyFault::TooLarge => "body_too_large",
+            wire::BodyFault::Unreadable(_) => "body_must_be_json",
+        })
+    })?;
     match v.as_object() {
         Some(o) if o.keys().all(|k| known.contains(&k.as_str())) => Ok(v),
         Some(_) => Err(ApiErr::invalid("unknown_field")),

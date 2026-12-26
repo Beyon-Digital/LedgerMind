@@ -2049,7 +2049,7 @@ async fn v2_sme_money_in_journey() {
     // Role map — the issue/materialize journals resolve control accounts by
     // role, never by number heuristics.
     let (accounts_status, accounts) = get(&fx, "/api/v2/finance/reads/core/accounts").await;
-    assert_eq!(accounts_status, axum::http::StatusCode::OK, "{accounts}");
+    assert_eq!(accounts_status, axum::http::StatusCode::OK);
     let acct = |num: &str| -> String {
         accounts["data"]["items"]
             .as_array()
@@ -2498,7 +2498,7 @@ async fn v2_allocation_reclass_tie_out() {
     // Role map — the reclass legs resolve advance/control accounts by
     // role. VENDOR_ADVANCE shares the minimal chart's 6000 catch-all.
     let (accounts_status, accounts) = get(&fx, "/api/v2/finance/reads/core/accounts").await;
-    assert_eq!(accounts_status, OK, "{accounts}");
+    assert_eq!(accounts_status, OK);
     let acct = |num: &str| -> String {
         accounts["data"]["items"]
             .as_array()

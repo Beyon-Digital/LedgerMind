@@ -11,8 +11,7 @@ use axum::Router;
 use serde_json::{Map, Value};
 
 use crate::api::v2::specs::{closed_object, decode_itc_override};
-use crate::api::v2::wire::{self, ApiErr};
-use crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+use crate::api::v2::wire::{self, read_body, ApiErr};
 use crate::finance::commercial::documents::types::SupplierInvoice;
 use crate::finance::expenses::service as expenses;
 use crate::finance::expenses::types::LinePreviewSpec;
@@ -60,13 +59,6 @@ pub(crate) fn supplier_invoice(v: &Value) -> Result<Option<SupplierInvoice>, Api
         number: wire::string_field(&stated, "number").map_err(named)?,
         date: wire::date_field(&stated, "date").map_err(named)?.naive(),
     }))
-}
-
-fn read_body(body: &Bytes) -> Result<Value, ApiErr> {
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(ApiErr::invalid_field("body", "payload_too_large:max:65536"));
-    }
-    serde_json::from_slice(body).map_err(|_| ApiErr::invalid_field("body", "expected_json"))
 }
 
 fn expense(v: &Value) -> Result<ExpensePreview, ApiErr> {

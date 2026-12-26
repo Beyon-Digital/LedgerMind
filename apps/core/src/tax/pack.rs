@@ -805,6 +805,17 @@ pub fn into_code_with_provenance(
 mod tests {
     use super::*;
 
+    /// The refusal says `wanted`; when it does not, the failure shows all it said.
+    #[track_caller]
+    fn assert_says(refusal: &str, wanted: &str) {
+        let said = if refusal.contains(wanted) {
+            wanted
+        } else {
+            refusal
+        };
+        assert_eq!(said, wanted);
+    }
+
     /// `in-gst 2026.1.0`, the revision before rate selection and input
     /// accounts, as it shipped.
     fn previous_india() -> PackDescriptor {
@@ -920,16 +931,16 @@ mod tests {
 
         cgst(&mut pk).input_account_role = Some("SGST_INPUT".into());
         let err = validate_pack(&pk).unwrap_err().0;
-        assert!(
-            err.contains("input role 'SGST_INPUT' must be a declared ASSET role"),
-            "{err}"
+        assert_says(
+            &err,
+            "input role 'SGST_INPUT' must be a declared ASSET role",
         );
         // A declared LIABILITY role is not an input role either.
         cgst(&mut pk).input_account_role = Some("CGST_PAYABLE".into());
         let err = validate_pack(&pk).unwrap_err().0;
-        assert!(
-            err.contains("input role 'CGST_PAYABLE' must be a declared ASSET role"),
-            "{err}"
+        assert_says(
+            &err,
+            "input role 'CGST_PAYABLE' must be a declared ASSET role",
         );
     }
 
@@ -1252,26 +1263,26 @@ mod tests {
         let err = refusal(&|p| {
             component_of(p, "RC").offset_account_role = Some("NOPE".into());
         });
-        assert!(err.contains("undeclared offset role 'NOPE'"), "{err}");
+        assert_says(&err, "undeclared offset role 'NOPE'");
         // Only a reverse-charge code may name one.
         let err = refusal(&|p| {
             component_of(p, "STD").offset_account_role = Some("INP".into());
         });
-        assert!(err.contains("not a reverse-charge code"), "{err}");
+        assert_says(&err, "not a reverse-charge code");
         let err = refusal(&|p| {
             template_of(p, "RC").applies_when = None;
         });
-        assert!(err.contains("not a reverse-charge code"), "{err}");
+        assert_says(&err, "not a reverse-charge code");
         // A reverse-charge purchase code needs one on every component.
         let err = refusal(&|p| {
             component_of(p, "RC").offset_account_role = None;
         });
-        assert!(err.contains("needs an offset role"), "{err}");
+        assert_says(&err, "needs an offset role");
         // A reverse-charge code is never priced inclusive of tax.
         let err = refusal(&|p| {
             template_of(p, "RC").inclusive = true;
         });
-        assert!(err.contains("cannot be priced inclusive of tax"), "{err}");
+        assert_says(&err, "cannot be priced inclusive of tax");
         // On sales a reverse-charge code needs no offset (nothing is assessed
         // on the seller), and may carry one.
         let mut sale = depth_pack();
@@ -1305,7 +1316,7 @@ mod tests {
             vec!["Regular".into()],
         ] {
             let err = refusal(bad);
-            assert!(err.contains("home_scheme must list values of"), "{err}");
+            assert_says(&err, "home_scheme must list values of");
         }
         let mut ok = depth_pack();
         template_of(&mut ok, "STD")
@@ -1400,7 +1411,7 @@ mod tests {
         ];
         for (rates, why) in cases {
             let err = refusal(rates);
-            assert!(err.contains(why), "{err} should mention {why}");
+            assert_says(&err, why);
         }
     }
 

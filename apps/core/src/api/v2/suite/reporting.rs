@@ -17,11 +17,10 @@ use uuid::Uuid;
 
 use crate::accounting::{canonical, service as statements, ReportRange};
 use crate::api::v2::domains::reporting::{accounting_err, legacy_tenant};
-use crate::api::v2::wire::{self, ApiErr, ParseEnum, ReadCtx};
+use crate::api::v2::wire::{self, read_body, ApiErr, ParseEnum, ReadCtx};
 use crate::db::routing;
 use crate::errors::PersistenceError;
 use crate::finance::authorization::{self, capability as cap};
-use crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
 use crate::finance::commands::error::CommandError;
 use crate::finance::context::AccountingDate;
 use crate::finance::documents_out::{self, pdf};
@@ -128,13 +127,6 @@ async fn set_budget_status(
         })
     })
     .await
-}
-
-fn read_body(body: &Bytes) -> Result<Value, ApiErr> {
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(ApiErr::invalid_field("body", "payload_too_large:max:65536"));
-    }
-    serde_json::from_slice(body).map_err(|_| ApiErr::invalid_field("body", "expected_json"))
 }
 
 /// `reporting/preview_budget` — `{fiscal_year_id, lines}`: the checks saving a

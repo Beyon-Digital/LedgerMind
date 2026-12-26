@@ -79,11 +79,7 @@ fn need_any(r: &ReadCtx<'_>, caps: &[&str]) -> Result<(), ApiErr> {
 /// The JSON object a POST read carries. A read's body is held to the size of
 /// a command's payload, so whatever can be previewed can also be sent.
 fn read_body(body: &Bytes) -> Result<Value, ApiErr> {
-    if body.len() > crate::finance::commands::envelope::MAX_PAYLOAD_BYTES {
-        return Err(ApiErr::invalid_field("body", "payload_too_large:max:65536"));
-    }
-    let value: Value =
-        serde_json::from_slice(body).map_err(|_| ApiErr::invalid_field("body", "expected_json"))?;
+    let value = wire::read_body(body)?;
     if !value.is_object() {
         return Err(ApiErr::invalid_field("body", "expected_object"));
     }

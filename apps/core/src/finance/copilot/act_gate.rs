@@ -631,10 +631,11 @@ fn anchor_for(execution_id: Option<Uuid>) -> String {
         .unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
-/// The approval request nonce. A durable execution gets a nonce derived from
-/// its anchor so a second identical write in a later execution is a fresh
-/// approval rather than a collision with a consumed one; an ad-hoc call keeps
-/// nonce 1 so repeated identical held requests dedupe onto one review item.
+/// Which request for one approval this is; not a secret. A durable execution
+/// gets a number derived from its anchor so a second identical write in a later
+/// execution is a fresh approval rather than a collision with a consumed one; an
+/// ad-hoc call keeps 1 so repeated identical held requests dedupe onto one
+/// review item.
 fn request_nonce(anchor: &str, durable: bool) -> i64 {
     if !durable {
         return 1;
@@ -1317,7 +1318,7 @@ async fn propose_command(
     approver_spec: Value,
     policy_versions: Value,
     proposal_ref: String,
-    nonce: i64,
+    request_number: i64,
     create_work_item: bool,
     ttl_secs: Option<i64>,
     idempotency_key: String,
@@ -1344,7 +1345,7 @@ async fn propose_command(
             ttl_secs,
             impact_preview: staged.approval_view().clone(),
             proposal_ref: Some(proposal_ref),
-            request_nonce: nonce,
+            request_nonce: request_number,
             create_work_item,
             book_id: fctx.book_id(),
         },
@@ -1530,7 +1531,7 @@ async fn drive(
     fctx: &ResolvedExecutionContext,
     bound: &Bound<'_>,
     anchor: &str,
-    nonce: i64,
+    request_number: i64,
     origin: Origin,
     verdict: &GateVerdict,
     outcome: PolicyEffect,
@@ -1574,7 +1575,7 @@ async fn drive(
                     policy_versions,
                     impact_preview: journal_preview.unwrap_or_else(|| json!({})),
                     proposal_ref: Some(format!("copilot:{anchor}")),
-                    request_nonce: nonce,
+                    request_nonce: request_number,
                     ttl_secs: None,
                     create_work_item,
                     idempotency_key: format!("copilot-act:{anchor}:request"),
@@ -1590,7 +1591,7 @@ async fn drive(
                 approver_spec,
                 policy_versions,
                 format!("copilot:{anchor}"),
-                nonce,
+                request_number,
                 create_work_item,
                 // A short TTL is only right when the approval is decided in this
                 // same call; a held approval waits for a reviewer.

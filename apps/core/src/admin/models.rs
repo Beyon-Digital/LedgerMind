@@ -35,6 +35,7 @@ use super::{
     reason::{self, noted, OptionalReason},
     registry, sql, validate, AdminJson, AdminQuery,
 };
+use crate::api::v2::wire::{json_body, BodyFault, MAX_BODY_BYTES};
 use crate::{copilot::lm, db::DbRegistry, AppState};
 
 /// The longest model id the catalogue, a run and the ledger hold.
@@ -658,15 +659,16 @@ pub async fn publish(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let model_ref = sql::parse_uuid(&id, "model id")?;
-    if body.len() > crate::api::v2::wire::MAX_BODY_BYTES {
-        return Err(AdminError::Invalid("the body is too large".into()));
-    }
     // The body is optional: none at all publishes without changing the default.
     let body = if body.iter().all(u8::is_ascii_whitespace) {
         PublishModel::default()
     } else {
-        serde_json::from_slice::<PublishModel>(&body)
-            .map_err(|error| AdminError::Invalid(error.to_string()))?
+        json_body(&body, MAX_BODY_BYTES).map_err(|fault| {
+            AdminError::Invalid(match fault {
+                BodyFault::TooLarge => "the body is too large".into(),
+                BodyFault::Unreadable(why) => why,
+            })
+        })?
     };
     let make_default = body.make_default;
     let reason = reason::clean(body.reason.as_deref())?;

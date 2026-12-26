@@ -13,7 +13,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::NaiveDate;
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -21,7 +20,7 @@ use uuid::Uuid;
 use super::plan::Plan;
 use super::table::{fields, Settings};
 use super::{post as posting, store, Role, Side, Source};
-use crate::api::v2::wire::{self, ApiErr};
+use crate::api::v2::wire::{self, typed_body as body, ApiErr};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{capability, ResolvedExecutionContext};
 use crate::workspaces::WorkspaceError;
@@ -68,13 +67,6 @@ fn refusal(error: WorkspaceError) -> ApiErr {
 
 fn ok(data: Value) -> Answer {
     Ok(wire::ok_json(json!({ "ok": true, "data": data })))
-}
-
-fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, ApiErr> {
-    if bytes.len() > wire::MAX_BODY_BYTES {
-        return Err(ApiErr::invalid("body_too_large"));
-    }
-    serde_json::from_slice(bytes).map_err(|_| ApiErr::invalid("the body has the wrong fields"))
 }
 
 async fn acting(state: &AppState, headers: &HeaderMap) -> Result<Acting, ApiErr> {

@@ -2112,7 +2112,7 @@ async fn beneficiary_move_denies_release() {
         },
     )
     .await;
-    assert!(exec.is_ok(), "{exec:?}");
+    exec.expect("the vendor's bank detail moves");
 
     let exec = service::release(
         &fx.harness.registry,

@@ -25,6 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -697,14 +698,54 @@ pub async fn resolve(
     Ok((registry, ctx))
 }
 
+/// Why a request body was not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyFault {
+    TooLarge,
+    /// What is wrong with it, for the caller who sent it.
+    Unreadable(String),
+}
+
+/// A request body as `T`. The one place a v2 body is read, so none is read
+/// without its size being checked first.
+pub fn json_body<T: DeserializeOwned>(body: &[u8], max: usize) -> Result<T, BodyFault> {
+    if body.len() > max {
+        return Err(BodyFault::TooLarge);
+    }
+    let Json(value) =
+        Json::from_bytes(body).map_err(|refused| BodyFault::Unreadable(refused.body_text()))?;
+    Ok(value)
+}
+
+/// [`json_body`] for a read whose input does not fit a query string. It is held
+/// to a command's payload, so whatever can be previewed can also be sent.
+pub fn read_body(body: &Bytes) -> Result<Value, ApiErr> {
+    let max = crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+    json_body(body, max).map_err(|fault| {
+        let reason = match fault {
+            BodyFault::TooLarge => format!("payload_too_large:max:{max}"),
+            BodyFault::Unreadable(_) => "expected_json".to_string(),
+        };
+        ApiErr::invalid_field("body", reason)
+    })
+}
+
+/// [`json_body`] for the routes that take a body of their own shape.
+pub fn typed_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiErr> {
+    json_body(body, MAX_BODY_BYTES).map_err(|fault| {
+        ApiErr::invalid(match fault {
+            BodyFault::TooLarge => "body_too_large",
+            BodyFault::Unreadable(_) => "the body has the wrong fields",
+        })
+    })
+}
+
 /// Decode the command envelope body `{idempotency_key, payload}`.
 pub fn envelope_body(body: &Bytes) -> Result<(String, Value), ApiErr> {
-    if body.len() > MAX_BODY_BYTES {
-        return Err(ApiErr::invalid(format!(
-            "body_too_large:max:{MAX_BODY_BYTES}"
-        )));
-    }
-    let v: Value = serde_json::from_slice(body).map_err(|_| ApiErr::invalid("malformed_json"))?;
+    let v: Value = json_body(body, MAX_BODY_BYTES).map_err(|fault| match fault {
+        BodyFault::TooLarge => ApiErr::invalid(format!("body_too_large:max:{MAX_BODY_BYTES}")),
+        BodyFault::Unreadable(_) => ApiErr::invalid("malformed_json"),
+    })?;
     if !v.is_object() {
         return Err(ApiErr::invalid("expected_object_body"));
     }
@@ -1548,5 +1589,57 @@ impl<'a> ReadCtx<'a> {
     pub fn q_enum_req<T: ParseEnum>(&self, f: &str) -> Result<T, ApiErr> {
         self.q_enum::<T>(f)?
             .ok_or_else(|| ApiErr::invalid_field(f, "missing_required"))
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    #[test]
+    fn a_body_is_measured_before_it_is_read() {
+        let body = br#"{"a":1}"#;
+        let read: Value = json_body(body, body.len()).expect("it fits");
+        assert_eq!(read, json!({"a": 1}));
+        assert_eq!(
+            json_body::<Value>(body, body.len() - 1),
+            Err(BodyFault::TooLarge)
+        );
+        // Too long is said even of what could never be read.
+        assert_eq!(json_body::<Value>(b"{{{{", 3), Err(BodyFault::TooLarge));
+        for wrong in [&b""[..], b"{", b"{} {}", b"nonsense"] {
+            assert!(matches!(
+                json_body::<Value>(wrong, 64),
+                Err(BodyFault::Unreadable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn each_kind_of_body_keeps_its_own_words() {
+        let reason = |e: ApiErr| (e.reason, e.field);
+        let max = crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+        let field = Some("body".to_string());
+        assert_eq!(
+            reason(read_body(&Bytes::from(vec![b' '; max + 1])).unwrap_err()),
+            ("payload_too_large:max:65536".to_string(), field.clone())
+        );
+        assert_eq!(
+            reason(read_body(&Bytes::from_static(b"{")).unwrap_err()),
+            ("expected_json".to_string(), field)
+        );
+        let long = Bytes::from(vec![b' '; MAX_BODY_BYTES + 1]);
+        assert_eq!(
+            reason(typed_body::<Value>(&long).unwrap_err()),
+            ("body_too_large".to_string(), None)
+        );
+        assert_eq!(
+            reason(envelope_body(&long).unwrap_err()),
+            ("body_too_large:max:262144".to_string(), None)
+        );
+        assert_eq!(
+            reason(envelope_body(&Bytes::from_static(b"{")).unwrap_err()),
+            ("malformed_json".to_string(), None)
+        );
     }
 }
