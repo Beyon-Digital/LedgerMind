@@ -1085,12 +1085,23 @@ export async function getCashPositions(
   );
 }
 
+/** These treasury reads take their book ONLY from the `x-book-id` header; a
+ * `book_id` in the query is ignored, and without the header the server answers
+ * 403 `book_required`. */
+function inBook(bookId: string | null | undefined, options: CallOptions): CallOptions {
+  return {
+    ...options,
+    headers: { ...(bookId ? { "x-book-id": bookId } : {}), ...options.headers },
+  };
+}
+
 export async function listForecastRuns(
+  bookId: string | null | undefined,
   limit = 20,
   options: CallOptions = {},
 ): Promise<ForecastRunRow[]> {
   const res = unwrapV2Read<{ runs?: ForecastRunRow[] }>(
-    await financeV2.reads.readTreasuryListForecastRuns({ limit }, options),
+    await financeV2.reads.readTreasuryListForecastRuns({ limit }, inBook(bookId, options)),
   );
   return res.runs ?? [];
 }
@@ -1105,43 +1116,36 @@ export async function getForecast(
 }
 
 export async function listTreasurySuggestions(
+  bookId: string | null | undefined,
   params: { status?: string; limit?: number } = {},
   options: CallOptions = {},
 ): Promise<TreasurySuggestionRow[]> {
   const res = unwrapV2Read<{ suggestions?: TreasurySuggestionRow[] }>(
     await financeV2.reads.readTreasuryListSuggestions(
       { status: (params.status ?? null) as never, limit: params.limit ?? 50 },
-      options,
+      inBook(bookId, options),
     ),
   );
   return res.suggestions ?? [];
 }
 
-/** `treasury/list_cash_accounts` resolves the book ONLY from the
- * `x-book-id` header — `book_id` query params are ignored (verified:
- * 403 `book_required` without the header). Pass the scoped book here. */
 export async function listCashAccounts(
   bookId: string | null | undefined,
   options: CallOptions = {},
 ): Promise<TreasuryAccountRow[]> {
   const res = unwrapV2Read<{ cash_accounts?: TreasuryAccountRow[] }>(
-    await financeV2.reads.readTreasuryListCashAccounts(
-      {},
-      {
-        ...options,
-        headers: { ...(bookId ? { "x-book-id": bookId } : {}), ...options.headers },
-      },
-    ),
+    await financeV2.reads.readTreasuryListCashAccounts({}, inBook(bookId, options)),
   );
   return res.cash_accounts ?? [];
 }
 
 export async function listScenarioEvaluations(
+  bookId: string | null | undefined,
   limit = 20,
   options: CallOptions = {},
 ): Promise<JsonRecord[]> {
   const res = unwrapV2Read<{ evaluations?: JsonRecord[] }>(
-    await financeV2.reads.readTreasuryListScenarioEvaluations({ limit }, options),
+    await financeV2.reads.readTreasuryListScenarioEvaluations({ limit }, inBook(bookId, options)),
   );
   return res.evaluations ?? [];
 }

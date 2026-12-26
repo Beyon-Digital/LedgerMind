@@ -49,10 +49,10 @@ export function TreasuryScreen(): React.JSX.Element {
       getCashPositions({ book_id: bookId ?? undefined }, { signal }),
   });
   const runs = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "forecast-runs"],
+    queryKey: [...workspaceKeys.tenant(tenant), "forecast-runs", bookId],
     staleTime: stale.overview,
-    enabled: tab === "forecast",
-    queryFn: ({ signal }) => listForecastRuns(20, { signal }),
+    enabled: tab === "forecast" && bookId != null,
+    queryFn: ({ signal }) => listForecastRuns(bookId, 20, { signal }),
   });
   const forecast = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "forecast", runId],
@@ -61,10 +61,10 @@ export function TreasuryScreen(): React.JSX.Element {
     queryFn: ({ signal }) => getForecast(runId as string, { signal }),
   });
   const suggestions = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "treasury-suggestions"],
+    queryKey: [...workspaceKeys.tenant(tenant), "treasury-suggestions", bookId],
     staleTime: stale.overview,
-    enabled: tab === "suggestions",
-    queryFn: ({ signal }) => listTreasurySuggestions({}, { signal }),
+    enabled: tab === "suggestions" && bookId != null,
+    queryFn: ({ signal }) => listTreasurySuggestions(bookId, {}, { signal }),
   });
   const accounts = useQuery({
     queryKey: workspaceKeys.cashAccounts(tenant, bookId),
