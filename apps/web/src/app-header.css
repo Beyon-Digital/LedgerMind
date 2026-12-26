@@ -33,7 +33,8 @@
 }
 .lm-appbar-title {
   display: flex;
-  flex: 1 1 0;
+  /* Room for a short title: with less, the last actions take a second row. */
+  flex: 1 1 96px;
   min-width: 0;
   align-items: center;
   gap: 12px;
