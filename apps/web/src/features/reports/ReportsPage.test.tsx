@@ -574,10 +574,10 @@ it("compares the budget in force with the books, over the periods chosen", async
   });
 });
 
-it("says the statements still go by posting time, which cash flow does not", async () => {
+it("says the statements go by accounting date in the books’ currency", async () => {
   mount();
   await screen.findByRole("table", { name: "Profit and loss" });
-  expect(screen.getByText("By posting time, in the currency of each entry")).toBeInTheDocument();
+  expect(screen.getByText("By accounting date, in the books’ currency")).toBeInTheDocument();
 });
 
 it("compares the control accounts for the primary book", async () => {

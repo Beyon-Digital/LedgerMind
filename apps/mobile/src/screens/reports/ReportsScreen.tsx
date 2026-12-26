@@ -53,9 +53,8 @@ const KINDS: { value: ReportKind; label: string; icon: IconName }[] = [
   { value: "tie-out", label: "Control accounts", icon: "link" },
 ];
 
-/** These three go by another rule than cash flow and budgets, so each report
- * says which it follows. The web's words. */
-const BY_POSTING = "By posting time, in the currency of each entry";
+/** Which date an entry counts on, and in which currency. The web's words. */
+const BY_DATE = "By accounting date, in the books’ currency";
 
 export function ReportsScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -271,7 +270,7 @@ export function ReportsScreen(): React.JSX.Element {
               totals={report.totals}
               totalsName={report.totalsName}
               currency={base}
-              basis={BY_POSTING}
+              basis={BY_DATE}
             />
           ) : (
             <CardShell

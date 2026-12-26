@@ -87,12 +87,10 @@ interface ReportDefinition {
   period: "range" | "as-at" | "budget";
   columns: number;
   empty: string;
-  /** Which date an entry counts on, and in which currency: the statements do
-   * not agree yet, so each says. */
+  /** Which date an entry counts on, and in which currency. */
   basis?: string;
 }
 
-const BY_POSTING = "By posting time, in the currency of each entry";
 const BY_DATE = "By accounting date, in the books’ currency";
 
 const REPORTS: readonly ReportDefinition[] = [
@@ -103,7 +101,7 @@ const REPORTS: readonly ReportDefinition[] = [
     period: "range",
     columns: 3,
     empty: "Nothing posted this period",
-    basis: BY_POSTING,
+    basis: BY_DATE,
   },
   {
     value: "balance",
@@ -112,7 +110,7 @@ const REPORTS: readonly ReportDefinition[] = [
     period: "as-at",
     columns: 3,
     empty: "No balances at this date",
-    basis: BY_POSTING,
+    basis: BY_DATE,
   },
   {
     value: "trial",
@@ -121,7 +119,7 @@ const REPORTS: readonly ReportDefinition[] = [
     period: "range",
     columns: 5,
     empty: "Nothing posted this period",
-    basis: BY_POSTING,
+    basis: BY_DATE,
   },
   {
     value: "cash-flow",
