@@ -465,17 +465,20 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
           <div className="lm-appbar-title">
             <div ref={setTitleSlot} className="lm-appbar-slot" />
             {headerClaims.length === 0 ? <span className="lm-context-title">{title}</span> : null}
-            <button
-              type="button"
-              className="lm-context-workspace"
-              onClick={() => {
-                workspaceOpener.remember();
-                setWorkspaceOpen(true);
-              }}
-            >
-              <span>{workspaceLabel}</span>
-              <Icon name="down" size={12} />
-            </button>
+            {/* An open sidebar has this switch; the room goes to the page's title. */}
+            {compact || sidebarCollapsed ? (
+              <button
+                type="button"
+                className="lm-context-workspace"
+                onClick={() => {
+                  workspaceOpener.remember();
+                  setWorkspaceOpen(true);
+                }}
+              >
+                <span>{workspaceLabel}</span>
+                <Icon name="down" size={12} />
+              </button>
+            ) : null}
           </div>
           <div ref={setActionsSlot} className="lm-appbar-actions" />
           <div className="lm-context-actions">

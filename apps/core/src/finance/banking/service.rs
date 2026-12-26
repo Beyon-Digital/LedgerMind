@@ -337,7 +337,7 @@ pub async fn stage_import(
     let source_sha256 = digest::sha256_bytes_hex(&spec.content);
     let content_bytes = spec.content.len() as i64;
     let import_id = digest::import_id(&ctx.entity_id(), &spec.bank_account_id, &source_sha256);
-    let echo = serde_json::json!({
+    let mut echo = serde_json::json!({
         "bank_account_id": spec.bank_account_id.to_string(),
         "source_kind": spec.source_kind.as_str(),
         "source_name": spec.source_name,
@@ -347,6 +347,10 @@ pub async fn stage_import(
         "parser_version": spec.parser_version,
         "mapping": spec.mapping,
     });
+    // Named only when asked for, so a request stored before it existed replays.
+    if spec.review {
+        echo["review"] = true.into();
+    }
     let env = envelope(
         ctx,
         OP_IMPORT_STAGE,

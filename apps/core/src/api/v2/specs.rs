@@ -1059,6 +1059,7 @@ pub fn decode_importstagespec_v(
         parser_name: string_field(v, "parser_name")?,
         parser_version: i32_field(v, "parser_version")?,
         mapping: value_field(v, "mapping")?,
+        review: opt_bool_field(v, "review")?.unwrap_or(false),
     })
 }
 

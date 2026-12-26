@@ -494,6 +494,7 @@ describe("a statement file", () => {
           description: "Narration",
         },
       },
+      review: true,
     });
     fireEvent.press(go);
     expect(await screen.findByText("1 line imported")).toBeTruthy();

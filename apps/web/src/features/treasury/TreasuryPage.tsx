@@ -126,9 +126,10 @@ export function TreasuryPage(): React.JSX.Element {
     queryFn: ({ signal }) => getCashPositions({ book_id: scope.bookId ?? undefined }, { signal }),
   });
   const runs = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "forecast-runs"],
+    queryKey: [...workspaceKeys.tenant(tenant), "forecast-runs", scope.bookId],
     staleTime: stale.overview,
-    queryFn: ({ signal }) => listForecastRuns(20, { signal }),
+    enabled: scope.bookId != null,
+    queryFn: ({ signal }) => listForecastRuns(scope.bookId, 20, { signal }),
   });
   // The list is newest first, so the newest forecast shows until one is picked.
   const shownRunId = runId ?? runs.data?.[0]?.forecast_run_id ?? null;
@@ -140,17 +141,22 @@ export function TreasuryPage(): React.JSX.Element {
     queryFn: ({ signal }) => getForecast(shownRunId as string, { signal }),
   });
   const suggestions = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "treasury-suggestions", suggestionStatus],
+    queryKey: [
+      ...workspaceKeys.tenant(tenant),
+      "treasury-suggestions",
+      scope.bookId,
+      suggestionStatus,
+    ],
     staleTime: stale.overview,
-    enabled: tab === "suggestions",
+    enabled: tab === "suggestions" && scope.bookId != null,
     queryFn: ({ signal }) =>
-      listTreasurySuggestions({ status: suggestionStatus || undefined }, { signal }),
+      listTreasurySuggestions(scope.bookId, { status: suggestionStatus || undefined }, { signal }),
   });
   const evaluations = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "treasury-evaluations"],
+    queryKey: [...workspaceKeys.tenant(tenant), "treasury-evaluations", scope.bookId],
     staleTime: stale.overview,
-    enabled: tab === "scenarios",
-    queryFn: ({ signal }) => listScenarioEvaluations(20, { signal }),
+    enabled: tab === "scenarios" && scope.bookId != null,
+    queryFn: ({ signal }) => listScenarioEvaluations(scope.bookId, 20, { signal }),
   });
   const accounts = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "treasury-accounts", scope.bookId],

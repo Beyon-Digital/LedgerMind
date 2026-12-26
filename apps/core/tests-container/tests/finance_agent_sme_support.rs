@@ -914,6 +914,7 @@ async fn stage_and_drive(
             parser_name: "csv".into(),
             parser_version: 1,
             mapping: csv_mapping(),
+            review: false,
         },
         None,
         None,
