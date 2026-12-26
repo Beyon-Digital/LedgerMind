@@ -2645,14 +2645,17 @@ pub async fn s6_guards_hold_in_the_database(reg: &DbRegistry, t: &Tenant, w: &Wo
     );
 
     // The journal and the sequence.
-    for sql in [
+    for (nth, sql) in [
         format!("UPDATE sales_order_events SET kind = 'UPDATED' WHERE sales_order_id = '{live}'"),
         format!("DELETE FROM sales_order_events WHERE sales_order_id = '{live}'"),
         "UPDATE sales_order_counters SET last_number = last_number + 2".to_string(),
         "UPDATE sales_order_counters SET last_number = last_number - 1".to_string(),
         "DELETE FROM sales_order_counters".to_string(),
-    ] {
-        assert!(fails(sql.clone()).await, "refused: {sql}");
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(fails(sql).await, "change {nth} is refused");
     }
 
     // Deliveries are append-only and keep their shape.

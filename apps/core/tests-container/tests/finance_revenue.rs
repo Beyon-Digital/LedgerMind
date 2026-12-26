@@ -373,7 +373,8 @@ fn committed(exec: &Result<Execution, RevenueError>) -> serde_json::Value {
     let receipt = match exec {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
-    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    let came_to = (receipt.state.as_str(), receipt.error_code.as_deref());
+    assert_eq!(came_to, ("SUCCEEDED", None));
     receipt.result.clone().expect("result json")
 }
 

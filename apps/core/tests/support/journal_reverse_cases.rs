@@ -1303,7 +1303,7 @@ pub async fn post_and_reversal_leave_every_account_at_zero(reg: &DbRegistry, env
         assert_eq!(
             *net,
             start.get(account).copied().unwrap_or(Decimal::ZERO),
-            "{account} is back where it started"
+            "every balance is back where it started"
         );
     }
 }
