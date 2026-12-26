@@ -43,5 +43,6 @@ below.
 - **No TDS or TCS rates are included.** You enter the rates that apply to you.
 - It is a preview. Back up often: Workspaces, **…**, **Back up**. The backup file is not
   encrypted, so keep it somewhere safe.
-- This version may not update itself. Look here for the next one; your books stay where
-  they are when you install over it.
+- **LedgerMind** looks for a newer version when it opens and asks before it installs one.
+  **LedgerMind Community** does not update itself: look here for the next version. Your
+  books stay where they are when you install over it.
