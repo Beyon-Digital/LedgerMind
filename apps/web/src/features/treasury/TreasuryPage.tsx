@@ -23,6 +23,7 @@ import {
 } from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
 import { useAttempt } from "../../lib/attempt";
+import { formatDate } from "../../lib/dates";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -45,13 +46,17 @@ import {
   listTreasurySuggestions,
   runForecast,
   type CashPositionAccountRow,
-  type ForecastLineRow,
   type ForecastRunRow,
   type TreasuryAccountRow,
   type TreasurySuggestionRow,
 } from "../../lib/workbench";
 import type { JsonRecord } from "@finops/api-client";
-import { formatAmount, uncountedAccounts } from "@finops/api-client";
+import {
+  forecastWeeks,
+  formatAmount,
+  uncountedAccounts,
+  type ForecastWeek,
+} from "@finops/api-client";
 import { inWords } from "../common/list";
 import { todayIsoDate } from "../money-in/model";
 import { listBankAccounts, suiteKeys } from "../suite/api";
@@ -78,6 +83,13 @@ const SUGGESTION_ICON: Record<string, IconName> = {
   FUND_DEFICIT_PREP: "bank",
   ACCELERATE_RECEIPT: "money-in",
 };
+
+const DAY = { month: "short", day: "numeric" } as const;
+/** The first is today, with all that is overdue. */
+const weekName = (week: ForecastWeek): string =>
+  week.week_index === 0
+    ? "Now"
+    : `${formatDate(week.week_start, DAY) ?? ""} – ${formatDate(week.week_end, DAY) ?? ""}`;
 
 function withIcon(icon: IconName, text: string): React.JSX.Element {
   return (
@@ -260,14 +272,13 @@ export function TreasuryPage(): React.JSX.Element {
         />
       ) : null}
       {run.isError ? <InlineError message={inWords(run.error)} /> : null}
-      <TableCard<ForecastLineRow>
+      <TableCard<ForecastWeek>
         icon="trend"
         title="Forecast"
         subtitle={
           shownRun
             ? [
                 `As of ${fmtDate(shownRun.as_of)}`,
-                titleCase(shownRun.kind),
                 `${shownRun.horizon_weeks} weeks`,
                 shownRun.functional_currency,
                 shownRun.stale_sources ? "Stale" : "Fresh",
@@ -275,25 +286,34 @@ export function TreasuryPage(): React.JSX.Element {
             : undefined
         }
         columns={[
-          { label: "Week", width: "70px", align: "right", render: (l) => String(l.week_index) },
-          { label: "Start", width: "110px", render: (l) => fmtDate(l.week_start) },
-          { label: "End", width: "110px", render: (l) => fmtDate(l.week_end) },
-          { label: "Measure", width: "1.4fr", render: (l) => titleCase(l.measure) },
+          { label: "Week", width: "1.4fr", render: weekName },
           {
-            label: "Amount",
-            width: "140px",
+            label: "Money in",
+            width: "1fr",
             align: "right",
-            render: (l) => formatAmount(l.amount, shownRun?.functional_currency),
+            render: (w) => formatAmount(w.money_in, shownRun?.functional_currency),
           },
           {
-            label: "Sources",
-            width: "70px",
+            label: "Money out",
+            width: "1fr",
             align: "right",
-            render: (l) => String(l.source_count),
+            render: (w) => formatAmount(w.money_out, shownRun?.functional_currency),
+          },
+          {
+            label: "Closing",
+            width: "1fr",
+            align: "right",
+            render: (w) => formatAmount(w.close, shownRun?.functional_currency),
+          },
+          {
+            label: "Confirmed only",
+            width: "1fr",
+            align: "right",
+            render: (w) => formatAmount(w.confirmed_close, shownRun?.functional_currency),
           },
         ]}
-        rows={forecast.data?.lines ?? []}
-        getKey={(l, i) => `${l.week_index}-${l.measure}-${i}`}
+        rows={forecastWeeks(forecast.data?.lines ?? [])}
+        getKey={(w) => w.week_index}
         loading={runs.isLoading || forecast.isLoading}
         error={runs.error || forecast.error ? queryError(runs.error ?? forecast.error) : null}
         onRetry={() => void (runs.error ? runs.refetch() : forecast.refetch())}

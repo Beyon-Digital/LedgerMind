@@ -197,3 +197,29 @@ it("says why a forecast was refused", async () => {
   await user.click(await screen.findByRole("button", { name: "Run forecast" }));
   expect(await screen.findByText("You do not have permission to do this.")).toBeInTheDocument();
 });
+
+it("shows a forecast one week to a row", async () => {
+  const line = (week_index: number, measure: string, amount: string) => ({
+    week_index,
+    week_start: week_index ? "2026-10-09" : "2026-10-08",
+    week_end: week_index ? "2026-10-18" : "2026-10-08",
+    measure,
+    amount,
+  });
+  vi.mocked(workbench.getForecast).mockResolvedValue({
+    ...run("newest", "2026-10-08"),
+    lines: [
+      line(0, "PROJECTED_CLOSE", "525520.0000"),
+      line(1, "SCHEDULED_OUT", "-100.0000"),
+      line(1, "EXPECTED_OUT", "-34900.0000"),
+      line(1, "PROJECTED_CLOSE", "490520.0000"),
+    ],
+    manifest: null,
+  } as unknown as workbench.ForecastDetail);
+  page();
+  const table = await screen.findByRole("table", { name: "Forecast" });
+  expect(within(table).getAllByRole("row")).toHaveLength(3);
+  const week = within(table).getByRole("row", { name: /Oct 9 – Oct 18/ });
+  expect(week).toHaveTextContent("35,000.00");
+  expect(week).toHaveTextContent("4,90,520.00");
+});
