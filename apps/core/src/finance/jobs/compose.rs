@@ -44,7 +44,7 @@ use crate::copilot::conversations::lane::AgentRuns;
 use crate::copilot::conversations::runner::RunnerEngine;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
-use crate::finance::commands::uow::Execution;
+use crate::finance::commands::uow::{self, Execution};
 use crate::finance::context::values::AccountingDate;
 use crate::finance::copilot::enterprise::{
     self, LiveModelAdapter, ModelAdapter, PlatformLmSource, RefusingAdapter,
@@ -216,9 +216,23 @@ impl host::PerEntityLane for AutomationsDue {
     }
 }
 
-/// What a daily scan did. The day's first one ran; every later pass gets its
-/// receipt back, which is no work: counted as work, it kept the host from ever
-/// resting between passes.
+/// Whether the day's scan already has its finished receipt. Asked before the
+/// command, because a replay adds a row to the permanent audit log, and a pass
+/// comes every few seconds for as long as the app is open.
+async fn already_scanned(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation: &str,
+    idempotency_key: &str,
+) -> Result<bool, JobsError> {
+    let recorded = uow::peek_receipt(registry, ctx, operation, idempotency_key)
+        .await
+        .map_err(|e| JobsError::dependency(format!("scan_receipt:{e:?}")))?;
+    Ok(recorded.is_some_and(|found| found.receipt.state.is_terminal()))
+}
+
+/// What a daily scan did. A receipt that another worker recorded first is no
+/// work: counted as work, it kept the host from ever resting between passes.
 fn scan_report(scan: &Execution) -> host::LaneReport {
     match scan {
         Execution::Committed { .. } => host::LaneReport {
@@ -260,6 +274,10 @@ impl host::PerEntityLane for RevenueScheduleScan {
             chrono::Utc::now().format("%Y-%m-%d")
         );
         Box::pin(async move {
+            let operation = revenue::service::OP_SCHEDULE_SCAN;
+            if already_scanned(registry, ctx, operation, &idem).await? {
+                return Ok(host::LaneReport::default());
+            }
             let scan = revenue::service::scan_schedule(registry, ctx, &idem, spec)
                 .await
                 .map_err(|e| JobsError::dependency(format!("revenue_scan:{e:?}")))?;
@@ -296,6 +314,10 @@ impl host::PerEntityLane for RecurringScan {
             chrono::Utc::now().format("%Y-%m-%d")
         );
         Box::pin(async move {
+            let operation = projects::service::OP_RECURRING_SCAN;
+            if already_scanned(registry, ctx, operation, &idem).await? {
+                return Ok(host::LaneReport::default());
+            }
             let scan = projects::service::scan_recurring(registry, ctx, &idem, spec)
                 .await
                 .map_err(|e| JobsError::dependency(format!("recurring_scan:{e:?}")))?;

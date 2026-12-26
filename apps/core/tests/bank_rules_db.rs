@@ -1008,9 +1008,10 @@ async fn a_file_being_checked_is_committed_only_by_the_person() {
     w.finish().await;
 }
 
-/// The host rests between passes when there is nothing to do. The daily scans
-/// answer every pass after the day's first with a stored receipt; counting that
-/// as work kept the worker running without a pause.
+/// The host rests between passes when there is nothing to do, and such a pass
+/// writes nothing to the permanent audit log. The daily scans once replayed
+/// their stored receipt on every pass: that counted as work, so the worker ran
+/// without a pause, and each replay added an audit row.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_with_nothing_to_do_rests() {
     let Some(w) = world().await else { return };
@@ -1051,7 +1052,19 @@ async fn a_worker_with_nothing_to_do_rests() {
         pass = host.run_pass().await.expect("pass");
     }
     assert!(!pass.did_work(), "still busy after {busy} passes: {pass:?}");
-    assert_eq!(scans(&pass), 0, "a replay is no work");
+    assert_eq!(scans(&pass), 0, "the day's scan is not repeated");
+    let audit = "command_audit_events";
+    let before = w.count(&w.a, audit).await;
+    assert!(before > 0, "the first scans were recorded");
+    for _ in 0..3 {
+        let idle = host.run_pass().await.expect("idle pass");
+        assert!(!idle.did_work(), "{idle:?}");
+    }
+    assert_eq!(
+        w.count(&w.a, audit).await,
+        before,
+        "an idle pass left a row"
+    );
     w.finish().await;
 }
 
