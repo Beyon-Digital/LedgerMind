@@ -35,7 +35,7 @@ use uuid::Uuid;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::HandlerOutcome;
 use crate::finance::commands::uow;
-use crate::finance::documents_out::{changed, row, text};
+use crate::finance::documents_out::{changed, text};
 use crate::render::format_money;
 
 /// Every payroll command, sorted.

@@ -360,7 +360,6 @@ pub async fn book(
     if !ctx.has_capability(cap::PAYMENT_RECORD) {
         return Err(CommandError::forbidden("capability:payment:record"));
     }
-    let entity_id = ctx.entity_id();
     let (run, run_line) = in_file_line(tx, ctx, run_line_id).await?;
     if run.salary {
         return Err(CommandError::forbidden("salary_is_recorded_in_payroll"));
