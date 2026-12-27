@@ -131,6 +131,13 @@ describe("statement normalization", () => {
       ),
     ).toThrow();
   });
+  it("reads each escaped character in an OFX name once", () => {
+    const text =
+      "<OFX><CURDEF>INR<BANKTRANLIST><STMTTRN><DTPOSTED>20261002<TRNAMT>-10<FITID>T1<NAME>A &amp;lt;b&amp;gt; &lt;c&gt;</STMTTRN></BANKTRANLIST></OFX>";
+    expect(
+      parseStatement(text, { ...options, format: "OFX" }).lines[0]!.description,
+    ).toBe("A &lt;b&gt; <c>");
+  });
   it("flags duplicate provider identities and refuses mixed account/currency OFX", () => {
     const txn = "<STMTTRN><DTPOSTED>20261002<TRNAMT>-10<FITID>SAME</STMTTRN>";
     const result = parseStatement(

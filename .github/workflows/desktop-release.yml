@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'desktop-vX.Y.Z; an existing tag selects its commit, a new tag uses the selected ref'
+        description: 'desktop-vX.Y.Z; for a tag that exists, start the run from that tag'
         required: true
         type: string
       publish:
@@ -54,10 +54,13 @@ jobs:
           set -euo pipefail
           node scripts/desktop-artifacts.mjs version "$RELEASE_TAG"
           git fetch origin main --tags
-          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
-            source_sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
-          else
-            source_sha="$SELECTED_SHA"
+          # The run builds the commit it was started from and no other, so no
+          # job here runs code that its own ref and cache scope do not cover.
+          source_sha="$SELECTED_SHA"
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG" &&
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" != "$source_sha" ]]; then
+            echo "FINANCE-GATE-BLOCKED: $RELEASE_TAG is another commit. Start the run with --ref $RELEASE_TAG."
+            exit 1
           fi
           if ! git merge-base --is-ancestor "$source_sha" origin/main; then
             echo 'FINANCE-GATE-BLOCKED: desktop release source must belong to main.'
@@ -74,9 +77,9 @@ jobs:
     # Allow both finite suite budgets (60 + 90 minutes) plus cold setup/clippy.
     timeout-minutes: 210
     steps:
+      # The commit the run was started from, which `source` has accepted.
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - name: Install native build dependencies
         run: |
