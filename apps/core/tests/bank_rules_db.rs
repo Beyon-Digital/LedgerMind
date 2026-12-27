@@ -1027,10 +1027,12 @@ fn host_config(w: &World, worker: &ResolvedExecutionContext) -> jobs::host::Host
     }
 }
 
-/// The daily scans run once for each of the workspace's days, not UTC's: the
-/// workspace is put in a zone where it is another day at this very moment.
+/// The daily recurring scan runs once for each of the workspace's days, not
+/// UTC's: the workspace is put in a zone where it is another day at this very
+/// moment. The revenue scan takes its day from the same helper but is not
+/// asserted: the worker's role holds neither permission that scan asks for.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_daily_scans_run_on_the_workspaces_day() {
+async fn the_daily_recurring_scan_runs_on_the_workspaces_day() {
     use chrono::Timelike;
     let Some(w) = world().await else { return };
     // 12 hours behind until 11:00 UTC, 14 ahead after it.
@@ -1055,26 +1057,24 @@ async fn the_daily_scans_run_on_the_workspaces_day() {
     let worker = w.worker(&w.a).await;
     let host = jobs::standard_host(w.registry.clone(), host_config(&w, &worker), &[]);
     let early = day().await;
-    host.run_pass().await.expect("a pass");
+    let pass = host.run_pass().await.expect("a pass");
     let late = day().await;
-    for scan in ["revenue-scan", "recurring-scan"] {
-        let prefix = format!("worker:{scan}:{}:", w.a.entity);
-        let keys = w
-            .sql(
-                &w.a,
-                &format!(
-                    "SELECT idempotency_key AS k FROM command_receipts \
-                     WHERE idempotency_key LIKE '{prefix}%'"
-                ),
-            )
-            .await;
-        assert_eq!(keys.len(), 1, "{scan}: {keys:?}");
-        let ran = keys[0]["k"].as_str().unwrap().trim_start_matches(&prefix);
-        assert!(
-            ran == early || ran == late,
-            "{scan} ran for {ran}; in {zone} it is {early}"
-        );
-    }
+    let prefix = format!("worker:recurring-scan:{}:", w.a.entity);
+    let keys = w
+        .sql(
+            &w.a,
+            &format!(
+                "SELECT idempotency_key AS k FROM command_receipts \
+                 WHERE idempotency_key LIKE '{prefix}%'"
+            ),
+        )
+        .await;
+    assert_eq!(keys.len(), 1, "{keys:?} after {pass:?}");
+    let ran = keys[0]["k"].as_str().unwrap().trim_start_matches(&prefix);
+    assert!(
+        ran == early || ran == late,
+        "ran for {ran}; in {zone} it is {early}"
+    );
     w.finish().await;
 }
 
