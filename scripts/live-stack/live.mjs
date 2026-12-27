@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { API, ISSUER, MAIL, WEB, ask, call, person } from "./api.mjs";
+import { PORT as PHONE_PORT, phoneKey, phoneSettings, relay } from "./phone.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -201,6 +202,20 @@ function web() {
   console.log(`Web app ${WEB}\nOperator screens http://localhost:18445`);
 }
 
+/** Let a real phone on this Wi-Fi in, until Ctrl-C. */
+function phone() {
+  relay(phoneKey(LIVE)).listen(PHONE_PORT, () =>
+    console.log(`A phone built with "phone-build" can reach this stack on port ${PHONE_PORT}.`),
+  );
+}
+
+/** Run a build with the phone's settings in its environment; they hold the key. */
+function phoneBuild([program, ...args]) {
+  if (!program) fail("Usage: phone-build <command that builds the app>");
+  const env = { ...process.env, ...phoneSettings(LIVE) };
+  process.exit(spawnSync(program, args, { stdio: "inherit", env }).status ?? 1);
+}
+
 function operator() {
   // The first operator cannot be made through the API: docs/admin/api-contract.md,
   // "Granting platform admin". This reaches only the stack's own database.
@@ -264,7 +279,15 @@ function remove(confirmed) {
         "sign-in key and recorded mail. Nothing else is touched, and the binaries stay. To do it: remove --yes",
     );
   composed(["down", "--volumes", "--remove-orphans"]);
-  for (const name of ["db.env", "mail.env", "core.env", "worker-principal.env", "issuer", "mail"])
+  for (const name of [
+    "db.env",
+    "mail.env",
+    "core.env",
+    "worker-principal.env",
+    "issuer",
+    "mail",
+    "phone.key",
+  ])
     fs.rmSync(path.join(LIVE, name), { recursive: true, force: true });
   console.log(`Removed. The binaries are still in ${path.relative(process.cwd(), BIN) || BIN}.`);
 }
@@ -292,6 +315,8 @@ const commands = {
   binaries: () => binaries(argument),
   up,
   web,
+  phone,
+  "phone-build": () => phoneBuild(rest),
   seed: async () => (await import("./seed.mjs")).seed(),
   check: async () => (await import("./seed.mjs")).check(),
   call: () => send(rest),
@@ -310,6 +335,8 @@ if (!Object.hasOwn(commands, command ?? ""))
   seed               add the sample firm through the API; safe to repeat
   check              read it back and say what is wrong
   web                serve the web app and operator screens until Ctrl-C
+  phone              let a real phone on this Wi-Fi in, until Ctrl-C
+  phone-build <cmd>  build the phone app with this stack's address in it
   call <person> <workspace or -> <METHOD> </path> [json | @file]
                      one API request, for what has no screen yet
   operator           let Olive Grant open the operator screens

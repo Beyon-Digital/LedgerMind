@@ -79,7 +79,7 @@ nothing else. The binaries stay in `out/live-stack/bin`, the image in Docker.
 
 ### What it can and cannot reach
 
-- Its own compose project (`ledgermind-live`), volumes and database. It never names the developer stack's database, so both can run at once. All ports are on 127.0.0.1.
+- Its own compose project (`ledgermind-live`), volumes and database. It never names the developer stack's database, so both can run at once. All ports are on 127.0.0.1, except the phone relay's (18446) while it runs.
 - Keys and passwords are made once in `out/live-stack/*.env` (readable by you only) and never printed. Losing them makes sealed data unreadable, so remove the stack instead of deleting them.
 - The sign-in page has no passwords. Only this stack trusts it.
 
@@ -117,7 +117,29 @@ Start its bundler against this stack, from `apps/mobile`:
 EXPO_PUBLIC_API_BASE_URL=http://localhost:18441 EXPO_PUBLIC_AUTH_ISSUER_URL=http://127.0.0.1:18442 EXPO_PUBLIC_AUTH_CLIENT_ID=ledgermind-mobile-live EXPO_PUBLIC_AUTH_AUDIENCE=ledgermind-live npx expo start --dev-client --clear
 ```
 
-A real phone cannot reach it: every port is on this Mac only.
+### A real iPhone
+
+The stack's own ports stay on this Mac. A relay lets a phone on the same Wi-Fi in,
+and answers only to a long random key that the build puts in the app. Install that
+build on your own phone only: whoever has it can sign in as anybody in the stack.
+
+```bash
+node scripts/live-stack/live.mjs phone
+```
+
+Build and sign with your Apple team, from the repository's root, after
+`npx expo prebuild -p ios` in `apps/mobile`. Turn `EXUpdatesEnabled` off in the
+generated `Expo.plist` while `app.json` has no Expo project:
+
+```bash
+node scripts/live-stack/live.mjs phone-build xcodebuild -workspace apps/mobile/ios/LedgerMind.xcworkspace -scheme LedgerMind -configuration Release -destination generic/platform=iOS -derivedDataPath out/live-stack/ios-build -allowProvisioningUpdates DEVELOPMENT_TEAM=<team> build
+```
+
+```bash
+xcrun devicectl device install app --device <device> out/live-stack/ios-build/Build/Products/Release-iphoneos/LedgerMind.app
+```
+
+`remove --yes` deletes the key, so the app has to be built again after it.
 
 ## Walkthrough
 
@@ -232,7 +254,7 @@ node scripts/live-stack/live.mjs call client "<its name>" POST /api/v1/media @/p
 | Webhooks arriving | addresses on this Mac are refused on purpose | the delivery list shows the refusal |
 | Subscriptions and payment | the billing service is not part of this | operator plans, without charging |
 | Answers from an AI, moderation checks | the mock has none | the error path |
-| Push notifications, Face ID, a real phone | device or store features | simulator |
+| Push notifications | not built | none |
 | Speed | translated servers | none |
 
 ## When something is wrong
