@@ -679,12 +679,15 @@ async fn payer(
 ) -> Result<(String, String), CommandError> {
     let row = tx
         .query_one(stmt(
-            "SELECT e.legal_name, b.secret_ref, \
-                    ((NOW() AT TIME ZONE e.accounting_timezone)::date > $3::date) AS passed \
-               FROM legal_entity_profile e \
-               JOIN bank_accounts b ON b.entity_id = e.entity_id \
-              WHERE e.entity_id = $1::uuid AND b.bank_account_id = $2::uuid \
-                AND b.status = 'ACTIVE'",
+            concat!(
+                "SELECT e.legal_name, b.secret_ref, ((NOW() AT TIME ZONE ",
+                crate::finance::clock::zone_sql!("e.accounting_timezone"),
+                ")::date > $3::date) AS passed \
+                   FROM legal_entity_profile e \
+                   JOIN bank_accounts b ON b.entity_id = e.entity_id \
+                  WHERE e.entity_id = $1::uuid AND b.bank_account_id = $2::uuid \
+                    AND b.status = 'ACTIVE'"
+            ),
             vec![
                 entity_id.to_string().into(),
                 run.bank_account_id.to_string().into(),

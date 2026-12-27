@@ -30,14 +30,39 @@ pub struct Clock {
     pub now: DateTime<Utc>,
 }
 
+/// India's zone by the name every Postgres knows. Browsers still report the old
+/// one, `Asia/Calcutta`, which some Postgres images leave out.
+pub fn current_zone_name(zone: &str) -> &str {
+    match zone {
+        "Asia/Calcutta" => "Asia/Kolkata",
+        other => other,
+    }
+}
+
+/// [`current_zone_name`] of a stored zone, as SQL: `zone_sql!("e.accounting_timezone")`.
+/// The zone was resolved by Postgres when the workspace was made, so nothing else
+/// about it is checked.
+macro_rules! zone_sql {
+    ($column:literal) => {
+        concat!(
+            "(CASE ",
+            $column,
+            " WHEN 'Asia/Calcutta' THEN 'Asia/Kolkata' ELSE ",
+            $column,
+            " END)"
+        )
+    };
+}
+pub(crate) use zone_sql;
+
 /// A SQL expression for the workspace's today, for a statement that has the
-/// entity id as a parameter: `today_sql!("$1::uuid")`. The zone was resolved by
-/// Postgres when the workspace was made, so it is used as stored.
+/// entity id as a parameter: `today_sql!("$1::uuid")`.
 macro_rules! today_sql {
     ($entity:literal) => {
         concat!(
-            "COALESCE((SELECT (NOW() AT TIME ZONE z.accounting_timezone)::date \
-             FROM legal_entity_profile z WHERE z.entity_id = ",
+            "COALESCE((SELECT (NOW() AT TIME ZONE ",
+            $crate::finance::clock::zone_sql!("z.accounting_timezone"),
+            ")::date FROM legal_entity_profile z WHERE z.entity_id = ",
             $entity,
             "), CURRENT_DATE)"
         )
@@ -50,8 +75,8 @@ pub(crate) use today_sql;
 /// zones nearly every workspace has are answered without it.
 const CLOCK_SQL: &str = "WITH z AS ( \
        SELECT CASE \
-         WHEN p.accounting_timezone IN ('UTC', 'Asia/Kolkata', 'Asia/Calcutta') \
-           THEN p.accounting_timezone \
+         WHEN p.accounting_timezone IN ('Asia/Kolkata', 'Asia/Calcutta') THEN 'Asia/Kolkata' \
+         WHEN p.accounting_timezone = 'UTC' THEN 'UTC' \
          WHEN EXISTS (SELECT 1 FROM pg_timezone_names n WHERE n.name = p.accounting_timezone) \
            THEN p.accounting_timezone \
          ELSE 'UTC' END AS tz \
@@ -155,7 +180,15 @@ mod tests {
     fn the_sql_expression_names_the_entity_it_was_given() {
         let sql = today_sql!("$1::uuid");
         assert!(sql.contains("z.entity_id = $1::uuid)"), "{sql}");
-        assert!(sql.starts_with("COALESCE((SELECT (NOW() AT TIME ZONE"));
+        assert!(sql.starts_with(
+            "COALESCE((SELECT (NOW() AT TIME ZONE (CASE z.accounting_timezone WHEN 'Asia/Calcutta'"
+        ));
+    }
+
+    #[test]
+    fn indias_old_zone_name_reads_as_its_current_one() {
+        assert_eq!(current_zone_name("Asia/Calcutta"), "Asia/Kolkata");
+        assert_eq!(current_zone_name("Europe/Paris"), "Europe/Paris");
     }
 
     #[test]

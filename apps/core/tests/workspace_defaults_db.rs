@@ -887,8 +887,15 @@ async fn the_business_day_starts_at_midnight_in_india() {
         }
     };
 
+    // Browsers report the old name, which this Postgres may not know.
     for zone in ["Asia/Kolkata", "Asia/Calcutta"] {
-        day_in(&world, zone).await;
+        world
+            .exec(&format!(
+                "UPDATE legal_entity_profile SET accounting_timezone = '{zone}'"
+            ))
+            .await;
+        world.read("commercial/list_catalog_items").await;
+        world.read("payments/run_candidates").await;
         // One second before midnight, then every quarter of an hour to 05:30.
         assert_eq!(
             day_at("2026-12-26T23:59:59+05:30".into()).await,
@@ -922,6 +929,43 @@ async fn the_business_day_starts_at_midnight_in_india() {
     let nobody = clock::clock(&tx, &Uuid::new_v4()).await.expect("reads");
     assert_eq!(nobody.timezone, "UTC");
     tx.commit().await.unwrap();
+    world.finish().await;
+}
+
+/// Chrome says `Asia/Calcutta` in India. The company opens whether or not the
+/// database knows that name, and is stored under the current one.
+#[tokio::test]
+async fn a_company_opens_with_indias_old_zone_name() {
+    let Some(world) = world().await else { return };
+    let made = identity::provision_company(
+        &world.registry,
+        world.owner,
+        "https://issuer.test",
+        "calcutta-company",
+        &ProvisionCompanyRequest {
+            organization: OrganizationTarget::New {
+                name: "Cedar Group".into(),
+            },
+            entity_display_name: "Cedar Traders".into(),
+            preferences: Preferences {
+                base_currency: "INR".into(),
+                country: "IN".into(),
+                fiscal_year_start_month: 4,
+                business_type: "service".into(),
+            },
+            accounting_timezone: "Asia/Calcutta".into(),
+            country_pack_version: None,
+        },
+    )
+    .await
+    .expect("the company opens");
+    let schema = schema_name(made.result_tenant_id.expect("tenant"));
+    let stored = world
+        .sql(&format!(
+            "SELECT accounting_timezone AS zone FROM \"{schema}\".legal_entity_profile"
+        ))
+        .await;
+    assert_eq!(stored, vec![json!({"zone": "Asia/Kolkata"})]);
     world.finish().await;
 }
 

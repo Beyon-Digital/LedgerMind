@@ -20,7 +20,8 @@ pub const MAX_CANDIDATES: i64 = 500;
 /// file (`problem`, null when it can). `$1` entity, `$2` comma-separated intent
 /// ids (or null for all), `$3` limit. The candidates read shows this and
 /// `payments.run.create` obeys it, so the two cannot disagree.
-pub const CANDIDATES: &str = r#"
+pub const CANDIDATES: &str = concat!(
+    r#"
 SELECT i.intent_id::text AS intent_id, i.party_id::text AS party_id,
        p.display_name AS party_name, i.book_id::text AS book_id,
        i.currency, i.total::text AS amount, i.value_date::text AS pay_date,
@@ -37,7 +38,9 @@ SELECT i.intent_id::text AS intent_id, i.party_id::text AS party_id,
        CASE
          WHEN a.state <> 'APPROVED' OR a.consumed_command_id IS NOT NULL
               OR a.expires_at <= NOW() THEN 'approval_expired'
-         WHEN i.value_date < (NOW() AT TIME ZONE e.accounting_timezone)::date
+         WHEN i.value_date < (NOW() AT TIME ZONE "#,
+    crate::finance::clock::zone_sql!("e.accounting_timezone"),
+    r#")::date
               THEN 'pay_date_passed'
          WHEN b.bank_account_id IS NULL THEN 'no_bank_account'
          WHEN i.currency <> e.functional_currency THEN 'foreign_currency_not_supported'
@@ -89,7 +92,8 @@ WHERE i.entity_id = $1::uuid AND i.lifecycle = 'APPROVED' AND i.connector = 'LIV
                    WHERE l.intent_id = i.intent_id AND l.state IN ('INCLUDED','IN_FILE','PAID'))
 ORDER BY i.value_date, i.intent_id
 LIMIT $3
-"#;
+"#
+);
 pub const CANDIDATES_ORDER: &str = "pay_date, party_name, intent_id";
 
 /// The runs. `$1` entity, `$2` status (or null), `$3` one run (or null).

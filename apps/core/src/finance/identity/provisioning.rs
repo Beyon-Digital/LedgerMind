@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::db::routing::{resolve_target, with_tenant_connection};
 use crate::db::DbRegistry;
+use crate::finance::clock::current_zone_name;
 use crate::workspaces::{self, sql, Preferences};
 
 use super::ddl;
@@ -631,7 +632,7 @@ async fn step_context_seed(
     let target = resolve_target(registry, &context).await?;
     // Owned values only — the boxed future must not borrow `request`.
     let display_name = request.entity_display_name.trim().to_string();
-    let timezone = request.accounting_timezone.clone();
+    let timezone = current_zone_name(&request.accounting_timezone).to_string();
     let preferences = request.preferences.clone();
     with_tenant_connection(registry, target, move |tx| {
         Box::pin(async move {
