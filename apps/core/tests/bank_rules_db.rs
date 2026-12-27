@@ -1008,6 +1008,76 @@ async fn a_file_being_checked_is_committed_only_by_the_person() {
     w.finish().await;
 }
 
+/// The platform's worker, serving workspace `a` only.
+fn host_config(w: &World, worker: &ResolvedExecutionContext) -> jobs::host::HostConfig {
+    jobs::host::HostConfig {
+        worker_id: "bank-rules-db-host".into(),
+        principal: worker.principal().id(),
+        poll_ms: 50,
+        claim: ClaimSpec {
+            worker: "bank-rules-db-host".into(),
+            limit: 8,
+            lease_ms: 60_000,
+            max_inflight: 8,
+        },
+        heartbeat_ms: 1_000,
+        tenant_refresh_ms: 1_000,
+        tenant_allowlist: Some(vec![w.a.tenant]),
+        schema_epoch: jobs::host::WORKER_SCHEMA_EPOCH,
+    }
+}
+
+/// The daily scans run once for each of the workspace's days, not UTC's: the
+/// workspace is put in a zone where it is another day at this very moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daily_scans_run_on_the_workspaces_day() {
+    use chrono::Timelike;
+    let Some(w) = world().await else { return };
+    // 12 hours behind until 11:00 UTC, 14 ahead after it.
+    let zone = if chrono::Utc::now().hour() < 11 {
+        "Etc/GMT+12"
+    } else {
+        "Pacific/Kiritimati"
+    };
+    exec(
+        &w.registry,
+        &w.a,
+        &format!("UPDATE legal_entity_profile SET accounting_timezone = '{zone}'"),
+    )
+    .await;
+    let day = || async {
+        let now = format!("SELECT (NOW() AT TIME ZONE '{zone}')::date::text AS d");
+        w.sql(&w.a, &now).await[0]["d"]
+            .as_str()
+            .expect("a day")
+            .to_string()
+    };
+    let worker = w.worker(&w.a).await;
+    let host = jobs::standard_host(w.registry.clone(), host_config(&w, &worker), &[]);
+    let early = day().await;
+    host.run_pass().await.expect("a pass");
+    let late = day().await;
+    for scan in ["revenue-scan", "recurring-scan"] {
+        let prefix = format!("worker:{scan}:{}:", w.a.entity);
+        let keys = w
+            .sql(
+                &w.a,
+                &format!(
+                    "SELECT idempotency_key AS k FROM command_receipts \
+                     WHERE idempotency_key LIKE '{prefix}%'"
+                ),
+            )
+            .await;
+        assert_eq!(keys.len(), 1, "{scan}: {keys:?}");
+        let ran = keys[0]["k"].as_str().unwrap().trim_start_matches(&prefix);
+        assert!(
+            ran == early || ran == late,
+            "{scan} ran for {ran}; in {zone} it is {early}"
+        );
+    }
+    w.finish().await;
+}
+
 /// The host rests between passes when there is nothing to do, and such a pass
 /// writes nothing to the permanent audit log. The daily scans once replayed
 /// their stored receipt on every pass: that counted as work, so the worker ran
@@ -1016,25 +1086,7 @@ async fn a_file_being_checked_is_committed_only_by_the_person() {
 async fn a_worker_with_nothing_to_do_rests() {
     let Some(w) = world().await else { return };
     let worker = w.worker(&w.a).await;
-    let host = jobs::standard_host(
-        w.registry.clone(),
-        jobs::host::HostConfig {
-            worker_id: "bank-rules-db-host".into(),
-            principal: worker.principal().id(),
-            poll_ms: 50,
-            claim: ClaimSpec {
-                worker: "bank-rules-db-host".into(),
-                limit: 8,
-                lease_ms: 60_000,
-                max_inflight: 8,
-            },
-            heartbeat_ms: 1_000,
-            tenant_refresh_ms: 1_000,
-            tenant_allowlist: Some(vec![w.a.tenant]),
-            schema_epoch: jobs::host::WORKER_SCHEMA_EPOCH,
-        },
-        &[],
-    );
+    let host = jobs::standard_host(w.registry.clone(), host_config(&w, &worker), &[]);
     let scans = |pass: &jobs::host::HostPass| -> usize {
         let lanes = pass.tenants.iter().flat_map(|t| &t.lanes);
         lanes
