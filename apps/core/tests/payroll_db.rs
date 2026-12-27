@@ -983,8 +983,8 @@ fn property_28_nothing_about_pay_leaves_payroll() {
             .into_iter()
             .enumerate()
             {
-                let (status, body) = w.read_as(&manager, &path).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{nth}: {}", body["error"]);
+                let (status, _) = w.read_as(&manager, &path).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{nth}");
             }
             for path in [
                 "payments/list_runs",
@@ -994,7 +994,7 @@ fn property_28_nothing_about_pay_leaves_payroll() {
                 "workflow/list_work_items",
             ] {
                 let (status, body) = w.read_as(&manager, path).await;
-                assert_eq!(status, StatusCode::OK, "{path}: {}", body["error"]);
+                assert_eq!(status, StatusCode::OK, "{path}");
                 assert!(!body.contains(&salary_run), "the salary run in {path}");
                 for text in own.iter().chain(&totals) {
                     assert!(!holds_number(&body, text), "pay in {path}");
@@ -1216,9 +1216,8 @@ async fn salaries_are_out_of_reach_for_everybody_else() {
         ("payments.run.download", json!({"run_id": run["run_id"]})),
     ] {
         let key = format!("{op}-{}", w.next());
-        let (status, _, bytes) = w.command_as(&manager, op, &key, payload).await;
-        let body = String::from_utf8_lossy(&bytes).into_owned();
-        assert_eq!(status, StatusCode::NOT_FOUND, "{op}: {}", body["error"]);
+        let (status, _, _) = w.command_as(&manager, op, &key, payload).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{op}");
     }
     w.run("payments.run.export", at(&run)).await;
     for cents in [8_000_000, 3_000_000] {
