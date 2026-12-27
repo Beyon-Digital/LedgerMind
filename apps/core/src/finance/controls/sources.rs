@@ -13,6 +13,8 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::finance::clock;
+
 use super::error::ControlError;
 use super::rowutil::*;
 use super::types::*;
@@ -532,6 +534,7 @@ async fn period_blocker(
     params: &Value,
 ) -> Result<(Vec<AnomalySubject>, Option<DateTime<Utc>>, Value), ControlError> {
     let grace_days = param_i64(params, "grace_days", 5);
+    let day = clock::clock_at(tx, &entity_id, cutoff).await?.today;
     let rows = tx
         .query_all(stmt(
             "SELECT p.id::text AS id, p.name, p.state, p.end_date, \
@@ -541,7 +544,7 @@ async fn period_blocker(
                AND p.end_date < $2::date - ($3::bigint * interval '1 day')",
             vec![
                 entity_id.to_string().into(),
-                cutoff.date_naive().to_string().into(),
+                day.to_string().into(),
                 grace_days.into(),
             ],
         ))

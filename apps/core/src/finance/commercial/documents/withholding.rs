@@ -75,7 +75,8 @@ pub async fn check_draft(
         let registration = party::registration(tx, entity_id)
             .await?
             .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
-        section_for(&registration, section, Event::Invoice, &tax.tax_date().0)?;
+        let (date, _) = tax.tax_date(tx, entity_id).await?;
+        section_for(&registration, section, Event::Invoice, &date)?;
     }
     let Some(stated) = &tax.withholding else {
         return Ok(());
@@ -87,7 +88,8 @@ pub async fn check_draft(
         let registration = party::registration(tx, entity_id)
             .await?
             .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
-        section_for(&registration, section, Event::Bill, &tax.tax_date().0)?;
+        let (date, _) = tax.tax_date(tx, entity_id).await?;
+        section_for(&registration, section, Event::Bill, &date)?;
     }
     Ok(())
 }
@@ -752,7 +754,7 @@ pub async fn preview_collection(
     let Some(section) = &tax.collection else {
         return Ok(Value::Null);
     };
-    let date = AccountingDate::parse(&tax.tax_date().0)
+    let date = AccountingDate::parse(&tax.tax_date(tx, entity_id).await?.0)
         .map_err(|_| DocumentError::dependency("tax_date_decode"))?;
     let assessed = match assess_collection(
         tx,
@@ -1039,7 +1041,7 @@ pub async fn preview(
         }
         Some(StoredWithholding::Section { section, .. }) => section.clone(),
     };
-    let date = AccountingDate::parse(&tax.tax_date().0)
+    let date = AccountingDate::parse(&tax.tax_date(tx, entity_id).await?.0)
         .map_err(|_| DocumentError::dependency("tax_date_decode"))?;
     let assessed = match assess(tx, entity_id, header, net_total, gross_total, &date, false).await {
         Ok(Some(assessed)) => assessed,

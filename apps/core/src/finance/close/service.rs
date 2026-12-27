@@ -800,7 +800,7 @@ pub async fn fiscal_year_open(
     idempotency_key: &str,
     expected_start_date: String,
 ) -> Result<Execution, CloseError> {
-    use chrono::{Datelike, Months, NaiveDate, Utc};
+    use chrono::{Datelike, Months, NaiveDate};
     use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
     require(ctx, capability::PERIOD_CLOSE)?;
@@ -842,8 +842,8 @@ pub async fn fiscal_year_open(
             if start != expected {
                 return Err(CloseError::forbidden(format!("calendar_moved:{start}")).into_command());
             }
-            let horizon = Utc::now()
-                .date_naive()
+            let horizon = crate::finance::clock::today(tx, &inv.context.entity_id())
+                .await?
                 .checked_add_months(Months::new(MAX_MONTHS_AHEAD))
                 .ok_or_else(|| CloseError::forbidden("calendar_date_invalid").into_command())?;
             if start > horizon {

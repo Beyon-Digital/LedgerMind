@@ -7,6 +7,7 @@ pub mod authorization;
 pub mod banking;
 pub mod books;
 pub mod client_import;
+pub mod clock;
 pub mod close;
 pub mod commands;
 pub mod commercial;

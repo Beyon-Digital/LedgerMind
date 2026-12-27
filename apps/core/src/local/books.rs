@@ -9,6 +9,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
+use crate::finance::clock::zone_of_country;
 use crate::finance::identity::seed::{self, EntityProfileSeed};
 use crate::finance::identity::types::IdentityError;
 use crate::finance::identity::{ddl, defaults, ids, map_existing_tenant};
@@ -173,14 +174,15 @@ async fn seed_books(
         entity_id,
         organization_id: ids::legacy_organization_id(tenant_id),
         display_name: name,
-        accounting_timezone: "UTC",
+        accounting_timezone: zone_of_country(&preferences.country),
         migration_state: "SEEDED",
     };
-    // An install mapped earlier already has a profile row the seed keeps.
+    // An install mapped earlier already has a profile row the seed keeps. It has
+    // no books yet, so it takes the zone new books get.
     tx.execute(sql(
-        "UPDATE legal_entity_profile SET migration_state = 'SEEDED' \
+        "UPDATE legal_entity_profile SET migration_state = 'SEEDED', accounting_timezone = $2 \
          WHERE entity_id = $1 AND migration_state = 'MAPPED'",
-        vec![entity_id.into()],
+        vec![entity_id.into(), profile.accounting_timezone.into()],
     ))
     .await?;
     seed::seed_tenant_context(tx, &profile, &preferences, tenant_id, chrono::Utc::now()).await

@@ -35,7 +35,7 @@
 //! - a target date in a period that is not open, naming the period.
 //!
 //! The date is the request's `accounting_date` when given, else the original's
-//! accounting date when its period is open, else today (UTC). The handler
+//! accounting date when its period is open, else the workspace's today. The handler
 //! resolves it in the transaction and takes the covering period's `FOR SHARE`
 //! guard as its first lock, ahead of every business lock, which is the order
 //! the UoW itself uses for `journal.post`.
@@ -53,6 +53,7 @@ use uuid::Uuid;
 
 use crate::db::DbRegistry;
 use crate::finance::authorization::{mint_claim, ClaimBinding, ResolvedExecutionContext};
+use crate::finance::clock;
 use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::principal::require_user_principal;
@@ -300,7 +301,7 @@ pub(super) async fn load(
     })
 }
 
-/// The original's accounting date when its period is open, else today (UTC).
+/// The original's accounting date when its period is open, else the workspace's today.
 async fn default_date(
     tx: &sea_orm::DatabaseTransaction,
     original: &BookJournal,
@@ -309,7 +310,7 @@ async fn default_date(
     Ok(if state.as_deref() == Some("OPEN") {
         original.accounting_date
     } else {
-        AccountingDate::from_naive(chrono::Utc::now().date_naive())
+        AccountingDate::from_naive(clock::today(tx, &original.entity_id).await?)
     })
 }
 

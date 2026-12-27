@@ -18,6 +18,7 @@ use super::everyday::{broken, look, observe_version, unread, Checked};
 use super::submissions::{display_str, payload_id};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::clock;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Execution;
 use crate::finance::commercial::master_data::catalog;
@@ -156,7 +157,6 @@ impl ReachTool for ClassifyItemTool {
             let item_id = payload_id(payload, "catalog_item_id")?;
             let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
             let (code, category) = (text("hsn_sac"), text("tax_category"));
-            let today = chrono::Utc::now().date_naive().to_string();
             let entity = ctx.entity_id();
             let (wanted_code, wanted_category) = (code.clone(), category.clone());
             let (item, tax_today) = look(registry, ctx, move |tx| {
@@ -184,6 +184,7 @@ impl ReachTool for ClassifyItemTool {
                     {
                         return Ok(Err("the item already has those codes".to_string()));
                     }
+                    let today = clock::today(tx, &entity).await?.to_string();
                     let words = tax_words(tx, entity, &wanted_category, &today).await?;
                     Ok(Ok((item, words)))
                 })

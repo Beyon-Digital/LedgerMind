@@ -449,7 +449,7 @@ pub async fn run_forecast(
                 .context
                 .book_id()
                 .ok_or_else(|| TreasuryError::forbidden("book_required").into_command())?;
-            let cutoff = src::capture_cutoff(tx, Some(spec.as_of.naive()))
+            let cutoff = src::capture_cutoff(tx, spec.as_of.naive())
                 .await
                 .map_err(TreasuryError::into_command)?;
             let functional = src::functional_currency(tx, entity_id)

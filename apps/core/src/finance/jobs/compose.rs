@@ -44,6 +44,7 @@ use crate::copilot::conversations::lane::AgentRuns;
 use crate::copilot::conversations::runner::RunnerEngine;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::clock;
 use crate::finance::commands::uow::{self, Execution};
 use crate::finance::context::values::AccountingDate;
 use crate::finance::copilot::enterprise::{
@@ -245,6 +246,16 @@ fn scan_report(scan: &Execution) -> host::LaneReport {
     }
 }
 
+/// The workspace's today: what a daily scan is as of, and the day its key names.
+async fn scan_day(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+) -> Result<chrono::NaiveDate, JobsError> {
+    clock::today_of(registry, ctx)
+        .await
+        .map_err(|e| JobsError::dependency(format!("scan_day:{e:?}")))
+}
+
 /// `revenue.schedule.scan` — enqueues due billing/recognition events as
 /// durable jobs (idempotency-keyed per entity per day).
 struct RevenueScheduleScan;
@@ -262,18 +273,15 @@ impl host::PerEntityLane for RevenueScheduleScan {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
     > {
-        let spec = revenue::ScanSpec {
-            contract_id: None,
-            kind: "ALL".into(),
-            as_of: AccountingDate::from_naive(chrono::Utc::now().date_naive()),
-            enqueue: true,
-        };
-        let idem = format!(
-            "worker:revenue-scan:{}:{}",
-            ctx.entity_id(),
-            chrono::Utc::now().format("%Y-%m-%d")
-        );
         Box::pin(async move {
+            let today = scan_day(registry, ctx).await?;
+            let spec = revenue::ScanSpec {
+                contract_id: None,
+                kind: "ALL".into(),
+                as_of: AccountingDate::from_naive(today),
+                enqueue: true,
+            };
+            let idem = format!("worker:revenue-scan:{}:{today}", ctx.entity_id());
             let operation = revenue::service::OP_SCHEDULE_SCAN;
             if already_scanned(registry, ctx, operation, &idem).await? {
                 return Ok(host::LaneReport::default());
@@ -303,17 +311,14 @@ impl host::PerEntityLane for RecurringScan {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
     > {
-        let spec = projects::RecurringScanSpec {
-            template_id: None,
-            as_of: AccountingDate::from_naive(chrono::Utc::now().date_naive()),
-            enqueue: true,
-        };
-        let idem = format!(
-            "worker:recurring-scan:{}:{}",
-            ctx.entity_id(),
-            chrono::Utc::now().format("%Y-%m-%d")
-        );
         Box::pin(async move {
+            let today = scan_day(registry, ctx).await?;
+            let spec = projects::RecurringScanSpec {
+                template_id: None,
+                as_of: AccountingDate::from_naive(today),
+                enqueue: true,
+            };
+            let idem = format!("worker:recurring-scan:{}:{today}", ctx.entity_id());
             let operation = projects::service::OP_RECURRING_SCAN;
             if already_scanned(registry, ctx, operation, &idem).await? {
                 return Ok(host::LaneReport::default());

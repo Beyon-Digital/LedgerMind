@@ -3,6 +3,7 @@ use super::profile::{
     service::require_read,
     types::{date, invalid},
 };
+use super::returns::calendar::today_ist;
 use crate::db::DbRegistry;
 use crate::finance::authorization::{verify_execution_binding, ResolvedExecutionContext};
 use crate::finance::commands::{
@@ -10,7 +11,7 @@ use crate::finance::commands::{
     envelope::{CommandEnvelope, CommandTarget},
     uow, CommandError, Execution,
 };
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
 use serde::{Deserialize, Serialize};
@@ -415,7 +416,7 @@ pub async fn get(
         }
         let input: SaveDraft = serde_json::from_value(value.clone())
             .map_err(|_| CommandError::dependency("gst_snapshot_invalid"))?;
-        let summary = summarize(&input, Utc::now().date_naive())?;
+        let summary = summarize(&input, today_ist())?;
         Ok(Draft {
             entity_id: ctx.entity_id().to_string(),
             version: r.try_get("", "version")?,
@@ -470,7 +471,7 @@ pub async fn save(
         if current!=input.expected_version {return Err(CommandError::version_conflict("gst_draft",&input.period));}
         let version=current+1;let digest=hash(&payload);
         tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO gst_draft_revisions(entity_id,period,version,snapshot,snapshot_digest,created_by,command_id,scope) VALUES($1::uuid,$2,$3,$4::jsonb,$5,$6::uuid,$7::uuid,$8)",[inv.context.entity_id().to_string().into(),input.period.clone().into(),version.into(),payload.to_string().into(),digest.clone().into(),inv.context.principal().id().to_string().into(),inv.command_id.to_string().into(),scope.into()])).await?;
-        Ok(uow::succeeded(json!({"period":input.period,"version":version,"snapshot_digest":digest,"summary":summarize(&input,Utc::now().date_naive())?}),vec![],vec![]))
+        Ok(uow::succeeded(json!({"period":input.period,"version":version,"snapshot_digest":digest,"summary":summarize(&input,today_ist())?}),vec![],vec![]))
     })).await
 }
 

@@ -38,7 +38,6 @@
 //! recorded DENIED receipts) and failures (domain/infrastructure errors after
 //! dispatch began) are distinct: `denied` is the refuse-without-write case.
 
-use chrono::Utc;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Value};
@@ -49,6 +48,7 @@ use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
 use crate::errors::PersistenceError;
 use crate::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
+use crate::finance::clock;
 use crate::finance::commands::types::ReceiptState;
 use crate::finance::commands::uow;
 use crate::finance::commands::uow::Execution;
@@ -1298,7 +1298,8 @@ pub async fn proposal_preview(
         .is_some_and(|date| !date.trim().is_empty());
     let mut payload = payload.clone();
     if !dated {
-        payload["value_date"] = json!(Utc::now().date_naive().to_string());
+        let today = clock::today_of(registry, &fctx).await.ok()?;
+        payload["value_date"] = json!(today.to_string());
     }
     let intent = grounding::journal_intent_for(registry, &fctx, tool, &payload)
         .await

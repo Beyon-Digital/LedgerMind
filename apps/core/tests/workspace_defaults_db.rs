@@ -848,3 +848,155 @@ async fn the_workspace_list_gives_role_and_status_and_hides_suspended() {
     assert!(listed.is_empty(), "a suspended workspace is not offered");
     world.finish().await;
 }
+
+/// Put the workspace on `zone` and give the day it is there.
+async fn day_in(world: &World, zone: &str) -> String {
+    world
+        .exec(&format!(
+            "UPDATE legal_entity_profile SET accounting_timezone = '{zone}'"
+        ))
+        .await;
+    world
+        .sql(&format!(
+            "SELECT (NOW() AT TIME ZONE '{zone}')::date::text AS d"
+        ))
+        .await[0]["d"]
+        .as_str()
+        .expect("a day")
+        .to_string()
+}
+
+/// From 00:00 to 05:30 in India UTC still says yesterday; the workspace's clock
+/// must not, whatever the hour the test runs at.
+#[tokio::test]
+async fn the_business_day_starts_at_midnight_in_india() {
+    use core_lib::finance::clock;
+    let Some(world) = world().await else { return };
+    let day_at = |at: String| {
+        let world = &world;
+        async move {
+            let at = chrono::DateTime::parse_from_rfc3339(&at)
+                .expect("a moment")
+                .with_timezone(&chrono::Utc);
+            let tx = world.scoped().await;
+            let read = clock::clock_at(&tx, &world.entity, at)
+                .await
+                .expect("the clock reads");
+            tx.commit().await.unwrap();
+            read.today.to_string()
+        }
+    };
+
+    for zone in ["Asia/Kolkata", "Asia/Calcutta"] {
+        day_in(&world, zone).await;
+        // One second before midnight, then every quarter of an hour to 05:30.
+        assert_eq!(
+            day_at("2026-12-26T23:59:59+05:30".into()).await,
+            "2026-12-26"
+        );
+        for minute in (0..=330).step_by(15) {
+            let at = format!("2026-12-27T{:02}:{:02}:00+05:30", minute / 60, minute % 60);
+            assert_eq!(day_at(at.clone()).await, "2026-12-27", "{zone} at {at}");
+        }
+        // The first minutes of a financial year belong to it.
+        assert_eq!(
+            day_at("2027-04-01T00:05:00+05:30".into()).await,
+            "2027-04-01"
+        );
+    }
+
+    day_in(&world, "UTC").await;
+    assert_eq!(
+        day_at("2026-12-27T00:00:00+05:30".into()).await,
+        "2026-12-26"
+    );
+    // A zone Postgres does not know, and an entity that is not there, read as UTC.
+    world
+        .exec("UPDATE legal_entity_profile SET accounting_timezone = 'Not/AZone'")
+        .await;
+    assert_eq!(
+        day_at("2026-12-27T05:00:00+05:30".into()).await,
+        "2026-12-26"
+    );
+    let tx = world.scoped().await;
+    let nobody = clock::clock(&tx, &Uuid::new_v4()).await.expect("reads");
+    assert_eq!(nobody.timezone, "UTC");
+    tx.commit().await.unwrap();
+    world.finish().await;
+}
+
+/// The reads and the assistant take today from the workspace, not from UTC: the
+/// workspace is put in a zone where it is another day at this very moment.
+#[tokio::test]
+async fn today_is_the_workspaces_in_reads_prices_drafts_and_the_assistant() {
+    use chrono::Timelike;
+    let Some(world) = world().await else { return };
+    let customer = world.party("Lumen Tea", "CUSTOMER").await;
+    let draft = world.draft("INVOICE", customer, "1000", None).await;
+    let header = id(&draft["header_id"]);
+    // 12 hours behind until 11:00 UTC, 14 ahead after it.
+    let zone = if chrono::Utc::now().hour() < 11 {
+        "Etc/GMT+12"
+    } else {
+        "Pacific/Kiritimati"
+    };
+    let early = day_in(&world, zone).await;
+    let utc = today();
+    // A price that starts on the later of the two days is in force only where
+    // that day has come.
+    world
+        .command(
+            "commercial.catalog.upsert",
+            json!({"sku": "CONS", "label": "Consulting", "description": "", "item_kind": "SERVICE",
+                   "uom": null, "hsn_sac": null, "tax_category": null,
+                   "price": {"price_list": "BASE", "currency": "INR", "unit_price": "1000",
+                             "valid_from": early.clone().max(utc.clone()), "valid_to": null}}),
+        )
+        .await;
+
+    let aging = world.read("inventory/stock_aging").await;
+    let cash = world.read("treasury/cash_positions").await;
+    let totals = world
+        .read(&format!("commercial/preview_totals?header_id={header}"))
+        .await;
+    let items = world.read("commercial/list_catalog_items").await;
+    let tenant = core_lib::auth::TenantContext {
+        user_id: world.owner.to_string(),
+        tenant_id: world.tenant.to_string(),
+        schema_name: schema_name(world.tenant),
+        scopes: OWNER_SCOPES.iter().map(|s| s.to_string()).collect(),
+    };
+    let told = core_lib::copilot::tools::invoke(
+        &world.registry,
+        &tenant,
+        "current_datetime",
+        json!({}),
+        None,
+        None,
+    )
+    .await
+    .expect("the tool answers")
+    .result
+    .expect("a result");
+    let late = day_in(&world, zone).await;
+
+    for (what, day) in [
+        ("stock aging", &aging["as_of"]),
+        ("cash positions", &cash["as_of"]),
+        ("a draft with no tax date", &totals["tax"]["tax_date"]),
+        ("the assistant's date", &told["date"]),
+    ] {
+        assert!(
+            *day == json!(early) || *day == json!(late),
+            "{what}: {day}, in {zone} it is {early}"
+        );
+    }
+    assert_eq!(totals["tax"]["tax_date_source"], "today");
+    assert_eq!(told["timezone"], json!(zone));
+    // Skipped only when the day turned under the test.
+    if early == late && utc == today() {
+        let prices = items["items"][0]["prices"].as_array().expect("prices");
+        assert_eq!(prices.len(), usize::from(early >= utc), "{zone}: {items}");
+    }
+    world.finish().await;
+}

@@ -8,6 +8,7 @@ use sea_orm::DatabaseTransaction;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::finance::clock;
 use crate::render::format_money;
 
 use super::error::TreasuryError;
@@ -17,13 +18,13 @@ use super::types::*;
 
 /// `cash_positions(entity, book)` — the separated position read under
 /// one captured snapshot. Confirmed is a now-fact: the accounting
-/// bound is the database's CURRENT_DATE inside the same statement.
+/// bound is the workspace's today.
 pub async fn cash_positions(
     tx: &DatabaseTransaction,
     entity_id: Uuid,
     book_id: Uuid,
 ) -> Result<Value, TreasuryError> {
-    let cutoff = src::capture_cutoff(tx, None).await?;
+    let cutoff = src::capture_cutoff(tx, clock::today(tx, &entity_id).await?).await?;
     let functional = src::functional_currency(tx, entity_id).await?;
     let (mut accounts, _, _) = src::collect_positions(tx, entity_id, book_id, &cutoff).await?;
     fold_restricted(tx, entity_id, &functional, cutoff.as_of, &mut accounts).await?;

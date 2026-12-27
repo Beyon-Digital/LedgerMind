@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use crate::db::DbRegistry;
 use crate::finance::authorization::{capability as cap, Principal, ResolvedExecutionContext};
+use crate::finance::clock;
 use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget, PostingScope};
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
@@ -1329,7 +1330,7 @@ pub async fn preview_rule(
         funding_id: NO_BANK,
         amount: Decimal::ONE_HUNDRED,
         currency: profile.functional_currency.as_str(),
-        date: AccountingDate::from_naive(chrono::Utc::now().date_naive()),
+        date: AccountingDate::from_naive(clock::today(tx, &ctx.entity_id()).await?),
         account_id: NO_ACCOUNT,
         party_id,
         tax_code,

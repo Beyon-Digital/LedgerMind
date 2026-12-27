@@ -423,18 +423,20 @@ pub async fn compute(
 /// expansion preserves the caller's debit/credit orientation verbatim.
 pub fn expand_taxed_entry(
     spec: &TaxedEntrySpec,
+    today: chrono::NaiveDate,
     resolve: &dyn Fn(&str) -> Result<TaxCode, TaxError>,
 ) -> Result<JournalEntrySpec, TaxError> {
     let mut lines: Vec<JournalLineSpec> = Vec::new();
     // Posting-time window enforcement uses the document's value date (a
-    // backdated entry inside a closed window still posts); absent → today.
+    // backdated entry inside a closed window still posts); absent → `today`,
+    // the workspace's.
     let doc_date = spec
         .value_date
         .as_deref()
         .map(str::trim)
         .filter(|d| !d.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
+        .unwrap_or_else(|| today.to_string());
     for (i, line) in spec.lines.iter().enumerate() {
         let side = line.side.to_lowercase();
         if side != "debit" && side != "credit" {
@@ -889,35 +891,67 @@ mod tests {
     fn posting_rejects_a_document_date_outside_the_code_window() {
         let code = windowed_code(None, Some("2025-09-21"));
         let resolve = |_: &str| Ok(code.clone());
-        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &resolve).unwrap_err();
-        assert!(matches!(err, TaxError::Validation { .. }));
-        // A backdated document inside the closed window still posts.
-        assert!(expand_taxed_entry(&spec_with_date(Some("2024-06-01")), &resolve).is_ok());
-        // Before the window opens also fails.
-        let future = windowed_code(Some("2027-01-01"), None);
-        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &|_: &str| {
-            Ok(future.clone())
-        })
+        let err = expand_taxed_entry(
+            &spec_with_date(Some("2026-01-15")),
+            day("2026-10-01"),
+            &resolve,
+        )
         .unwrap_err();
         assert!(matches!(err, TaxError::Validation { .. }));
+        // A backdated document inside the closed window still posts.
+        assert!(expand_taxed_entry(
+            &spec_with_date(Some("2024-06-01")),
+            day("2026-10-01"),
+            &resolve
+        )
+        .is_ok());
+        // Before the window opens also fails.
+        let future = windowed_code(Some("2027-01-01"), None);
+        let err = expand_taxed_entry(
+            &spec_with_date(Some("2026-01-15")),
+            day("2026-10-01"),
+            &|_: &str| Ok(future.clone()),
+        )
+        .unwrap_err();
+        assert!(matches!(err, TaxError::Validation { .. }));
+    }
+
+    fn day(s: &str) -> chrono::NaiveDate {
+        chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").expect("a day")
+    }
+
+    #[test]
+    fn an_undated_posting_is_in_the_window_of_the_day_it_is_given() {
+        // Open from 1 October: refused on 30 September, posted on the day.
+        let code = windowed_code(Some("2026-10-01"), None);
+        let resolve = |_: &str| Ok(code.clone());
+        let undated = spec_with_date(None);
+        assert!(expand_taxed_entry(&undated, day("2026-09-30"), &resolve).is_err());
+        assert!(expand_taxed_entry(&undated, day("2026-10-01"), &resolve).is_ok());
     }
 
     #[test]
     fn posting_without_value_date_uses_today() {
         let code = windowed_code(None, Some("2000-01-01"));
         let resolve = |_: &str| Ok(code.clone());
-        let err = expand_taxed_entry(&spec_with_date(None), &resolve).unwrap_err();
+        let err =
+            expand_taxed_entry(&spec_with_date(None), day("2026-10-01"), &resolve).unwrap_err();
         assert!(matches!(err, TaxError::Validation { .. }));
         let open = windowed_code(Some("2000-01-01"), None);
-        assert!(expand_taxed_entry(&spec_with_date(None), &|_: &str| Ok(open.clone())).is_ok());
-        // Codes without a window are postable on any date.
-        let unbounded = windowed_code(None, None);
         assert!(
-            expand_taxed_entry(&spec_with_date(Some("2030-12-31")), &|_: &str| Ok(
-                unbounded.clone()
+            expand_taxed_entry(&spec_with_date(None), day("2026-10-01"), &|_: &str| Ok(
+                open.clone()
             ))
             .is_ok()
         );
+        // Codes without a window are postable on any date.
+        let unbounded = windowed_code(None, None);
+        assert!(expand_taxed_entry(
+            &spec_with_date(Some("2030-12-31")),
+            day("2026-10-01"),
+            &|_: &str| Ok(unbounded.clone())
+        )
+        .is_ok());
     }
 
     #[test]
@@ -941,8 +975,12 @@ mod tests {
         let mut code = windowed_code(Some("2026-01-01"), Some("2026-12-31"));
         code.pack_id = Some("example-fixture".into());
         code.pack_version = Some("v1".into());
-        let result =
-            expand_taxed_entry(&spec_with_date(Some("2026-06-01")), &|_| Ok(code.clone())).unwrap();
+        let result = expand_taxed_entry(
+            &spec_with_date(Some("2026-06-01")),
+            day("2026-10-01"),
+            &|_| Ok(code.clone()),
+        )
+        .unwrap();
         let tax = result
             .lines
             .iter()

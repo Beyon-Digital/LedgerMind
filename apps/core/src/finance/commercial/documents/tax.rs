@@ -291,7 +291,7 @@ mod tests {
                     account_type: None,
                 }],
             };
-            let journal = crate::tax::expand_taxed_entry(&entry, &|_: &str| Ok(code.clone())).unwrap();
+            let journal = crate::tax::expand_taxed_entry(&entry, chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(), &|_: &str| Ok(code.clone())).unwrap();
             let tax_lines: Vec<_> = journal.lines.iter().filter(|l| l.tax.is_some()).collect();
             prop_assert_eq!(tax_lines.len(), components.len());
             for ((line, o), spec) in tax_lines.iter().zip(&own.components).zip(&components) {
