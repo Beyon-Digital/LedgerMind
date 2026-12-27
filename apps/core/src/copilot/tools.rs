@@ -1682,6 +1682,22 @@ fn window_extraction(mut extraction: Value, offset: usize) -> Value {
     extraction
 }
 
+/// What a tool that writes was asked to write, as its contract type. It is held
+/// to a command's payload, so no route to the ledger reads more than another.
+fn write_arguments<T: serde::de::DeserializeOwned>(
+    what: &str,
+    args: &Value,
+) -> Result<T, ToolError> {
+    let max = crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+    if args.to_string().len() > max {
+        return Err(ToolError::Arguments(format!(
+            "{what}: must be at most {max} bytes"
+        )));
+    }
+    let read: Result<T, serde_json::Error> = serde::Deserialize::deserialize(args);
+    read.map_err(|e| ToolError::Arguments(format!("{what}: {e}")))
+}
+
 /// The payload `submit_journal_entry` hands the gate.
 fn submitted_journal_payload(args: &Value) -> Result<Value, ToolError> {
     Ok(accounting::journal_payload(&parse_journal_spec(args)?))
@@ -1694,8 +1710,7 @@ async fn taxed_journal_payload(
     ctx: &TenantContext,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    let spec: tax::TaxedEntrySpec = serde_json::from_value(args.clone())
-        .map_err(|e| ToolError::Arguments(format!("taxed entry: {e}")))?;
+    let spec: tax::TaxedEntrySpec = write_arguments("taxed entry", args)?;
     let mut codes = std::collections::HashMap::new();
     for l in &spec.lines {
         if let Some(n) = &l.tax_code {
@@ -1745,16 +1760,14 @@ pub async fn journal_proposal_preview(
 
 /// Deserialize a `submit_journal_entry` argument object into a validated spec.
 fn parse_journal_spec(args: &Value) -> Result<accounting::JournalEntrySpec, ToolError> {
-    let spec: accounting::JournalEntrySpec = serde_json::from_value(args.clone())
-        .map_err(|e| ToolError::Arguments(format!("journal entry: {e}")))?;
+    let spec: accounting::JournalEntrySpec = write_arguments("journal entry", args)?;
     accounting::validate_journal_entry(&spec).map_err(|e| ToolError::Arguments(format!("{e}")))
 }
 
 /// Deserialize a `create_tax_code` argument object into the contract input
 /// (`id`/`is_active` are server-managed, never caller-supplied).
 fn parse_tax_code(args: &Value) -> Result<tax::TaxCodeSpec, ToolError> {
-    let spec: tax::TaxCodeSpec = serde_json::from_value(args.clone())
-        .map_err(|e| ToolError::Arguments(format!("tax code: {e}")))?;
+    let spec: tax::TaxCodeSpec = write_arguments("tax code", args)?;
     tax::validate_tax_code(&spec.clone().into_code())
         .map_err(|e| ToolError::Arguments(e.to_string()))?;
     Ok(spec)
@@ -1775,6 +1788,32 @@ mod tests {
         "media:write",
         "copilot:write",
     ];
+
+    #[test]
+    fn a_write_is_held_to_a_commands_size_and_says_what_is_wrong() {
+        let max = crate::finance::commands::envelope::MAX_PAYLOAD_BYTES;
+        let entry = |description: String| {
+            serde_json::json!({
+                "description": description,
+                "lines": [
+                    {"account_number": "1000", "debit_amount": "10.0000"},
+                    {"account_number": "4000", "credit_amount": "10.0000"},
+                ],
+            })
+        };
+        let refusal = |args: Value| match parse_journal_spec(&args) {
+            Err(ToolError::Arguments(reason)) => reason,
+            _ => panic!("the arguments were read"),
+        };
+        assert_eq!(
+            refusal(entry("x".repeat(max))),
+            format!("journal entry: must be at most {max} bytes")
+        );
+        let mut unknown = entry("Rent".into());
+        unknown["approved"] = Value::Bool(true);
+        assert!(refusal(unknown).starts_with("journal entry: unknown field `approved`"));
+        assert!(parse_journal_spec(&entry("Rent".into())).is_ok());
+    }
 
     /// The text of one `dispatch` arm: from `        "name" => ` to the next arm.
     fn dispatch_arm(name: &str) -> String {

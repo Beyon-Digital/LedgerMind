@@ -1669,6 +1669,9 @@ struct RetryBody {
 /// The longest idempotency key a run row holds (`ai_runs.idempotency_key`).
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 255;
 
+/// The largest body a retry reads: room for the longest key, however escaped.
+const MAX_RETRY_BODY_BYTES: usize = 16 * 1024;
+
 /// `POST /api/v1/copilot/runs/{id}/retry` — regenerate the answer to the
 /// question run `{id}` answered. Same response as starting a run (`202 {"run"}`);
 /// the new run answers the same user message (none is inserted) with the same
@@ -1690,12 +1693,18 @@ async fn runs_retry(
     let body: RetryBody = if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         RetryBody::default()
     } else {
-        match serde_json::from_slice(&bytes) {
+        match v2::wire::json_body(&bytes, MAX_RETRY_BODY_BYTES) {
             Ok(body) => body,
-            Err(e) => {
+            Err(v2::wire::BodyFault::TooLarge) => {
+                return error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("must be at most {MAX_RETRY_BODY_BYTES} bytes"),
+                )
+            }
+            Err(v2::wire::BodyFault::Unreadable(reason)) => {
                 return error(
                     StatusCode::BAD_REQUEST,
-                    format!("invalid request body: {e}"),
+                    format!("invalid request body: {reason}"),
                 )
             }
         }

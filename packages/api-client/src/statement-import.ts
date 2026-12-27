@@ -442,9 +442,10 @@ function tag(text: string, name: string): string {
     text.match(new RegExp(`<${name}\\b[^>]*>\\s*([^<\\r\\n]*)`, "i"))?.[1] ?? ""
   )
     .trim()
-    .replaceAll("&amp;", "&")
     .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">");
+    .replaceAll("&gt;", ">")
+    // Last, so "&amp;lt;" is read as the text "&lt;".
+    .replaceAll("&amp;", "&");
 }
 function parseOfx(
   text: string,

@@ -34,7 +34,7 @@ use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 use super::docker::{require_docker, DockerGate};
-use crate::common::{create_database, settings_for, start_postgres};
+use crate::common::{create_database, database_url, settings_for, start_postgres};
 
 /// Which storage class a fixture tenant resolves to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,10 +206,7 @@ impl FinanceHarness {
         let seq = self.next_seq();
         let db = format!("fin_silo_{}_{}", self.run_id, seq);
         create_database(&self.base_url, &db).await;
-        let dsn = format!(
-            "postgres://postgres:postgres@{}:{}/{}",
-            self.host, self.port, db
-        );
+        let dsn = database_url(&self.host, self.port, &db);
         let tenant_id = Uuid::new_v4();
         self.catalog_exec(&format!(
             "INSERT INTO global_catalog.tenants \

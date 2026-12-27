@@ -387,14 +387,18 @@ fn journal_args(date: &str) -> serde_json::Value {
     })
 }
 
-fn proposal_request(intent: grounding::BridgedIntent, nonce: i64, key: &str) -> ProposalRequest {
+fn proposal_request(
+    intent: grounding::BridgedIntent,
+    request_number: i64,
+    key: &str,
+) -> ProposalRequest {
     ProposalRequest {
         intent,
         approver_spec: json!({"kind": "any_member", "quorum": 1, "sod": "none"}),
         policy_versions: json!({}),
         impact_preview: json!({}),
         proposal_ref: Some("copilot-run:1".into()),
-        request_nonce: nonce,
+        request_nonce: request_number,
         ttl_secs: None,
         create_work_item: true,
         idempotency_key: key.to_string(),
