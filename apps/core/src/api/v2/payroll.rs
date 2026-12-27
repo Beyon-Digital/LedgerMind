@@ -231,12 +231,12 @@ async fn read_register_inner(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiErr> {
-    if body.len() > MAX_REGISTER_BODY {
-        return Err(ApiErr::invalid_field("content", "file_too_large"));
-    }
     let (registry, ctx) = wire::resolve(&state, &headers).await?;
     let request: Value =
-        serde_json::from_slice(&body).map_err(|_| ApiErr::invalid("malformed_json"))?;
+        wire::json_body(&body, MAX_REGISTER_BODY).map_err(|fault| match fault {
+            wire::BodyFault::TooLarge => ApiErr::invalid_field("content", "file_too_large"),
+            wire::BodyFault::Unreadable(_) => ApiErr::invalid("malformed_json"),
+        })?;
     let key = wire::string_field(&request, "idempotency_key")?;
     if key.is_empty() || key.len() > wire::MAX_IDEMPOTENCY_KEY_LEN {
         return Err(ApiErr::invalid_field(

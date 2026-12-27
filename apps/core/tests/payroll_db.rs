@@ -334,7 +334,7 @@ impl World {
             .unwrap();
         let (status, _, bytes) = self.send(request).await;
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(status, StatusCode::OK, "{}", body["error"]);
         body["data"].clone()
     }
 
@@ -363,18 +363,18 @@ impl World {
     /// The result of a command that must succeed.
     async fn run(&self, op: &str, payload: Value) -> Value {
         let (status, body) = self.try_run(op, payload).await;
-        assert_eq!(status, StatusCode::OK, "{op}: {body}");
-        assert_eq!(body["state"], "SUCCEEDED", "{op}: {body}");
+        assert_eq!(status, StatusCode::OK, "{op}: {}", body["error"]);
+        assert_eq!(body["state"], "SUCCEEDED", "{op}: {}", body["error"]);
         body["receipt"]["result"].clone()
     }
 
     /// The reason a command that must be refused gives.
     async fn refused(&self, op: &str, payload: Value) -> String {
         let (status, body) = self.try_run(op, payload).await;
-        assert!(!status.is_success(), "{op}: {status} {body}");
+        assert!(!status.is_success(), "{op}: {status}");
         body["error"]["reason"]
             .as_str()
-            .unwrap_or_else(|| panic!("{op}: {body}"))
+            .unwrap_or_else(|| panic!("{op}: {}", body["error"]))
             .to_string()
     }
 
@@ -964,7 +964,8 @@ fn property_28_nothing_about_pay_leaves_payroll() {
             // A member who does everything in the books but payroll.
             let manager = w.member("FINANCE_MANAGER").await;
             let salary_run = string(&pay_run["run_id"]);
-            for path in [
+            // Named by place: some of these paths hold an id, which no log should.
+            for (nth, path) in [
                 "payroll/settings".to_string(),
                 "payroll/employees".to_string(),
                 "payroll/registers".to_string(),
@@ -978,9 +979,12 @@ fn property_28_nothing_about_pay_leaves_payroll() {
                 "payroll/pay_runs".to_string(),
                 format!("payroll/pay_run?run_id={salary_run}"),
                 "payroll/salary_payments".to_string(),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let (status, body) = w.read_as(&manager, &path).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+                assert_eq!(status, StatusCode::FORBIDDEN, "{nth}: {}", body["error"]);
             }
             for path in [
                 "payments/list_runs",
@@ -990,7 +994,7 @@ fn property_28_nothing_about_pay_leaves_payroll() {
                 "workflow/list_work_items",
             ] {
                 let (status, body) = w.read_as(&manager, path).await;
-                assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                assert_eq!(status, StatusCode::OK, "{path}: {}", body["error"]);
                 assert!(!body.contains(&salary_run), "the salary run in {path}");
                 for text in own.iter().chain(&totals) {
                     assert!(!holds_number(&body, text), "pay in {path}");
@@ -1214,7 +1218,7 @@ async fn salaries_are_out_of_reach_for_everybody_else() {
         let key = format!("{op}-{}", w.next());
         let (status, _, bytes) = w.command_as(&manager, op, &key, payload).await;
         let body = String::from_utf8_lossy(&bytes).into_owned();
-        assert_eq!(status, StatusCode::NOT_FOUND, "{op}: {body}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{op}: {}", body["error"]);
     }
     w.run("payments.run.export", at(&run)).await;
     for cents in [8_000_000, 3_000_000] {
