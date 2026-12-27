@@ -17,7 +17,7 @@ documented lock order.
 | `revenue.billing.execute` | `invoice:issue` | yes | Bill one due `rev_billing_events` row: Dr billing acct / Cr deferral acct via P07; emits `BILLED` with real `journal_id`/`head_seq`/`source_event_id` echoed on dedupe |
 | `revenue.credit.issue` | `invoice:issue` | yes | Credit bounded by `billed − recognized` deferred position; reverses through P07; emits `CREDITED`; credit events append-only |
 | `revenue.recognition.execute` | `journal:adjust` | yes | Recognize one PENDING occurrence: Dr deferral / Cr revenue via P07; emits `RECOGNIZED`. Structural idempotency — replay echoes the same journal facts |
-| `revenue.schedule.scan` | `invoice:issue` and/or `journal:adjust` per `kind` | — | Enqueue due billing/recognition jobs (dedupe `rev-{kind}-exec:{id}`); `enqueue:false` dry-run reports due counts |
+| `revenue.schedule.scan` | `invoice:issue` and/or `journal:adjust` per `kind`; the worker's daily scan needs only `invoice:draft`, because activating the contract is the approval | — | Enqueue due billing/recognition jobs (dedupe `rev-{kind}-exec:{id}`); `enqueue:false` dry-run reports due counts |
 | `revenue.contract.position` | `report:export` | — | Aggregate: transaction price, billed, recognized, deferred, unbilled, `reconciles` flag + per-obligation breakdown |
 
 ## Bounded recognition profiles (§14.4)

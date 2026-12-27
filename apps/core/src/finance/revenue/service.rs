@@ -10,7 +10,8 @@
 //!   accounts are its terms)
 //! - billing execute + credit issue → `invoice:issue`
 //! - recognition execute → `journal:adjust`
-//! - schedule scan → `invoice:issue` and/or `journal:adjust` per kind
+//! - schedule scan → `invoice:issue` and/or `journal:adjust` per kind; the
+//!   worker, on its own channel, → `invoice:draft`
 //! - `revenue.contract.position` aggregate → `report:export`
 
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
-use crate::finance::authorization::{roles::capability, ResolvedExecutionContext};
+use crate::finance::authorization::{roles::capability, RequestChannel, ResolvedExecutionContext};
 use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget, PostingScope};
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow;
@@ -638,6 +639,11 @@ pub async fn execute_recognition(
 /// jobs (dedupe-keyed per event — a re-scan converges). `invoice:issue`
 /// covers billing rows, `journal:adjust` recognition rows; `ALL`
 /// requires both.
+///
+/// The worker is enrolled as DATA_ENTRY and holds neither. A person with
+/// `policy:manage` set the amounts, dates and accounts and activated the
+/// contract; that is what lets its due entries post on their own, so the
+/// worker needs only what lets it draft.
 pub async fn scan_schedule(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
@@ -649,11 +655,15 @@ pub async fn scan_schedule(
     if !want_billing && !want_recognition {
         return Err(RevenueError::feature_unavailable(&spec.kind));
     }
-    if want_billing {
-        require(ctx, capability::INVOICE_ISSUE)?;
-    }
-    if want_recognition {
-        require(ctx, capability::JOURNAL_ADJUST)?;
+    if ctx.channel() == RequestChannel::Worker {
+        require(ctx, capability::INVOICE_DRAFT)?;
+    } else {
+        if want_billing {
+            require(ctx, capability::INVOICE_ISSUE)?;
+        }
+        if want_recognition {
+            require(ctx, capability::JOURNAL_ADJUST)?;
+        }
     }
     let env = envelope(
         ctx,

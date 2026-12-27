@@ -1034,9 +1034,15 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "revenue.recognition.execute",
         p(&["journal:adjust"], false, &[]),
     ),
+    // A person needs `invoice:issue` and `journal:adjust`; the service lets the
+    // worker, which has only the drafting capabilities, in on its own channel.
     (
         "revenue.schedule.scan",
-        p(&["invoice:issue", "journal:adjust"], false, &[]),
+        p(
+            &["invoice:draft", "invoice:issue", "journal:adjust"],
+            false,
+            &[],
+        ),
     ),
     (
         "sales.delivery.record",
