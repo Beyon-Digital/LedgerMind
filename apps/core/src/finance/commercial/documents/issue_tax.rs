@@ -258,7 +258,9 @@ pub async fn verify_for_issue(
             .into_iter()
             .collect();
         let facts = load_document_facts(tx, &entity_id, header.party_id, &items).await?;
-        let engine = Engine::new(chosen, &doc, facts).with_scheme(tx).await?;
+        let engine = Engine::new(chosen, &doc, issue.clone(), facts)
+            .with_scheme(tx)
+            .await?;
         for line in again {
             let now = engine.determine(line.catalog_item_id)?;
             let before = line

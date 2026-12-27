@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { isEmptyDate } from "../lib/empty-date";
 import { cn } from "../lib/utils";
 import { Icon } from "./icon";
 import { sizing } from "@finops/design-tokens";
@@ -36,7 +37,12 @@ export const TextField = React.forwardRef<HTMLInputElement, TextFieldProps>(
         style={{ height: controlHeights[size], ...style }}
       >
         {icon}
-        <input ref={ref} disabled={disabled} {...props} />
+        <input
+          ref={ref}
+          disabled={disabled}
+          data-empty={isEmptyDate(props.type, props.value)}
+          {...props}
+        />
       </span>
     );
   },

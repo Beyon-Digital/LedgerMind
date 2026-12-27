@@ -607,7 +607,9 @@ pub async fn preview(
     header: &DocumentHeader,
     lines: &[DocumentLine],
 ) -> Result<Vec<Option<LineCredit>>, DocumentError> {
-    let (date, _) = HeaderTax::from_detail(&header.detail).tax_date();
+    let (date, _) = HeaderTax::from_detail(&header.detail)
+        .tax_date(tx, entity_id)
+        .await?;
     preview_on(tx, entity_id, &Purchase::of(header), lines, &date).await
 }
 

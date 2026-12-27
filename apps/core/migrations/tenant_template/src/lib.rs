@@ -114,6 +114,10 @@ mod m20261225_000439_tax_registration_schemes;
 mod m20261225_000440_party_withholding_profiles;
 mod m20261225_000441_document_withholdings;
 mod m20261225_000442_payment_withholdings;
+mod m20261225_000446_payroll;
+mod m20261225_000447_salary_payment_runs;
+mod m20261225_000448_payroll_structures;
+mod m20261225_000449_payroll_liabilities;
 mod m20261225_000469_tax_filing_preferences;
 mod m20261225_000470_tax_return_versions;
 mod m20261225_000471_gstr2b_statements;
@@ -255,6 +259,10 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000496_client_import_attempts::Migration),
             Box::new(m20261225_000477_claim_line_supplier::Migration),
             Box::new(m20261225_000497_paid_by_hand::Migration),
+            Box::new(m20261225_000446_payroll::Migration),
+            Box::new(m20261225_000447_salary_payment_runs::Migration),
+            Box::new(m20261225_000448_payroll_structures::Migration),
+            Box::new(m20261225_000449_payroll_liabilities::Migration),
         ]
     }
 }

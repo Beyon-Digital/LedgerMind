@@ -9,6 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { IconName } from "@finops/icons";
 import { DataCard, PageHeader, Select, Segmented, Text } from "@finops/ui";
+import { businessToday } from "@finops/api-client";
 import { listBookOptions, type BookOption } from "../../lib/workbench";
 import { usePrimaryBook, displayMoney } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -82,12 +83,10 @@ export type PeriodScope = (typeof PERIOD_OPTIONS)[number];
 
 /** Period → [from,to] YYYY-MM-DD bounds; "All" returns nulls (unscoped). */
 export function periodBounds(period: PeriodScope): { from: string | null; to: string | null } {
-  const now = new Date();
-  const y = now.getUTCFullYear();
-  const m = now.getUTCMonth();
+  const end = businessToday();
+  const y = end.slice(0, 4);
+  const m = Number(end.slice(5, 7)) - 1;
   const q = Math.floor(m / 3) * 3;
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  const end = iso(now);
   switch (period) {
     case "This month":
       return { from: `${y}-${String(m + 1).padStart(2, "0")}-01`, to: end };

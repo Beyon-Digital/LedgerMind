@@ -12,6 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ErrorState, useTheme } from "@finops/ui-native";
 
 import { accountingApi } from "../lib/api";
+import { getEntityProfile } from "../lib/preferences";
 import { stale, workspaceKeys } from "../lib/query";
 import { queryError } from "../lib/ui-hooks";
 import {
@@ -43,6 +44,15 @@ export function WorkspaceGate({
   useEffect(() => {
     if (data) resolveActiveWorkspace(data);
   }, [data]);
+
+  // Every form dates by the workspace's own day, so its profile (which names the
+  // time zone) is read as the app opens. Nothing waits for it.
+  useQuery({
+    queryKey: workspaceKeys.entityProfile(),
+    queryFn: ({ signal }) => getEntityProfile({ signal }),
+    staleTime: stale.tenants,
+    enabled: workspace !== null,
+  });
 
   // A restored choice is enough to start: the server refuses it if the
   // membership has gone. Someone with no membership has nothing to scope.

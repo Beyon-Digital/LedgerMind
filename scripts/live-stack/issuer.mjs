@@ -24,7 +24,7 @@ const APP_SCOPES =
 const clients = {
   "ledgermind-web-live": { redirects: web(18444), scopes: APP_SCOPES },
   "ledgermind-admin-live": { redirects: web(18445), scopes: "openid profile email platform:admin" },
-  "ledgermind-mobile-live": { redirects: ["ledgermind://", "ledgermind:///"], scopes: APP_SCOPES },
+  "ledgermind-mobile-live": { redirects: ["app.ledgermind.mobile:/"], scopes: APP_SCOPES },
 };
 const origins = new Set(
   Object.values(clients).flatMap((c) =>
@@ -138,7 +138,8 @@ function choose(query) {
   const link = (person) => {
     const next = new URLSearchParams(query);
     next.set("person", person);
-    return escape(`/oauth/authorize?${next}`);
+    // Relative, so it also works behind the phone relay (phone.mjs).
+    return escape(`?${next}`);
   };
   const row = (person, name, about) =>
     `<li><a href="${link(person)}">${escape(name)}<br><small>${escape(about)}</small></a></li>`;

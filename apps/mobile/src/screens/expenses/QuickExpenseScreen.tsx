@@ -10,6 +10,7 @@ import {
   commandIdempotencyKey,
   scaledMoney,
   type MediaObject,
+  businessToday,
 } from "@finops/api-client";
 import { Button, FormField, Notice, TextField } from "@finops/ui-native";
 
@@ -42,12 +43,6 @@ import { PurchaseTax } from "../../components/purchase-tax";
 import { handBill } from "../../lib/purchases";
 
 const AMOUNT = /^\d{1,24}(\.\d{1,4})?$/;
-
-function today(): string {
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
 
 interface Receipt {
   file: PickedDocument;
@@ -96,7 +91,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
   const vendors = usePartyOptions("VENDOR");
 
   const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(businessToday);
   const [chosenBank, setBank] = useState("");
   const [accountId, setAccountId] = useState("");
   const [vendorId, setVendorId] = useState("");

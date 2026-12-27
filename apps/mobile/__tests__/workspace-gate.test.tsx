@@ -5,6 +5,7 @@ import { NText } from "@finops/ui-native";
 
 import { WorkspaceGate } from "../src/components/workspace-gate";
 import { accountingApi } from "../src/lib/api";
+import { getEntityProfile } from "../src/lib/preferences";
 import {
   activeTenantId,
   clearWorkspace,
@@ -26,6 +27,11 @@ jest.mock("@react-native-async-storage/async-storage", () => {
 });
 jest.mock("../src/lib/api", () => ({
   accountingApi: { tenants: jest.fn() },
+}));
+jest.mock("../src/lib/preferences", () => ({
+  getEntityProfile: jest.fn(async () => ({
+    accounting_timezone: "Asia/Kolkata",
+  })),
 }));
 
 const tenants = jest.mocked(accountingApi.tenants);
@@ -54,6 +60,14 @@ afterEach(() => {
 });
 
 describe("the signed-in app waits for its workspace", () => {
+  it("reads the workspace's profile, which names its time zone, once it is known", async () => {
+    tenants.mockResolvedValue(two as never);
+    gate();
+    expect(getEntityProfile).not.toHaveBeenCalled();
+    await screen.findByText("The books");
+    await waitFor(() => expect(getEntityProfile).toHaveBeenCalledTimes(1));
+  });
+
   it("shows nothing below it until the membership list names one", async () => {
     let answer: (value: typeof two) => void = () => undefined;
     tenants.mockReturnValue(

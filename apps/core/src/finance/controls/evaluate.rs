@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::clock;
 use crate::finance::commands::Invocation;
 use crate::finance::workflow::{workitem, NewWorkItem};
 
@@ -254,7 +255,7 @@ pub async fn evaluate(
     evaluated_at: DateTime<Utc>,
 ) -> Result<Vec<(String, EvaluationRow)>, ControlError> {
     let entity_id = ctx.entity_id();
-    let evaluated_on = evaluated_at.date_naive();
+    let evaluated_on = clock::clock_at(tx, &entity_id, evaluated_at).await?.today;
     let mut evals = Vec::new();
 
     for def in defs {

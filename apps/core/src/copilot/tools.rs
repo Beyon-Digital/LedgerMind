@@ -25,6 +25,7 @@ use crate::copilot::errors::CopilotStoreError;
 use crate::copilot::models::*;
 use crate::copilot::store;
 use crate::db::DbRegistry;
+use crate::finance::clock;
 use crate::finance::copilot::act_gate::Origin;
 use crate::finance::copilot::sme;
 use crate::media::{self, MediaBackend};
@@ -410,7 +411,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "current_datetime",
-            description: "Today's date, weekday and time in UTC. Call it before dating anything or reasoning about due dates, periods or \"this month\".",
+            description: "Today's date, weekday and time where the workspace is, with its time zone and the same moment in UTC. Call it before dating anything or reasoning about due dates, periods or \"this month\".",
             required_scope: "ledger:read",
             effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(serde_json::json!({}), &[]),
@@ -1381,7 +1382,12 @@ async fn dispatch(
                 .map_err(report_error)
         }
 
-        "current_datetime" => Ok(crate::copilot::web::current_datetime()),
+        "current_datetime" => {
+            let (clock, local) = clock::of_tenant(registry, ctx)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))?;
+            Ok(crate::copilot::web::current_datetime(&clock, local))
+        }
 
         "app_screens" => Ok(crate::copilot::screens::catalog(arg_str_opt(
             args, "query",
@@ -1716,7 +1722,10 @@ async fn taxed_journal_payload(
             }
         }
     }
-    let journal = tax::expand_taxed_entry(&spec, &|name| {
+    let (clock, _) = clock::of_tenant(registry, ctx)
+        .await
+        .map_err(|e| ToolError::Service(e.to_string()))?;
+    let journal = tax::expand_taxed_entry(&spec, clock.today, &|name| {
         codes
             .get(name)
             .cloned()

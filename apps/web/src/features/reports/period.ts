@@ -2,6 +2,8 @@
 //! shape); arithmetic uses calendar parts, never a timezone-dependent Date
 //! round trip, so "this month" is the same day the person sees on the wall.
 
+import { businessToday } from "@finops/api-client";
+
 export type PeriodPreset =
   | "this-month"
   | "last-month"
@@ -46,9 +48,9 @@ export function isValidIsoDate(value: string): boolean {
   return month >= 1 && month <= 12 && day >= 1 && day <= lastDayOfMonth(year, month);
 }
 
-/** Today in the viewer's calendar, as `YYYY-MM-DD`. */
+/** Today where the workspace is, as `YYYY-MM-DD`. */
 export function todayIso(now: Date = new Date()): string {
-  return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  return businessToday(now);
 }
 
 /** `2026-04-01` becomes `1 Apr 2026`. Anything that is not a date is returned as is. */

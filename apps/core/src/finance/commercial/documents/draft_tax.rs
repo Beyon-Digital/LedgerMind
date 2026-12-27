@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::clock;
 use crate::finance::commands::uow;
 use crate::finance::commercial::master_data::types::{AddressKind, CatalogItemKind};
 use crate::finance::context::AccountingDate;
@@ -385,18 +386,16 @@ impl HeaderTax {
     }
 
     /// The date determination runs for and where it came from: the draft's
-    /// own, else today (UTC).
-    pub fn tax_date(&self) -> (String, &'static str) {
-        match &self.date {
+    /// own, else the workspace's today.
+    pub async fn tax_date(
+        &self,
+        tx: &DatabaseTransaction,
+        entity_id: &Uuid,
+    ) -> Result<(String, &'static str), DocumentError> {
+        Ok(match &self.date {
             Some(date) => (date.clone(), "draft"),
-            None => (
-                chrono::Utc::now()
-                    .date_naive()
-                    .format("%Y-%m-%d")
-                    .to_string(),
-                "today",
-            ),
-        }
+            None => (clock::today(tx, entity_id).await?.to_string(), "today"),
+        })
     }
 
     pub fn place_override(&self) -> Option<PosOverride> {
@@ -603,13 +602,13 @@ impl Engine {
             .map_err(tax_err)
     }
 
-    pub(super) fn new(chosen: Chosen, doc: &TaxDoc<'_>, facts: DocFacts) -> Self {
+    pub(super) fn new(chosen: Chosen, doc: &TaxDoc<'_>, tax_date: String, facts: DocFacts) -> Self {
         Engine {
             engaged: !chosen.resolver.determining().is_empty(),
             chosen,
             facts,
             direction: super::tax::direction_of(doc.kind),
-            tax_date: doc.tax.tax_date().0,
+            tax_date,
             place: doc.tax.place_override(),
             reverse_charge: doc.tax.reverse_charge.as_ref().map(|r| r.value),
             home_scheme: Scheme::Regular.home_scheme(),
@@ -847,7 +846,10 @@ async fn settle_lines(
     } else {
         DocFacts::default()
     };
-    let engine = Engine::new(chosen, doc, facts).with_scheme(tx).await?;
+    let (tax_date, _) = doc.tax.tax_date(tx, &entity_id).await?;
+    let engine = Engine::new(chosen, doc, tax_date, facts)
+        .with_scheme(tx)
+        .await?;
     if engine.reverse_charge.is_some() && !engine.lists_reverse_charge() {
         // Without the rules (and the codes that come with them) the answer
         // would change nothing, or tax a purchase the supplier never charged.
@@ -1229,7 +1231,10 @@ pub async fn preview_view(
     } else {
         DocFacts::default()
     };
-    let engine = Engine::new(chosen, &doc, facts).with_scheme(tx).await?;
+    let (tax_date, tax_date_source) = header_tax.tax_date(tx, &entity_id).await?;
+    let engine = Engine::new(chosen, &doc, tax_date.clone(), facts)
+        .with_scheme(tx)
+        .await?;
 
     let mut wanted: HashSet<String> = HashSet::new();
     if engaged {
@@ -1239,7 +1244,6 @@ pub async fn preview_view(
     let wanted: Vec<String> = wanted.into_iter().collect();
     let info = load_code_info(tx, &wanted).await?;
 
-    let (tax_date, tax_date_source) = header_tax.tax_date();
     let mut by_line = HashMap::new();
     for line in lines {
         let record = line.tax_determination.clone().unwrap_or(Value::Null);
@@ -1487,8 +1491,6 @@ mod tests {
         );
         assert_eq!(HeaderTax::from_detail(&state.detail()), state);
         assert_eq!(state.place_override(), PosOverride::parse("29"));
-        assert_eq!(state.tax_date(), ("2025-08-14".to_string(), "draft"));
-        assert_eq!(HeaderTax::default().tax_date().1, "today");
     }
 
     #[test]

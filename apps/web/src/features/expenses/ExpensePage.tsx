@@ -10,6 +10,7 @@ import {
   FilePicker,
   InlineError,
 } from "@finops/ui/primitives";
+import { businessToday } from "@finops/api-client";
 import { HeaderAction } from "../../app/HeaderAction";
 import { useAttempt } from "../../lib/attempt";
 import { accountingApi } from "../../lib/accounting-api";
@@ -60,10 +61,6 @@ function claimRefusal(reason: string, lineCount: number): string {
     : words;
 }
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 /** screen.expense — "Submit an expense" (workspace layout; phone =
  * single-column sticky action). One register + one submit command; the
  * screen never sums lines — totals arrive on the returned claim. */
@@ -89,14 +86,14 @@ export function ExpensePage(): React.JSX.Element {
   // submits it, so the claim is never registered twice.
   const registeredClaim = useRef<string | null>(null);
   const [claimReference, setClaimReference] = useState(
-    `EXP-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
+    `EXP-${businessToday().slice(0, 4)}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
   );
-  const [reportDate, setReportDate] = useState(today());
+  const [reportDate, setReportDate] = useState(businessToday());
   const [memo, setMemo] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
     {
       description: "",
-      expense_date: today(),
+      expense_date: businessToday(),
       category: "TRAVEL",
       paid_by: "PERSONAL",
       amount: "",
@@ -349,7 +346,7 @@ export function ExpensePage(): React.JSX.Element {
                     ...prev,
                     {
                       description: "",
-                      expense_date: today(),
+                      expense_date: businessToday(),
                       category: "OTHER",
                       paid_by: "PERSONAL",
                       amount: "",

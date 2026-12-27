@@ -326,21 +326,23 @@ async fn seed_mapped_profile(
     // preferences/chart stay exactly as provisioned.
     let prefs = tx
         .query_one(sql(
-            "SELECT base_currency FROM workspace_preferences WHERE singleton=TRUE",
+            "SELECT base_currency, country FROM workspace_preferences WHERE singleton=TRUE",
             vec![],
         ))
         .await?
         .ok_or_else(|| IdentityError::dependency("legacy tenant has no preferences row"))?;
     let currency: String = prefs.try_get("", "base_currency")?;
+    let country: String = prefs.try_get("", "country")?;
     tx.execute(sql(
         "INSERT INTO legal_entity_profile \
          (entity_id,organization_id,display_name,legal_name,functional_currency,accounting_timezone,migration_state) \
-         VALUES ($1,$2,$3,$3,$4,'UTC','MAPPED') ON CONFLICT (entity_id) DO NOTHING",
+         VALUES ($1,$2,$3,$3,$4,$5,'MAPPED') ON CONFLICT (entity_id) DO NOTHING",
         vec![
             ids::legacy_entity_id(tenant_id).into(),
             ids::legacy_organization_id(tenant_id).into(),
             display_name.into(),
             currency.into(),
+            crate::finance::clock::zone_of_country(&country).into(),
         ],
     ))
     .await?;

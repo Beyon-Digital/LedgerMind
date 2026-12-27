@@ -102,6 +102,13 @@ per book (or per contract). It is idempotent: re-scans dedupe on the
 structural job keys, and a `enqueue:false` dry-run reports due counts for
 reconciliation review.
 
+The worker runs it once per workspace day under its DATA_ENTRY membership.
+Due entries of an active contract then post on their scheduled dates with no
+further approval, overdue ones included. An entry whose period is not open, or
+whose fiscal year is not set up, is refused: its job goes to `dead_letters`, the
+entry stays PENDING, and later scans do not queue it again. A person posts it
+with `revenue.billing.execute` or `revenue.recognition.execute` on an open date.
+
 ## 6. No other shared-surface needs
 
 - No root-router / `ledger/command.rs` / `db/routing.rs` changes: every

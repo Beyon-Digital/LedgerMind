@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::files::{self, payee, text, Account, Format, Method, PayFile, PayLine};
 use super::guard;
+use super::salaries;
 use super::store::{self, Line, Run};
 use crate::admin::crypto::SecretBox;
 use crate::db::{routing, DbRegistry};
@@ -30,7 +31,6 @@ use crate::finance::payables;
 use crate::finance::settlements::types::{IntentEventKind, IntentLifecycle, PaymentIntent};
 use crate::finance::settlements::{intents, rows as intent_rows};
 use crate::finance::vault::{self, BankDetailsInput, StoredDetails};
-use crate::render::format_money;
 
 pub const OP_CREATE: &str = "payments.run.create";
 pub const OP_REMOVE_LINE: &str = "payments.run.remove_line";
@@ -126,7 +126,7 @@ fn touched(run_id: Uuid) -> (Vec<BusinessId>, Vec<NewEffect>) {
 }
 
 /// A stable id from what it identifies.
-fn derived(what: &str, key: &str) -> Uuid {
+pub(super) fn derived(what: &str, key: &str) -> Uuid {
     let hash = sha256(format!("ledgermind/finance/payment-runs/{what}/v1\0{key}").as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&hash[..16]);
@@ -136,11 +136,12 @@ fn derived(what: &str, key: &str) -> Uuid {
 /// The run a command changes, locked, in the state and version it expects.
 async fn draft(
     tx: &DatabaseTransaction,
-    entity_id: Uuid,
+    ctx: &ResolvedExecutionContext,
     run_id: Uuid,
     expected_version: i64,
 ) -> Result<Run, CommandError> {
-    let run = store::run(tx, entity_id, run_id, true).await?;
+    let run = store::run(tx, ctx.entity_id(), run_id, true).await?;
+    salaries::visible(ctx, &run)?;
     if run.status != "DRAFT" {
         return Err(CommandError::forbidden(format!(
             "run_not_draft:{}",
@@ -383,7 +384,7 @@ pub async fn remove_line(
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let entity_id = inv.envelope.entity_id;
-            draft(tx, entity_id, run_id, expected_version).await?;
+            let run = draft(tx, &inv.context, run_id, expected_version).await?;
             let line = store::line(tx, entity_id, line_id).await?;
             if line.run_id != run_id || line.state != "INCLUDED" {
                 return Err(CommandError::not_found("payment_run_lines", line_id));
@@ -401,7 +402,7 @@ pub async fn remove_line(
             ))
             .await
             .map_err(CommandError::storage)?;
-            let result = store::shown(tx, entity_id, run_id).await?;
+            let result = salaries::answer(tx, entity_id, &run).await?;
             let (ids, effects) = touched(run_id);
             Ok(uow::succeeded(result, ids, effects))
         })
@@ -429,7 +430,7 @@ pub async fn cancel(
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let entity_id = inv.envelope.entity_id;
-            draft(tx, entity_id, run_id, expected_version).await?;
+            let run = draft(tx, &inv.context, run_id, expected_version).await?;
             for line in store::lines_in(tx, run_id, &["INCLUDED"]).await? {
                 drop_line(tx, &inv, line.line_id, "CANCELLED").await?;
             }
@@ -440,7 +441,7 @@ pub async fn cancel(
             ))
             .await
             .map_err(CommandError::storage)?;
-            let result = store::shown(tx, entity_id, run_id).await?;
+            let result = salaries::answer(tx, entity_id, &run).await?;
             let (ids, effects) = touched(run_id);
             Ok(uow::succeeded(result, ids, effects))
         })
@@ -560,7 +561,7 @@ pub async fn export(
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let entity_id = inv.envelope.entity_id;
-            let run = draft(tx, entity_id, run_id, expected_version).await?;
+            let run = draft(tx, &inv.context, run_id, expected_version).await?;
             let (payer_name, payer_ref) = payer(tx, entity_id, &run).await?;
             let lines = store::lines_in(tx, run_id, &["INCLUDED"]).await?;
             if lines.is_empty() {
@@ -568,25 +569,40 @@ pub async fn export(
             }
             let mut problems: Vec<String> = Vec::new();
             let mut intents = Vec::with_capacity(lines.len());
-            for line in &lines {
-                match release_to_file(tx, &inv, run_id, line).await {
-                    Ok(intent) => intents.push(intent),
-                    // The storage failed, not the line: the transaction is over.
-                    Err(e) if e.code() == vocab::DEPENDENCY_UNAVAILABLE => return Err(e),
-                    Err(e) => problems.push(format!("{}:{}", line.line_id, e.reason())),
+            // The lines that can go, each with the approved payment it makes; a
+            // salary has none, payroll's own approval is behind it.
+            let mut going: Vec<(&Line, Option<&PaymentIntent>)> = Vec::with_capacity(lines.len());
+            if run.salary {
+                let found = salaries::problems(tx, entity_id, run_id, &lines).await?;
+                going.extend(
+                    lines
+                        .iter()
+                        .filter(|l| !found.iter().any(|(id, _)| *id == l.line_id))
+                        .map(|l| (l, None)),
+                );
+                problems.extend(found.iter().map(|(id, why)| format!("{id}:{why}")));
+            } else {
+                for line in &lines {
+                    match release_to_file(tx, &inv, run_id, line).await {
+                        Ok(intent) => intents.push(intent),
+                        // The storage failed, not the line: the transaction is over.
+                        Err(e) if e.code() == vocab::DEPENDENCY_UNAVAILABLE => return Err(e),
+                        Err(e) => problems.push(format!("{}:{}", line.line_id, e.reason())),
+                    }
                 }
+                bills_have_room(tx, entity_id, &lines, &intents, &mut problems).await?;
+                going.extend(lines.iter().filter_map(|l| {
+                    let intent = intents.iter().find(|i| Some(i.intent_id) == l.intent_id)?;
+                    Some((l, Some(intent)))
+                }));
             }
-            bills_have_room(tx, entity_id, &lines, &intents, &mut problems).await?;
 
             let key = vault::required_key()?;
             let payer_details = vault::opened(tx, &key, entity_id, &payer_ref).await?;
             payee::check(&account_of(&payer_details), &run.currency, run.format)
                 .map_err(|e| CommandError::forbidden(format!("paying_account:{e}")))?;
             let mut pins = Vec::with_capacity(lines.len());
-            for (line, intent) in lines
-                .iter()
-                .filter_map(|l| Some((l, intents.iter().find(|i| i.intent_id == l.intent_id)?)))
-            {
+            for (line, intent) in going {
                 match pin(tx, &key, entity_id, &run, line, intent).await? {
                     Ok(pin) => pins.push(pin),
                     Err(why) => problems.push(format!("{}:{why}", line.line_id)),
@@ -658,7 +674,7 @@ pub async fn export(
             ))
             .await
             .map_err(CommandError::storage)?;
-            let result = store::shown(tx, entity_id, run_id).await?;
+            let result = salaries::answer(tx, entity_id, &run).await?;
             let (ids, effects) = touched(run_id);
             Ok(uow::succeeded(result, ids, effects))
         })
@@ -679,12 +695,15 @@ async fn payer(
 ) -> Result<(String, String), CommandError> {
     let row = tx
         .query_one(stmt(
-            "SELECT e.legal_name, b.secret_ref, \
-                    ((NOW() AT TIME ZONE e.accounting_timezone)::date > $3::date) AS passed \
-               FROM legal_entity_profile e \
-               JOIN bank_accounts b ON b.entity_id = e.entity_id \
-              WHERE e.entity_id = $1::uuid AND b.bank_account_id = $2::uuid \
-                AND b.status = 'ACTIVE'",
+            concat!(
+                "SELECT e.legal_name, b.secret_ref, ((NOW() AT TIME ZONE ",
+                crate::finance::clock::zone_sql!("e.accounting_timezone"),
+                ")::date > $3::date) AS passed \
+                   FROM legal_entity_profile e \
+                   JOIN bank_accounts b ON b.entity_id = e.entity_id \
+                  WHERE e.entity_id = $1::uuid AND b.bank_account_id = $2::uuid \
+                    AND b.status = 'ACTIVE'"
+            ),
             vec![
                 entity_id.to_string().into(),
                 run.bank_account_id.to_string().into(),
@@ -715,10 +734,10 @@ async fn release_to_file(
     run_id: Uuid,
     line: &Line,
 ) -> Result<PaymentIntent, CommandError> {
-    let intent = intent_rows::get_intent_for_update(tx, &line.intent_id)
-        .await?
-        .filter(|i| i.entity_id == inv.envelope.entity_id)
-        .ok_or_else(|| CommandError::not_found("payment_intents", line.intent_id))?;
+    let intent = intent_of(tx, line).await?;
+    if intent.entity_id != inv.envelope.entity_id {
+        return Err(CommandError::not_found("payment_intents", intent.intent_id));
+    }
     if intent.total != line.amount {
         return Err(CommandError::dependency("intent_total_moved"));
     }
@@ -798,27 +817,40 @@ async fn bills_have_room(
         } else {
             continue;
         };
-        for line in lines.iter().filter(|l| payers.contains(&l.intent_id)) {
+        for line in lines
+            .iter()
+            .filter(|l| l.intent_id.is_some_and(|i| payers.contains(&i)))
+        {
             problems.push(format!("{}:{why}", line.line_id));
         }
     }
     Ok(())
 }
 
-/// What the file will say about a line: the account and the name its approver was
-/// shown. The payee row is locked by then (`intents::verify_and_consume`). The
-/// inner error is a reason the line cannot be written.
+/// What the file will say about a line. For a payment of bills: the account and
+/// the name its approver was shown. For a salary: the employee's own name, which
+/// is the one the person exporting sees, never another the bank details hold.
+/// The payee row is locked by then (`intents::verify_and_consume`,
+/// `salaries::problems`). The inner error is a reason the line cannot be written.
 async fn pin(
     tx: &DatabaseTransaction,
     key: &SecretBox,
     entity_id: Uuid,
     run: &Run,
     line: &Line,
-    intent: &PaymentIntent,
+    intent: Option<&PaymentIntent>,
 ) -> Result<Result<Pin, &'static str>, CommandError> {
-    let payee_id = intent
-        .beneficiary_id
-        .ok_or_else(|| CommandError::dependency("intent_payee_missing"))?;
+    // A payment of bills names its own payee: one paid by hand may have none, and
+    // never borrows the line's, which only a salary has.
+    let beneficiary_id = match intent {
+        Some(intent) => intent
+            .beneficiary_id
+            .ok_or_else(|| CommandError::dependency("intent_payee_missing"))?,
+        None => line
+            .beneficiary_id
+            .ok_or_else(|| CommandError::dependency("line_payee_missing"))?,
+    };
+    let bills = intent.map(targets).transpose()?.unwrap_or_default();
     let row = tx
         .query_one(stmt(
             "SELECT p.display_name, d.secret_ref, d.account_display, \
@@ -833,19 +865,22 @@ async fn pin(
               WHERE d.entity_id = $1::uuid AND d.beneficiary_id = $2::uuid",
             vec![
                 entity_id.to_string().into(),
-                payee_id.to_string().into(),
-                targets(intent)?
+                beneficiary_id.to_string().into(),
+                bills
                     .iter()
                     .map(|(id, _)| id.to_string())
                     .collect::<Vec<_>>()
                     .join(",")
                     .into(),
-                intent.approval_id.map(|id| id.to_string()).into(),
+                intent
+                    .and_then(|i| i.approval_id)
+                    .map(|id| id.to_string())
+                    .into(),
             ],
         ))
         .await
         .map_err(CommandError::storage)?
-        .ok_or_else(|| CommandError::not_found("beneficiary_details", payee_id))?;
+        .ok_or_else(|| CommandError::not_found("beneficiary_details", beneficiary_id))?;
     let secret_ref = req_str(&row, "secret_ref")?;
     let shown = req_str(&row, "account_display")?;
     if let Some(problem) = vault::problem_of(tx, entity_id, &secret_ref, &shown)
@@ -861,16 +896,24 @@ async fn pin(
     if let Err(why) = payee::check(&account_of(&details), &run.currency, run.format) {
         return Ok(Err(why));
     }
-    let payee_name = vault::name_in_file(&details, &req_str(&row, "display_name")?);
-    match opt_str(&row, "approved_name")? {
-        None => return Ok(Err(vault::NAME_NOT_SHOWN)),
-        Some(approved) if approved != payee_name => return Ok(Err(vault::NAME_CHANGED)),
-        Some(_) => {}
-    }
+    let own_name = req_str(&row, "display_name")?;
+    let payee_name = if intent.is_none() {
+        own_name
+    } else {
+        let stated = vault::name_in_file(&details, &own_name);
+        match opt_str(&row, "approved_name")? {
+            None => return Ok(Err(vault::NAME_NOT_SHOWN)),
+            Some(approved) if approved != stated => return Ok(Err(vault::NAME_CHANGED)),
+            Some(_) => stated,
+        }
+    };
     if text::latin(&payee_name, 70).is_empty() {
         return Ok(Err("payee_name_unreadable"));
     }
-    let bills = opt_str(&row, "bills")?.unwrap_or_default();
+    let bills = match intent {
+        Some(_) => opt_str(&row, "bills")?.unwrap_or_default(),
+        None => salaries::REMITTANCE.to_string(),
+    };
     Ok(Ok(Pin {
         line: line.clone(),
         payee_name,
@@ -915,9 +958,8 @@ async fn rebuild(
     let total: Decimal = lines.iter().map(|l| l.amount).sum();
     if lines.len() != run.line_count as usize || total != run.control_total {
         return Err(CommandError::dependency(format!(
-            "run_totals_disagree:{}:{}",
-            lines.len(),
-            format_money(&total)
+            "run_totals_disagree:{}",
+            lines.len()
         )));
     }
     files::build(
@@ -971,6 +1013,7 @@ pub async fn download(
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let run = store::run(tx, inv.envelope.entity_id, run_id, false).await?;
+            salaries::visible(&inv.context, &run)?;
             if run.file_sha256.is_none() {
                 return Err(CommandError::forbidden(format!(
                     "run_not_exported:{}",
@@ -999,6 +1042,7 @@ pub async fn download(
                 .map_err(CommandError::from)?;
             let entity_id = ctx.entity_id();
             let run = store::run(tx, entity_id, run_id, false).await?;
+            salaries::visible(&ctx, &run)?;
             let missing = || CommandError::dependency("run_pins_missing");
             if run.writer_version != Some(files::WRITER_VERSION) {
                 return Err(CommandError::dependency("file_writer_version_gone"));
@@ -1069,16 +1113,18 @@ pub async fn mark_returned(
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let entity_id = inv.envelope.entity_id;
-            let (run, line, intent) = in_file_line(tx, entity_id, line_id).await?;
-            end_intent(
-                tx,
-                &inv,
-                &intent,
-                IntentLifecycle::FileReturned,
-                IntentEventKind::FileReturned,
-                json!({"run_id": run.run_id.to_string(), "reason": reason}),
-            )
-            .await?;
+            let (run, line) = in_file_line(tx, &inv.context, line_id).await?;
+            if !run.salary {
+                end_intent(
+                    tx,
+                    &inv,
+                    &intent_of(tx, &line).await?,
+                    IntentLifecycle::FileReturned,
+                    IntentEventKind::FileReturned,
+                    json!({"run_id": run.run_id.to_string(), "reason": reason}),
+                )
+                .await?;
+            }
             tx.execute(stmt(
                 "UPDATE payment_run_lines SET state = 'RETURNED', return_reason = $2, \
                    updated_command_id = $3::uuid, updated_at = NOW(), \
@@ -1092,7 +1138,7 @@ pub async fn mark_returned(
             .await
             .map_err(CommandError::storage)?;
             close_if_done(tx, run.run_id).await?;
-            let result = store::shown(tx, entity_id, run.run_id).await?;
+            let result = salaries::answer(tx, entity_id, &run).await?;
             let (ids, effects) = touched(run.run_id);
             Ok(uow::succeeded(result, ids, effects))
         })
@@ -1100,15 +1146,30 @@ pub async fn mark_returned(
     .await
 }
 
-/// A line the bank still has, with its run and intent, all locked (run first,
-/// then intent, as export does).
+/// The approved payment a line of a run of bills makes, locked.
+pub(super) async fn intent_of(
+    tx: &DatabaseTransaction,
+    line: &Line,
+) -> Result<PaymentIntent, CommandError> {
+    let intent_id = line
+        .intent_id
+        .ok_or_else(|| CommandError::dependency("line_intent_missing"))?;
+    intent_rows::get_intent_for_update(tx, &intent_id)
+        .await?
+        .ok_or_else(|| CommandError::not_found("payment_intents", intent_id))
+}
+
+/// A line the bank still has, with its run, which is locked. The intent, if it
+/// has one, is locked after it ([`intent_of`]), as export does.
 pub(super) async fn in_file_line(
     tx: &DatabaseTransaction,
-    entity_id: Uuid,
+    ctx: &ResolvedExecutionContext,
     line_id: Uuid,
-) -> Result<(Run, Line, PaymentIntent), CommandError> {
+) -> Result<(Run, Line), CommandError> {
+    let entity_id = ctx.entity_id();
     let run_id = store::line(tx, entity_id, line_id).await?.run_id;
     let run = store::run(tx, entity_id, run_id, true).await?;
+    salaries::visible(ctx, &run)?;
     // Read again under the run's lock.
     let line = store::line(tx, entity_id, line_id).await?;
     if line.state != "IN_FILE" {
@@ -1117,10 +1178,7 @@ pub(super) async fn in_file_line(
             line.state
         )));
     }
-    let intent = intent_rows::get_intent_for_update(tx, &line.intent_id)
-        .await?
-        .ok_or_else(|| CommandError::not_found("payment_intents", line.intent_id))?;
-    Ok((run, line, intent))
+    Ok((run, line))
 }
 
 /// Move a released intent to its end. From here on it no longer blocks bills.

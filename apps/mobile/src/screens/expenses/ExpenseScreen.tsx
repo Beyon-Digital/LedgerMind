@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { taxV2Api, type MediaObject } from "@finops/api-client";
+import { taxV2Api, type MediaObject, businessToday } from "@finops/api-client";
 import {
   Button,
   CardShell,
@@ -39,10 +39,6 @@ import {
   type ClaimLine,
 } from "./ClaimLineCard";
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 /** screen.expense — "Submit an expense". One register + one submit command;
  * the claim's totals arrive from the server — the screen never sums lines. */
 export function ExpenseScreen(): React.JSX.Element {
@@ -71,13 +67,13 @@ export function ExpenseScreen(): React.JSX.Element {
   });
   const [employeePartyId, setEmployeePartyId] = useState("");
   const [claimReference, setClaimReference] = useState(
-    `EXP-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
+    `EXP-${businessToday().slice(0, 4)}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
   );
-  const [reportDate, setReportDate] = useState(today());
+  const [reportDate, setReportDate] = useState(businessToday());
   const [memo, setMemo] = useState("");
   const nextId = useRef(1);
   const [lines, setLines] = useState<ClaimLine[]>(() => [
-    newLine(0, today(), "TRAVEL"),
+    newLine(0, businessToday(), "TRAVEL"),
   ]);
   /** The lines whose GST has been shown as it will be sent. */
   const [shown, setShown] = useState<Record<number, boolean>>({});
@@ -314,7 +310,7 @@ export function ExpenseScreen(): React.JSX.Element {
             disabled={busy}
             onPress={() => {
               const id = nextId.current++;
-              setLines((prev) => [...prev, newLine(id, today())]);
+              setLines((prev) => [...prev, newLine(id, businessToday())]);
             }}
           >
             Add a line

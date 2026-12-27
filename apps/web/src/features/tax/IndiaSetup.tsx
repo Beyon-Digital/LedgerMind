@@ -17,6 +17,7 @@ import {
   type GstScheme,
   type SellerDetails,
   type TaxRegistration,
+  indiaToday,
 } from "@finops/api-client";
 import {
   Button,
@@ -41,7 +42,6 @@ import { useIndia } from "../india/useIndia";
 import { isCalendarDate } from "../money-out/billEntry";
 import { SetupGroup } from "./SetupGroup";
 
-const today = () => new Date().toISOString().slice(0, 10);
 const inWords = (error: unknown) =>
   indiaTaxRefusal(error instanceof Error ? error.message : null) ?? queryError(error);
 
@@ -139,7 +139,7 @@ function SchemeDialog({
 }): React.JSX.Element {
   const [next, setNext] = useState<GstScheme>(scheme === "REGULAR" ? "COMPOSITION" : "REGULAR");
   const [kind, setKind] = useState<CompositionCategory | null>(category);
-  const [from, setFrom] = useState(today);
+  const [from, setFrom] = useState(indiaToday);
   const attempt = useAttempt("tax.registration.set_scheme");
   const composition = next === "COMPOSITION";
   return (
@@ -247,7 +247,7 @@ function Liability({
   tenant: string;
   registrationId: string;
 }): React.JSX.Element {
-  const [quarter, setQuarter] = useState(() => recentQuarters(today())[0]!);
+  const [quarter, setQuarter] = useState(() => recentQuarters(indiaToday())[0]!);
   const query = useQuery({
     queryKey: [...workspaceKeys.tax(tenant), "composition-liability", registrationId, quarter],
     queryFn: ({ signal }) => indiaTaxApi.compositionLiability(registrationId, quarter, { signal }),
@@ -261,7 +261,7 @@ function Liability({
             id={control.id}
             value={quarter}
             onValueChange={setQuarter}
-            options={recentQuarters(today()).map((value) => ({
+            options={recentQuarters(indiaToday()).map((value) => ({
               value,
               label: quarterLabel(value),
             }))}
@@ -324,7 +324,8 @@ function SchemeGroup({
   const [changing, setChanging] = useState(false);
   const query = useQuery({
     queryKey: [...workspaceKeys.tax(tenant), "scheme", registration.id],
-    queryFn: ({ signal }) => indiaTaxApi.registrationScheme(registration.id, today(), { signal }),
+    queryFn: ({ signal }) =>
+      indiaTaxApi.registrationScheme(registration.id, indiaToday(), { signal }),
     staleTime: stale.tax,
   });
   const data = query.data;
@@ -705,8 +706,8 @@ function UnitsGroup({ tenant }: { tenant: string }): React.JSX.Element | null {
 function SectionsGroup({ tenant }: { tenant: string }): React.JSX.Element | null {
   const [open, setOpen] = useState(false);
   const query = useQuery({
-    queryKey: [...workspaceKeys.tax(tenant), "withholding-sections", today()],
-    queryFn: ({ signal }) => indiaTaxApi.withholdingSections(today(), { signal }),
+    queryKey: [...workspaceKeys.tax(tenant), "withholding-sections", indiaToday()],
+    queryFn: ({ signal }) => indiaTaxApi.withholdingSections(indiaToday(), { signal }),
     staleTime: stale.tax,
   });
   if (!query.data?.enabled) return null;

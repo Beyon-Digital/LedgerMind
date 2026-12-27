@@ -4,6 +4,19 @@ The order is the spec, then slices S1 to S11. Each slice is its own branch off `
 
 - [ ] 0. Spec (requirements, design, tasks) reviewed by the owner, including the owner decisions and review resolutions in `design.md`. Decision 1 is agreed with the india-tax-depth spec owner (salary rows in `tax.in-tds.in`). Decision 13 (AI reach) needs explicit sign-off before S10 merges.
 
+## R. Registers, salary runs and privacy (Requirements 12, 13, 14). First, before S1.
+
+Brings forward the capabilities and settings of S2, the employees of S3, the runs of S5 and S7, and the salary payments of S8.
+
+- [ ] R.1 The four capabilities, `access.rs`, the reach and person-only rows for every payroll command.
+- [ ] R.2 Migration `m20261225_000446_payroll`: settings, employees, registers, runs, lines, events, salary payments.
+- [ ] R.3 `register.rs` and `registers.rs`: suggest, confirm, check in words, accept, discard. Property 26.
+- [ ] R.4 `setup.rs`, `employees.rs`: account map with provisioning, enrolment of many at once.
+- [ ] R.5 `journal.rs`, `runs.rs`: submit, withdraw, decide, post, reverse, discard; the generic approval decision refuses a payroll run.
+- [ ] R.6 Migration `m20261225_000447_salary_payment_runs`, `pay.rs` and the salary half of `payment_runs`.
+- [ ] R.7 `api/v2/payroll.rs`, `packages/api-client/src/payroll.ts`.
+- [ ] R.8 Properties 12, 24, 27 (unit) and 28, 29, 30 (`tests/payroll_db.rs`); the privacy table of `design.md` row by row.
+
 ## S1. Packs (Requirements 1.1–1.9). Precondition: india-tax-depth S7 on `main`.
 
 - [ ] 1.1 `tax/withholding/salary.rs`: closed `SalarySchedule` (`deny_unknown_fields`) and pure `annual_tax`.
@@ -74,7 +87,7 @@ The order is the spec, then slices S1 to S11. Each slice is its own branch off `
 - [ ] 9.3 Web: liabilities section ("Paid in excess" in text), record and reverse dialogs.
 - [ ] 9.4 Tests: Properties 17 and 18 (container); web tests; screenshots.
 
-## S10. AI preparation through the gate (Requirements 9.1–9.6). Needs owner decision 13.
+## S10. (Withdrawn by requirement 14.2.) AI preparation through the gate (Requirements 9.1–9.6). Needs owner decision 13.
 
 - [ ] 10.1 `ReachTool::approver_capability` hook and `required_capability` on held writes in `act_gate.rs`.
 - [ ] 10.2 Reach tool `payroll.prepare_run` (`Review::Policy`, closed schema with pinned `REGULAR`, aggregates-only `readable`, `approval_view` and result), registered in `reach/registry.rs`.
@@ -93,3 +106,10 @@ The order is the spec, then slices S1 to S11. Each slice is its own branch off `
 - [ ] W.1 Property 25 (`payroll-render.property.test.tsx`, fast-check), added in S5 and extended by each later UI slice.
 
 ## Progress Log
+
+### 25 December 2026 (branch `claude/payroll`)
+
+- Written, not compiled: section R, and the server side of S1 to S9 as `design.md` "The calculation as built" describes. No box is ticked: Rust is built and tested on CI.
+- Checked here: the four migrations apply to a schema built from scratch on Postgres 16; every SQL statement of `finance/payroll` and `finance/payment_runs` prepares; the triggers and checks refuse what they should, and the balance queries give the right figures over a run's whole life. The income-tax examples of `rules_tests.rs` were worked out separately in Python from the bundled file.
+- `packages/api-client`: tests, type check and lint pass.
+- Figures and sources: `apps/core/src/finance/payroll/packs/in-statutory.json`. Left out for want of an official page: the PF and EDLI administrative charges; professional tax of every state but Maharashtra and Karnataka; the old regime's slabs for people over 60. Found but uncertain: the ESI exemption at 176 a day (no notification under the Code), the pension rate (8.33 in the Scheme, eight and one third in S.O. 3580(E)).

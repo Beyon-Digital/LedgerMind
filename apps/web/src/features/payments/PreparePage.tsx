@@ -29,7 +29,13 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
-import { PAID_BY, bankPostsTo, type JsonRecord, type PaidBy } from "@finops/api-client";
+import {
+  PAID_BY,
+  bankPostsTo,
+  type JsonRecord,
+  type PaidBy,
+  businessToday,
+} from "@finops/api-client";
 import {
   ChoiceTiles,
   Field,
@@ -100,13 +106,6 @@ type Picked = Record<string, { amount?: string; picked: boolean }>;
 const amountOf = (item: OpenItem, picked: Picked): string =>
   (picked[item.open_item_id]?.amount ?? item.open_amount).trim();
 
-/** Today on the person's own clock: a run refuses a day that has passed. */
-function today(): string {
-  const now = new Date();
-  const two = (part: number) => String(part).padStart(2, "0");
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
-}
-
 export function PreparePaymentPage(): React.JSX.Element {
   const qc = useQueryClient();
   const tenant = useActiveTenant();
@@ -121,7 +120,7 @@ export function PreparePaymentPage(): React.JSX.Element {
     return oi ? { [oi]: { picked: true } } : {};
   });
   const [chosenFundingAccountId, setFundingAccountId] = useState("");
-  const [valueDate, setValueDate] = useState(today);
+  const [valueDate, setValueDate] = useState(businessToday);
   /** The account chosen here. Until one is, the bills' own is paid. */
   const [chosenPayee, setChosenPayee] = useState<PayeeOption | null>(null);
   const [chosenWay, setChosenWay] = useState<PayWay | null>(null);
@@ -213,7 +212,7 @@ export function PreparePaymentPage(): React.JSX.Element {
   const way: PayWay = fileBlocked
     ? "self"
     : (chosenWay ?? (payable ? (lastPayWay(tenant) ?? "file") : "self"));
-  const datePassed = way === "file" && !!valueDate && valueDate < today();
+  const datePassed = way === "file" && !!valueDate && valueDate < businessToday();
 
   const canSubmit =
     !!partyId &&

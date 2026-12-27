@@ -28,6 +28,7 @@ import { IssuedCredit } from "../india/IssuedCredit";
 import { LineTaxSection } from "../suite/LineTaxSection";
 import { WithholdingSection } from "../suite/WithholdingSection";
 import type { ExecutionResult } from "@finops/api-client";
+import { businessToday } from "@finops/api-client";
 import { failureMessage, succeeded } from "../suite/api";
 import { BillMatchSection } from "../purchases/BillMatchSection";
 import { postRefusal } from "../purchases/matchErrors";
@@ -44,10 +45,6 @@ import {
 
 function isRecordedResult(value: unknown): value is ExecutionResult {
   return typeof value === "object" && value !== null && "receipt" in value;
-}
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 const EVENT_LABELS: Record<string, string> = {
@@ -160,7 +157,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
         }
       : null,
   );
-  const [accountingDate, setAccountingDate] = useState(today());
+  const [accountingDate, setAccountingDate] = useState(businessToday());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");

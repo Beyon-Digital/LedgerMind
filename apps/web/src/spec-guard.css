@@ -143,6 +143,14 @@ textarea[data-slot] {
   margin: 0;
 }
 
+/* WebKit (Safari and the Mac app) draws today's date in an empty date box, as if
+ * it were filled in. The font test is how a stylesheet tells WebKit apart. */
+@supports (font: -apple-system-body) {
+  input[type="date"][data-empty]:not(:focus)::-webkit-datetime-edit {
+    opacity: 0;
+  }
+}
+
 button[data-slot] {
   cursor: pointer;
 }

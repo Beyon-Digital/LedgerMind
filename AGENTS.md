@@ -254,6 +254,14 @@ toolchain:
   customer opens from a signed link, `/api/v2/public/documents/{token}` (`GET`),
   `/pdf` (`GET`) and `/stop-reminders` (`POST`): each shows or changes only what
   that one link is for, and answers every closed link the same way.
+- "Today" for a business date is the workspace's day, from `finance/clock.rs`
+  (`clock::today`, or `clock::today_sql!` inside a statement), which reads
+  `legal_entity_profile.accounting_timezone`. Never `Utc::now().date_naive()` or
+  `CURRENT_DATE`: in India they say yesterday until 05:30. GST filing dates use
+  `tax::returns::calendar::today_ist`; stored instants, credit months and
+  schedules set in UTC hours stay UTC. The web and mobile apps take both days
+  from `@finops/api-client` (`businessToday`, `indiaToday`), never from
+  `new Date().toISOString()`.
 - Optimistic concurrency: `expected_version` valid range `0..=i32::MAX-1`;
   failure path must not advance the version.
 - Tenant isolation runs through `db::routing` (transaction-local `search_path`

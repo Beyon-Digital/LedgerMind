@@ -5,6 +5,7 @@
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { businessToday } from "@finops/api-client";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -23,7 +24,7 @@ import {
 } from "./stockApi";
 
 /** Today's date as the accounting date a movement defaults to. */
-export const today = (): string => new Date().toISOString().slice(0, 10);
+export const today = (): string => businessToday();
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 

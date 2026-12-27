@@ -1024,13 +1024,17 @@ async fn item(
         let catalog = column(r, "catalog_item_id")?.ok_or_else(read_failed)?;
         let today = query(
             tx,
-            "SELECT DISTINCT ON (p.currency) p.currency AS currency, \
-                    p.unit_price::text AS unit_price \
-             FROM prices p \
-             WHERE p.entity_id = $1::uuid AND p.catalog_item_id = $2::uuid \
-               AND p.price_list = 'BASE' AND p.valid_from <= CURRENT_DATE \
-               AND (p.valid_to IS NULL OR p.valid_to >= CURRENT_DATE) \
-             ORDER BY p.currency, p.valid_from DESC LIMIT $3",
+            concat!(
+                "SELECT DISTINCT ON (p.currency) p.currency AS currency, \
+                        p.unit_price::text AS unit_price \
+                 FROM prices p \
+                 WHERE p.entity_id = $1::uuid AND p.catalog_item_id = $2::uuid \
+                   AND p.price_list = 'BASE' AND p.valid_from <= ",
+                crate::finance::clock::today_sql!("$1::uuid"),
+                " AND (p.valid_to IS NULL OR p.valid_to >= ",
+                crate::finance::clock::today_sql!("$1::uuid"),
+                ") ORDER BY p.currency, p.valid_from DESC LIMIT $3",
+            ),
             vec![
                 entity.to_string().into(),
                 catalog.into(),

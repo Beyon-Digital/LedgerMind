@@ -2,7 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
+import {
+  businessToday,
+  configureClientEnvironment,
+  resetClientEnvironment,
+} from "@finops/api-client";
 
 import { clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
 import { gstRegistration } from "../suite/lineTaxFixtures";
@@ -161,7 +165,7 @@ describe("claim form", () => {
     expect(screen.getByLabelText("Add a receipt")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More details" }));
     expect((screen.getByLabelText(/Claim reference/) as HTMLInputElement).value).toMatch(/^EXP-/);
-    expect(screen.getByLabelText(/Report date/)).toHaveValue(new Date().toISOString().slice(0, 10));
+    expect(screen.getByLabelText(/Report date/)).toHaveValue(businessToday());
     expect(screen.getByLabelText(/^Memo/)).toBeInTheDocument();
   });
 

@@ -17,6 +17,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::finance::clock;
 use crate::finance::reporting::sme::snapshot as snap;
 use crate::finance::reporting::sme::types::SnapshotToken;
 use crate::render::format_money;
@@ -106,26 +107,22 @@ pub struct Collected {
 }
 
 /// Capture the cutoff: wall-clock + the transaction-snapshot vector.
-/// `as_of = None` binds reads to the database's CURRENT_DATE inside the
-/// same statement — the "now" positions/cover answer, never the app's
-/// clock.
+/// The "now" positions and cover answers pass the workspace's today
+/// ([`clock::today`]), never the app's clock.
 pub async fn capture_cutoff(
     tx: &DatabaseTransaction,
-    as_of: Option<NaiveDate>,
+    as_of: NaiveDate,
 ) -> Result<Cutoff, TreasuryError> {
     let row = tx
         .query_one(ru::stmt(
             "SELECT clock_timestamp()::text AS read_at, \
-             COALESCE($1::date, CURRENT_DATE)::text AS as_of, \
              txid_current_snapshot()::text AS snap",
-            vec![as_of.map(|d| d.to_string()).into()],
+            vec![],
         ))
         .await
         .map_err(TreasuryError::storage)?
         .ok_or_else(|| TreasuryError::dependency("cutoff_missing"))?;
     let read_at = ru::req_str(&row, "read_at")?;
-    let as_of = NaiveDate::parse_from_str(&ru::req_str(&row, "as_of")?, "%Y-%m-%d")
-        .map_err(|_| TreasuryError::dependency("cutoff_asof_decode"))?;
     let snapshot_text = ru::req_str(&row, "snap")?;
     let snapshot = SnapshotToken::parse(&snapshot_text)
         .ok_or_else(|| TreasuryError::dependency("snapshot_decode"))?;
@@ -176,6 +173,8 @@ pub async fn collect_positions(
     TreasuryError,
 > {
     // $1 entity, $2 book, $3 xmax, $4 xips, $5 as_of
+    // The latest revision decides: an account no longer counted must not fall
+    // back to the revision that counted it.
     let cash_vis = snap::visibility_bound(
         "a",
         3,
@@ -185,15 +184,16 @@ pub async fn collect_positions(
         false,
     );
     let sql = format!(
-        "SELECT DISTINCT ON (a.cash_key) \
+        "SELECT * FROM (SELECT DISTINCT ON (a.cash_key) \
            a.cash_account_id::text AS cash_account_id, a.cash_key, a.revision, \
            a.supersedes::text AS supersedes, a.account_id::text AS account_id, \
            a.bank_account_id::text AS bank_account_id, a.role, a.currency, \
            a.restricted_amount::text AS restricted_amount, a.restricted_reason, \
            a.status, a.created_by, a.created_at::text AS created_at \
          FROM treasury_cash_accounts a \
-         WHERE a.entity_id = $1 AND a.book_id = $2 AND a.status = 'ACTIVE' AND {cash_vis} \
-         ORDER BY a.cash_key, a.revision DESC"
+         WHERE a.entity_id = $1 AND a.book_id = $2 AND {cash_vis} \
+         ORDER BY a.cash_key, a.revision DESC) latest \
+         WHERE latest.status = 'ACTIVE' ORDER BY latest.cash_key"
     );
     let mut params = vec![entity_id.into(), book_id.into()];
     params.extend(push_vis(&cutoff.snapshot));
@@ -551,7 +551,7 @@ pub async fn cover_for_funding(
 ) -> Result<CoverCheck, TreasuryError> {
     // Confirmed is a now-fact — the ledger bound is the current date,
     // not the intent's value date.
-    let cutoff = capture_cutoff(tx, None).await?;
+    let cutoff = capture_cutoff(tx, clock::today(tx, &entity_id).await?).await?;
     // Serialize cover checks per (entity, funding account) — two applies
     // funding from the same account never interleave.
     tx.execute(ru::stmt(

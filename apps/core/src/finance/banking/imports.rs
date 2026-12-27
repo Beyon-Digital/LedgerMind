@@ -21,8 +21,9 @@ use super::error::BankingError;
 use super::parsers::{self, ParsedRow};
 use super::rowutil::{self, opt_json, opt_str, opt_uuid, req_i32, req_i64, req_str, req_uuid};
 use super::types::{
-    BankImportRow, ImportSourceKind, ImportStageSpec, StagedRowStatus, MAX_CONTENT_BYTES,
-    MAX_KEY_LEN, MAX_MAPPING_BYTES, MAX_NAME_LEN, MAX_REF_LEN, MAX_ROW_JSON_BYTES, MAX_TEXT_LEN,
+    BankImportRow, ImportSourceKind, ImportStageSpec, StagedRow, StagedRowStatus,
+    MAX_CONTENT_BYTES, MAX_KEY_LEN, MAX_MAPPING_BYTES, MAX_NAME_LEN, MAX_REF_LEN,
+    MAX_ROW_JSON_BYTES, MAX_TEXT_LEN,
 };
 use crate::finance::commands::uow::Invocation;
 use crate::finance::evidence::objects;
@@ -332,8 +333,9 @@ pub async fn stage(
 /// `banking.import.parse` — normalize the pinned source into staged
 /// rows. Every row claims `(import_id, row_index)` — re-parsing inserts
 /// nothing twice. Malformed rows stage with their error + raw content;
-/// unmapped fields + assumptions land on the import record; a WorkItem
-/// flags each malformed row and any unmapped-field list for review.
+/// unmapped fields + assumptions land on the import record. Raises nothing
+/// for anyone: an import a person cancels must leave no reminder behind, so
+/// the WorkItems come with the commit ([`source_workitems`]).
 /// Writes no bank lines — commit is a separate command.
 pub async fn parse(
     tx: &DatabaseTransaction,
@@ -363,15 +365,9 @@ pub async fn parse(
         stage_row(tx, &import, row).await?;
         if row.parse_error.is_some() {
             malformed += 1;
-            malformed_workitem(tx, inv, &import, row).await?;
         } else {
             parsed += 1;
         }
-    }
-
-    // Unmapped fields are visible on the record + one WorkItem.
-    if !report.unmapped_fields.is_empty() {
-        unmapped_workitem(tx, inv, &import, &report.unmapped_fields).await?;
     }
 
     let stats = json!({
@@ -523,6 +519,31 @@ fn bounded_json(v: &serde_json::Value) -> String {
     }
 }
 
+/// What a committed import leaves for a person to look at: each row that could
+/// not be read, and the source columns nothing was mapped to. Each is deduped,
+/// so committing again raises nothing twice.
+pub(super) async fn source_workitems(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    import: &BankImportRow,
+    rows: &[StagedRow],
+) -> Result<(), BankingError> {
+    for row in rows.iter().filter(|r| r.status == "MALFORMED") {
+        malformed_workitem(tx, inv, import, row).await?;
+    }
+    let fields: Vec<String> = import
+        .unmapped_fields
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str().map(str::to_string))
+        .collect();
+    if !fields.is_empty() {
+        unmapped_workitem(tx, inv, import, &fields).await?;
+    }
+    Ok(())
+}
+
 /// One WorkItem per malformed row (deduped on `bank-malformed:{import}:
 /// {row_index}`) — each carries the index, the parse error and a bounded
 /// raw preview; review surfaces see exactly which rows need a human.
@@ -530,7 +551,7 @@ async fn malformed_workitem(
     tx: &DatabaseTransaction,
     inv: &Invocation,
     import: &BankImportRow,
-    row: &ParsedRow,
+    row: &StagedRow,
 ) -> Result<(), BankingError> {
     let dedupe_key = format!("bank-malformed:{}:{}", import.import_id, row.row_index);
     workitem::create(

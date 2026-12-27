@@ -43,6 +43,9 @@ mod finance {
     pub mod authorization {
         pub use core_lib::finance::authorization::*;
     }
+    pub mod clock {
+        pub use core_lib::finance::clock::*;
+    }
     pub mod commands {
         pub use core_lib::finance::commands::*;
     }
@@ -1271,6 +1274,50 @@ async fn x01_full_control_set_and_health() {
     .await
     .expect("findings");
     assert!(findings.len() >= 6, "findings per firing control");
+}
+
+/// A period's days of grace are days where the workspace is. The June period may
+/// stay open to 6 July: the control fires from midnight on the 7th in India,
+/// when it is still 18:30 on the 6th in UTC.
+#[tokio::test]
+async fn x01_a_period_is_late_from_midnight_in_the_workspaces_zone() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("x01-zone").await else {
+        return;
+    };
+    service::seed_defaults(&fx.harness.registry, &fx.owner_ctx, "x01-zone-seed")
+        .await
+        .expect("seed");
+    for (zone, at, late) in [
+        ("UTC", "2026-07-06T18:30:00Z", false),
+        ("Asia/Kolkata", "2026-07-06T18:29:59Z", false),
+        ("Asia/Kolkata", "2026-07-06T18:30:00Z", true),
+    ] {
+        fx.harness
+            .pool_conn()
+            .await
+            .execute_unprepared(&format!(
+                "UPDATE {} SET accounting_timezone = '{zone}'",
+                fx.tenant.table("legal_entity_profile")
+            ))
+            .await
+            .expect("the zone is set");
+        let exec = service::evaluate(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            &format!("x01-zone-{zone}-{at}"),
+            service::EvaluateSpec {
+                control_key: Some("period-blocker".into()),
+                evaluated_at: Some(eval_at(at)),
+            },
+        )
+        .await
+        .expect("evaluate");
+        let verdict = committed_result(&exec)["evaluations"][0]["verdict"].clone();
+        assert_eq!(verdict == "FIRING", late, "{zone} at {at}: {verdict}");
+    }
 }
 
 /// Capability gate: mutations need `policy:manage`; reads need

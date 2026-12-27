@@ -232,8 +232,8 @@ pub trait TaxProvider: Send + Sync {
             home_scheme: ctx.home_scheme.as_deref(),
         };
         let mut out = Vec::new();
-        // Undated resolution defaults to today — matching the posting-time
-        // window enforcement in `expand_taxed_entry`.
+        // `registrations::resolve_tx` dates an undated request with the
+        // workspace's today; only a direct call without a date gets UTC's.
         let doc_date = ctx
             .document_date
             .clone()

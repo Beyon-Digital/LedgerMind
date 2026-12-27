@@ -38,7 +38,7 @@ import {
 import { PERIODS, daysOnHandText, periodRange, turnsText, type Period } from "./turnaroundModel";
 import { useWarehouseNames } from "./warehouses";
 import { useBaseCurrency } from "../../lib/base-currency";
-import { formatAmount } from "@finops/api-client";
+import { formatAmount, businessToday } from "@finops/api-client";
 
 export const TURNAROUND_PATH = "/app/tools/inventory/turnaround";
 
@@ -79,7 +79,7 @@ function Measure({
 
 export function TurnaroundPage(): React.JSX.Element {
   const base = useBaseCurrency();
-  const [today] = useState(() => new Date());
+  const [today] = useState(() => businessToday());
   const [report, setReport] = useState<Report>("reorder");
   const [period, setPeriod] = useState<Period>("30");
   const [warehouse, setWarehouse] = useState<string>(ALL);

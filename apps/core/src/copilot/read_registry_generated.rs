@@ -4251,7 +4251,8 @@ LIMIT $10
     ];
     pub const Q_LIST_CATALOG_ITEMS: ReadSql = ReadSql {
         name: "list_catalog_items",
-        sql: r#"
+        sql: concat!(
+            r#"
 SELECT c.catalog_item_id::text AS catalog_item_id, c.sku, c.label, c.description,
        c.item_kind, c.uom_code, c.status, c.row_version,
        c.hsn_sac, c.tax_category, c.inv_item_id::text AS inv_item_id,
@@ -4262,8 +4263,12 @@ SELECT c.catalog_item_id::text AS catalog_item_id, c.sku, c.label, c.description
                  FROM (SELECT DISTINCT ON (p.currency) p.currency, p.unit_price
                          FROM prices p
                         WHERE p.catalog_item_id = c.catalog_item_id AND p.price_list = 'BASE'
-                          AND p.valid_from <= CURRENT_DATE
-                          AND (p.valid_to IS NULL OR p.valid_to >= CURRENT_DATE)
+                          AND p.valid_from <= "#,
+            crate::finance::clock::today_sql!("$1::uuid"),
+            r#"
+                          AND (p.valid_to IS NULL OR p.valid_to >= "#,
+            crate::finance::clock::today_sql!("$1::uuid"),
+            r#")
                         ORDER BY p.currency, p.valid_from DESC) x), '[]'::jsonb) AS prices
 FROM catalog_items c
 WHERE c.entity_id = $1::uuid
@@ -4273,7 +4278,8 @@ WHERE c.entity_id = $1::uuid
   AND ($5::text IS NULL OR (c.sku, c.catalog_item_id::text) > ($5::text, $6::text))
 ORDER BY c.sku, c.catalog_item_id::text
 LIMIT $7
-"#,
+"#
+        ),
         order: "sku, catalog_item_id",
     };
     // ---------------------------------------------------------------------------
@@ -5123,7 +5129,8 @@ LIMIT $8
     /// when none has started yet).
     pub const Q_LIST_RECURRING_TEMPLATES: ReadSql = ReadSql {
         name: "list_recurring_templates",
-        sql: r#"
+        sql: concat!(
+            r#"
 SELECT t.template_id::text AS template_id, t.code, t.document_kind, t.generation_mode,
        t.party_id::text AS party_id, p.display_name AS party_name, t.currency,
        t.frequency, t.lifecycle, t.start_date::text AS start_date,
@@ -5139,8 +5146,12 @@ LEFT JOIN LATERAL (
     SELECT x.version_no, x.effective_from, x.spec
     FROM proj_recur_template_versions x
     WHERE x.template_id = t.template_id
-    ORDER BY (x.effective_from <= CURRENT_DATE) DESC,
-             CASE WHEN x.effective_from <= CURRENT_DATE THEN x.effective_from END DESC,
+    ORDER BY (x.effective_from <= "#,
+            crate::finance::clock::today_sql!("$1::uuid"),
+            r#") DESC,
+             CASE WHEN x.effective_from <= "#,
+            crate::finance::clock::today_sql!("$1::uuid"),
+            r#" THEN x.effective_from END DESC,
              x.effective_from
     LIMIT 1) v ON TRUE
 WHERE t.entity_id = $1::uuid
@@ -5150,7 +5161,8 @@ WHERE t.entity_id = $1::uuid
   AND ($5::text IS NULL OR (t.created_at, t.template_id) < ($5::timestamptz, $6::uuid))
 ORDER BY t.created_at DESC, t.template_id DESC
 LIMIT $7
-"#,
+"#
+        ),
         order: "created_at DESC, template_id DESC",
     };
     pub const Q_LIST_RECURRING_OCCURRENCES: ReadSql = ReadSql {
@@ -6494,8 +6506,10 @@ LIMIT 5
         let item = r.q_uuid("item_id")?;
         let warehouse = r.q_uuid("warehouse_id")?;
         let limit = r.limit(AGING_ROWS_DEFAULT)?;
-        let today = chrono::Utc::now().date_naive();
         let entity = r.entity();
+        let today = crate::finance::clock::today(tx, &entity)
+            .await
+            .map_err(storage)?;
         let report =
             turnaround_data::stock_aging(tx, &entity, today, item.as_ref(), warehouse.as_ref())
                 .await?;

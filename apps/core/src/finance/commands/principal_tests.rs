@@ -149,6 +149,49 @@ fn every_person_only_entrypoint_guards_first() {
     }
 }
 
+/// Payroll has a guard of its own, `payroll::access::require`, which calls
+/// `require_user_principal` first and then looks at the channel too. Every
+/// payroll command starts with it.
+#[test]
+fn every_payroll_entrypoint_guards_first() {
+    let access = include_str!("../payroll/access.rs");
+    let body = &access[access.find("pub fn require(").expect("the guard")..];
+    let open = body.find("{\n").expect("body opens") + 2;
+    assert!(body[open..]
+        .trim_start()
+        .starts_with("require_user_principal(ctx)?;"));
+    let mut guarded = 0;
+    for source in [
+        include_str!("../payroll/employees.rs"),
+        include_str!("../payroll/liabilities.rs"),
+        include_str!("../payroll/pack.rs"),
+        include_str!("../payroll/pay.rs"),
+        include_str!("../payroll/prepare.rs"),
+        include_str!("../payroll/registers.rs"),
+        include_str!("../payroll/runs.rs"),
+        include_str!("../payroll/setup.rs"),
+        include_str!("../payroll/structure.rs"),
+    ] {
+        for at in source.match_indices("pub async fn ").map(|(at, _)| at) {
+            let signature = &source[at..];
+            let open = signature.find("{\n").expect("body opens") + 2;
+            // Commands take the registry; the helpers beside them take a
+            // transaction their caller opened.
+            if !signature[..open].contains("registry: &DbRegistry") {
+                continue;
+            }
+            guarded += 1;
+            let first = signature[open..].trim_start();
+            assert!(
+                first.starts_with("access::require(ctx, cap::"),
+                "not guarded first: {}",
+                &signature[..open]
+            );
+        }
+    }
+    assert_eq!(guarded, crate::finance::payroll::OPS.len());
+}
+
 /// The entrypoints above are the whole list: a new person-only operation is a
 /// new row here and a new guard test.
 #[test]
@@ -163,6 +206,32 @@ fn the_person_only_list_names_the_guarded_commands() {
             "journal.reverse",
             "payments.run.download",
             "payments.run.mark_returned",
+            "payroll.assignment.revise",
+            "payroll.component.upsert",
+            "payroll.declaration.revise",
+            "payroll.employee.enroll",
+            "payroll.employee.revise",
+            "payroll.liability.record_payment",
+            "payroll.liability.reverse_payment",
+            "payroll.pay_run.create",
+            "payroll.register.accept",
+            "payroll.register.discard",
+            "payroll.register.map",
+            "payroll.register.read",
+            "payroll.rules.review",
+            "payroll.run.adjust",
+            "payroll.run.decide",
+            "payroll.run.discard",
+            "payroll.run.post",
+            "payroll.run.prepare",
+            "payroll.run.recompute",
+            "payroll.run.reverse",
+            "payroll.run.submit",
+            "payroll.run.withdraw",
+            "payroll.salary.record_payment",
+            "payroll.salary.reverse_payment",
+            "payroll.settings.save",
+            "payroll.structure.revise",
             "workflow.inbox.mark_seen",
             "workflow.policy.apply_preset"
         ]

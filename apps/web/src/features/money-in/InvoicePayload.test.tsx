@@ -5,7 +5,7 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resetClientEnvironment } from "@finops/api-client";
+import { businessToday, resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
 import { data, done, json, mount, page, serve, type Call, TENANT } from "../lists/testTransport";
@@ -175,7 +175,7 @@ describe("what the invoice form sends", () => {
         "{"kind":"QUOTE","party_id":"c1","book_id":"book-1","series_id":null,"currency":"INR","payment_terms_id":null,"due_date":null,"original_header_id":null,"independent_credit_reason":null,"doc_discount_percent":null,"doc_discount_amount":null,"memo":"","source_channel":"WEB","lines":[{"catalog_item_id":null,"description":"Design","quantity":"1","unit_price":"10.5000","uom_code":null,"discount_percent":null,"tax_code":null,"tax_mode":null,"account_id":null,"dimension_set_id":null,"source_line_ref":null}]}",
       ]
     `);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = businessToday();
     expect(sent(server, "commercial.document.issue").map((text) => text.replaceAll(today, "TODAY")))
       .toMatchInlineSnapshot(`
       [

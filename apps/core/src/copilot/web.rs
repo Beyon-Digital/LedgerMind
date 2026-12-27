@@ -20,6 +20,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 use crate::admin::net::{self, NetError, Target};
+use crate::finance::clock::Clock;
 
 /// Environment switch for the internet tools. Unset means on.
 pub const ENV_SWITCH: &str = "COPILOT_WEB_TOOLS";
@@ -855,19 +856,16 @@ pub fn parse_rate(body: &str, to: &str) -> Option<(String, String)> {
 
 // ------------------------------------------------------------ current_datetime
 
-/// Today's date and time in UTC. A model does not know the date, and every
-/// dated record needs it.
-pub fn current_datetime() -> Value {
-    datetime_at(Utc::now())
-}
-
-pub fn datetime_at(now: chrono::DateTime<Utc>) -> Value {
+/// Today's date and time where the workspace is (`local`, the wall time its
+/// `clock` shows). A model does not know the date, and every dated record needs
+/// the workspace's own.
+pub fn current_datetime(clock: &Clock, local: chrono::NaiveDateTime) -> Value {
     json!({
-        "utc": crate::render::format_utc_isoformat(now),
-        "date": now.format("%Y-%m-%d").to_string(),
-        "weekday": now.format("%A").to_string(),
-        "time": now.format("%H:%M").to_string(),
-        "timezone": "UTC",
+        "utc": crate::render::format_utc_isoformat(clock.now),
+        "date": local.format("%Y-%m-%d").to_string(),
+        "weekday": local.format("%A").to_string(),
+        "time": local.format("%H:%M").to_string(),
+        "timezone": clock.timezone,
     })
 }
 
@@ -1165,18 +1163,25 @@ mod tests {
     }
 
     #[test]
-    fn the_date_and_time_are_stated_in_utc() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-12-02T08:30:00Z")
+    fn the_date_and_time_are_the_workspaces() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-02T20:30:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let value = datetime_at(now);
-        assert_eq!(value["date"], "2026-12-02");
-        assert_eq!(value["weekday"], "Wednesday");
-        assert_eq!(value["time"], "08:30");
-        assert_eq!(value["timezone"], "UTC");
+        // 02:00 the next day in India.
+        let local = now.naive_utc() + chrono::Duration::minutes(330);
+        let clock = Clock {
+            timezone: "Asia/Kolkata".into(),
+            today: local.date(),
+            now,
+        };
+        let value = current_datetime(&clock, local);
+        assert_eq!(value["date"], "2026-12-03");
+        assert_eq!(value["weekday"], "Thursday");
+        assert_eq!(value["time"], "02:00");
+        assert_eq!(value["timezone"], "Asia/Kolkata");
         assert!(value["utc"]
             .as_str()
             .unwrap()
-            .starts_with("2026-12-02T08:30:00"));
+            .starts_with("2026-12-02T20:30:00"));
     }
 }

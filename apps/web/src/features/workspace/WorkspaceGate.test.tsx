@@ -10,7 +10,12 @@ import {
   hydrateWorkspace,
   resolveActiveWorkspace,
 } from "../../lib/active-workspace";
+import { getEntityProfile } from "../../lib/preferences";
 import { WorkspaceGate } from "./WorkspaceGate";
+
+vi.mock("../../lib/preferences", () => ({
+  getEntityProfile: vi.fn(async () => ({ accounting_timezone: "Asia/Kolkata" })),
+}));
 
 const TWO = {
   tenant_mappings: [
@@ -46,6 +51,22 @@ afterEach(() => {
 });
 
 describe("the signed-in app waits for its workspace", () => {
+  it("reads the workspace's profile, which names its time zone, once it is known", async () => {
+    vi.mocked(getEntityProfile).mockClear();
+    let settle: () => void = () => undefined;
+    vi.spyOn(accountingApi, "tenants").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settle = () => resolve(answer(TWO) as never);
+        }),
+    );
+    mount();
+    expect(getEntityProfile).not.toHaveBeenCalled();
+    settle();
+    await screen.findByText("The books");
+    await waitFor(() => expect(getEntityProfile).toHaveBeenCalledTimes(1));
+  });
+
   it("shows nothing inside it until the membership list names one", async () => {
     let settle: () => void = () => undefined;
     vi.spyOn(accountingApi, "tenants").mockImplementation(

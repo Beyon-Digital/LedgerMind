@@ -27,7 +27,7 @@ import {
   titleCase,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
-import { formatAmount } from "@finops/api-client";
+import { forecastWeeks, formatAmount } from "@finops/api-client";
 
 type Tab = "position" | "forecast" | "suggestions" | "accounts";
 
@@ -208,19 +208,20 @@ export function TreasuryScreen(): React.JSX.Element {
                 body: "This forecast run has no weekly lines.",
               }}
             >
-              {(forecast.data?.lines ?? []).map((l) => (
+              {forecastWeeks(forecast.data?.lines ?? []).map((w) => (
                 <ListRow
-                  key={`${l.week_index}-${l.measure}`}
-                  icon={
-                    /out/i.test(l.measure)
-                      ? "money-out"
-                      : /in/i.test(l.measure)
-                        ? "money-in"
-                        : "treasury"
+                  key={w.week_index}
+                  icon="calendar"
+                  title={
+                    w.week_index === 0
+                      ? "Now"
+                      : `${fmtDate(w.week_start)} – ${fmtDate(w.week_end)}`
                   }
-                  title={`${fmtDate(l.week_start)} · ${titleCase(l.measure)}`}
-                  subtitle={l.currency}
-                  amount={formatAmount(l.amount, l.currency)}
+                  subtitle={`In ${formatAmount(w.money_in, forecast.data?.functional_currency)} · Out ${formatAmount(w.money_out, forecast.data?.functional_currency)}`}
+                  amount={formatAmount(
+                    w.close,
+                    forecast.data?.functional_currency,
+                  )}
                 />
               ))}
             </DataCard>

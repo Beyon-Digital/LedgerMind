@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::finance::clock;
 use crate::finance::extensions::install;
 use crate::finance::extensions::types::{ConfigRow, ConfigRowKind, ExtensionManifest, PackRow};
 use crate::tax::itc::{ItcRule, ItcWhen};
@@ -1058,7 +1059,8 @@ pub async fn ensure_bundled(
                 .map(|s| s.contains(&entity))
                 .unwrap_or(false);
             if !done {
-                ensure_bundled_tx(tx, entity, chrono::Utc::now().date_naive()).await?;
+                let today = clock::today(tx, &entity).await.map_err(db_err)?;
+                ensure_bundled_tx(tx, entity, today).await?;
             }
             Ok(Some(entity))
         })

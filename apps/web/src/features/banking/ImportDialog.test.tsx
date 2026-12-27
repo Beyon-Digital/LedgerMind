@@ -598,6 +598,10 @@ describe("ImportDialog: MT940 and CAMT.053", () => {
     const user = userEvent.setup();
     renderDialog();
     const dialog = await chooseFile(new File([MT940], "march.sta"));
+    // Nothing can be checked until the file has been read.
+    await waitFor(() =>
+      expect(within(dialog).getByRole("radio", { name: "MT940 file" })).toBeChecked(),
+    );
     await user.click(within(dialog).getByRole("button", { name: "Check file" }));
     const review = await screen.findByRole("dialog", { name: "Check the lines" });
     expect(await within(review).findByRole("alert")).toHaveTextContent(

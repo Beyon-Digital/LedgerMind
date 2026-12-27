@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
+use crate::finance::clock;
 use crate::finance::commercial::master_data::validate::check_identity;
 use crate::tax::pack::{into_code_with_provenance, materialize, PackDescriptor, PackType};
 use crate::tax::provider::{provider_for, ResolveContext, ResolvedCode, TaxProvider};
@@ -227,7 +228,7 @@ pub async fn list_packs_tx(
     tx: &DatabaseTransaction,
     entity_id: Option<Uuid>,
 ) -> Result<Vec<PackView>, TaxError> {
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = clock::tenant_today(tx).await.map_err(db_err)?.to_string();
     let catalog = store::load_catalog_tx(tx, entity_id).await?;
     Ok(catalog
         .families()
@@ -1428,20 +1429,26 @@ impl Resolver {
 
 /// Resolve which of the tenant's materialized codes apply to a supply —
 /// asks each active registration's provider. `registration_id`/`jurisdiction`
-/// narrow the set; both absent ⇒ all active registrations answer.
+/// narrow the set; both absent ⇒ all active registrations answer. A request
+/// with no document date is answered for the workspace's today.
 pub async fn resolve_tx(
     tx: &DatabaseTransaction,
     entity_id: Option<Uuid>,
     req: &ResolveRequest,
 ) -> Result<Vec<ResolveRow>, TaxError> {
     validate_request(req)?;
+    let mut req = req.clone();
+    if req.document_date.is_none() {
+        let today = clock::tenant_today(tx).await.map_err(db_err)?;
+        req.document_date = Some(today.to_string());
+    }
     let selector = RegistrationSelector {
         registration_id: req.registration_id.as_deref(),
         jurisdiction: req.jurisdiction.as_deref(),
     };
     Resolver::load_tx(tx, entity_id, selector)
         .await?
-        .resolve(req)
+        .resolve(&req)
 }
 
 pub async fn resolve_tax(

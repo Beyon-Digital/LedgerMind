@@ -97,6 +97,7 @@ impl Install {
         self.text(
             "SELECT concat_ws(' ', \
                'state=' || (SELECT migration_state FROM {s}.legal_entity_profile), \
+               'zone=' || (SELECT accounting_timezone FROM {s}.legal_entity_profile), \
                'primary_books=' || (SELECT COUNT(*) FROM {s}.books WHERE kind = 'PRIMARY'), \
                'periods=' || (SELECT COUNT(*) FROM {s}.fiscal_periods), \
                'year_starts=' || (SELECT string_agg( \
@@ -122,9 +123,9 @@ impl Install {
     }
 }
 
-/// April to March, India's financial year.
-const READY: &str =
-    "state=SEEDED primary_books=1 periods=12 year_starts=4 accounts=true roles=true series=true";
+/// April to March, India's financial year, on India's clock.
+const READY: &str = "state=SEEDED zone=Asia/Kolkata primary_books=1 periods=12 year_starts=4 \
+     accounts=true roles=true series=true";
 
 #[tokio::test]
 async fn a_new_install_has_books_and_a_second_start_changes_nothing() {
@@ -170,7 +171,7 @@ async fn an_install_from_before_gets_its_books() {
     assert!(install
         .books()
         .await
-        .starts_with("state=MAPPED primary_books=0"));
+        .starts_with("state=MAPPED zone=Asia/Kolkata primary_books=0"));
     books::open(&install.registry, install.tenant)
         .await
         .expect("start");
@@ -201,7 +202,7 @@ async fn legacy_postings_are_left_for_the_migration() {
     assert!(install
         .books()
         .await
-        .starts_with("state=MAPPED primary_books=0"));
+        .starts_with("state=MAPPED zone=Asia/Kolkata primary_books=0"));
     install.finish().await;
 }
 

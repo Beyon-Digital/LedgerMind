@@ -554,6 +554,14 @@ fn approval_kind(row: &ApprovalRow) -> ApprovalKind {
             open: open("bill", row.source_id.as_ref()),
         };
     }
+    if op.starts_with("payroll.") {
+        // Decided on the payroll screen only (`service::DECIDED_ELSEWHERE`).
+        return ApprovalKind {
+            title: "Approve a month's payroll",
+            inline: None,
+            open: open("payroll_run", row.source_id.as_ref()),
+        };
+    }
     if op.starts_with("expenses.") || source == Some("expense_claim") {
         return ApprovalKind {
             title: "Approve an expense claim",

@@ -19,6 +19,7 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
+  businessToday,
 } from "@finops/api-client";
 import { decide } from "../../lib/attempt-key";
 
@@ -442,7 +443,7 @@ export async function getMoneySnapshot(
   options: CallOptions = {},
 ): Promise<MoneySnapshot | null> {
   const spec = {
-    as_of: new Date().toISOString().slice(0, 10),
+    as_of: businessToday(),
     book_id: bookId,
     currency,
   };
@@ -463,7 +464,7 @@ export async function arAging(
   options: CallOptions = {},
 ): Promise<AgingReport> {
   const spec = {
-    as_of: new Date().toISOString().slice(0, 10),
+    as_of: businessToday(),
     party_id: input.party_id ?? null,
     book_id: input.book_id,
     currency: input.currency ?? null,

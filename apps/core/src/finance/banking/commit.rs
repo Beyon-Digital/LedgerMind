@@ -356,6 +356,8 @@ pub async fn commit(
         }
     }
 
+    imports::source_workitems(tx, inv, &import, &rows).await?;
+
     stats.malformed = rows.iter().filter(|r| r.status == "MALFORMED").count() as i64;
     stats.parsed = rows.iter().filter(|r| r.status != "MALFORMED").count() as i64;
 

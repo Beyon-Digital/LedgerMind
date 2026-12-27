@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use chrono::NaiveDate;
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::{
@@ -1008,6 +1009,253 @@ async fn a_file_being_checked_is_committed_only_by_the_person() {
     w.finish().await;
 }
 
+/// The platform's worker, serving one workspace only.
+fn host_config(books: &Books, worker: &ResolvedExecutionContext) -> jobs::host::HostConfig {
+    jobs::host::HostConfig {
+        worker_id: "bank-rules-db-host".into(),
+        principal: worker.principal().id(),
+        poll_ms: 50,
+        claim: ClaimSpec {
+            worker: "bank-rules-db-host".into(),
+            limit: 8,
+            lease_ms: 60_000,
+            max_inflight: 8,
+        },
+        heartbeat_ms: 1_000,
+        tenant_refresh_ms: 1_000,
+        tenant_allowlist: Some(vec![books.tenant]),
+        schema_epoch: jobs::host::WORKER_SCHEMA_EPOCH,
+    }
+}
+
+/// The daily scans run once for each of the workspace's days, not UTC's: the
+/// workspace is put in a zone where it is another day at this very moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daily_scans_run_on_the_workspaces_day() {
+    use chrono::Timelike;
+    let Some(w) = world().await else { return };
+    // 12 hours behind until 11:00 UTC, 14 ahead after it.
+    let zone = if chrono::Utc::now().hour() < 11 {
+        "Etc/GMT+12"
+    } else {
+        "Pacific/Kiritimati"
+    };
+    exec(
+        &w.registry,
+        &w.a,
+        &format!("UPDATE legal_entity_profile SET accounting_timezone = '{zone}'"),
+    )
+    .await;
+    let day = || async {
+        let now = format!("SELECT (NOW() AT TIME ZONE '{zone}')::date::text AS d");
+        w.sql(&w.a, &now).await[0]["d"]
+            .as_str()
+            .expect("a day")
+            .to_string()
+    };
+    let worker = w.worker(&w.a).await;
+    let host = jobs::standard_host(w.registry.clone(), host_config(&w.a, &worker), &[]);
+    let early = day().await;
+    let pass = host.run_pass().await.expect("a pass");
+    let late = day().await;
+    for scan in ["revenue-scan", "recurring-scan"] {
+        let prefix = format!("worker:{scan}:{}:", w.a.entity);
+        let keys = w
+            .sql(
+                &w.a,
+                &format!(
+                    "SELECT idempotency_key AS k FROM command_receipts \
+                     WHERE idempotency_key LIKE '{prefix}%'"
+                ),
+            )
+            .await;
+        assert_eq!(keys.len(), 1, "{scan}: {keys:?} after {pass:?}");
+        let ran = keys[0]["k"].as_str().unwrap().trim_start_matches(&prefix);
+        assert!(
+            ran == early || ran == late,
+            "{scan} ran for {ran}; in {zone} it is {early}"
+        );
+    }
+    w.finish().await;
+}
+
+/// The first day of the workspace's fiscal year, and today (its zone is UTC).
+async fn year_start_and_today(w: &World, books: &Books) -> (NaiveDate, NaiveDate) {
+    let row = w
+        .sql(
+            books,
+            "SELECT MIN(start_date)::text AS first FROM fiscal_periods \
+             WHERE state = 'OPEN' AND start_date <= CURRENT_DATE",
+        )
+        .await;
+    let first = row[0]["first"].as_str().expect("an open period");
+    (first.parse().unwrap(), chrono::Utc::now().date_naive())
+}
+
+/// An active contract for 1,000: 600 billed and earned on `due`, and 400 billed
+/// and earned after today.
+async fn active_contract(w: &World, books: &Books, due: NaiveDate, today: NaiveDate) -> Value {
+    exec(
+        &w.registry,
+        books,
+        &format!(
+            "INSERT INTO chart_of_accounts \
+             (id, account_number, account_name, account_type, current_balance, is_active) \
+             VALUES ('{}','2991','Test deferred','LIABILITY',0,true)",
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+    let on = |date: NaiveDate, days: i64| (date + chrono::Duration::days(days)).to_string();
+    let made = w
+        .run(
+            books,
+            "revenue.contract.create",
+            json!({
+                "code": "SUPPORT", "currency": "INR",
+                "recognition_profile": "STRAIGHT_LINE_MONTHLY",
+                "transaction_price": "1000.0000",
+                "obligations": [
+                    {"obligation_key": "setup", "description": "Setup",
+                     "allocated_price": "600.0000",
+                     "service_start": on(due, 0), "service_end": on(due, 1)},
+                    {"obligation_key": "support", "description": "Support",
+                     "allocated_price": "400.0000",
+                     "service_start": on(today, 3), "service_end": on(today, 4)},
+                ],
+                "billing_schedule": [
+                    {"billing_date": on(due, 0), "amount": "600.0000"},
+                    {"billing_date": on(today, 3), "amount": "400.0000"},
+                ],
+                "deferral_account_number": "2991",
+                "revenue_account_number": "4991",
+                "billing_account_number": "1991",
+                "source_refs": [],
+            }),
+        )
+        .await;
+    let contract = json!({"contract_id": made["contract_id"]});
+    w.run(books, "revenue.contract.activate", contract.clone())
+        .await;
+    contract
+}
+
+/// Passes until the scan has queued the due entries and the queue has run them.
+/// The scan must never be refused.
+async fn billing_passes(host: &jobs::host::WorkerHost) {
+    for _ in 0..4 {
+        let pass = host.run_pass().await.expect("a pass");
+        let refused = pass
+            .tenants
+            .iter()
+            .flat_map(|t| &t.lane_errors)
+            .find(|e| e.contains("revenue.schedule.scan"));
+        assert!(refused.is_none(), "{refused:?}");
+    }
+}
+
+/// Activating a contract is what lets it post: the worker, which may neither
+/// issue an invoice nor adjust a journal, catches up what is overdue on its own
+/// date, once, and leaves what is not due yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_active_contract_bills_and_earns_on_its_own() {
+    let Some(w) = world().await else { return };
+    let books = &w.a;
+    let (due, today) = year_start_and_today(&w, books).await;
+    let contract = active_contract(&w, books, due, today).await;
+    let worker = w.worker(books).await;
+    for capability in ["invoice:issue", "journal:adjust"] {
+        assert!(!worker.has_capability(capability), "{capability}");
+    }
+    let host = jobs::standard_host(w.registry.clone(), host_config(books, &worker), &[]);
+    billing_passes(&host).await;
+
+    let position = w
+        .run(books, "revenue.contract.position", contract.clone())
+        .await;
+    assert_eq!(position["billed_total"], "600.0000", "{position}");
+    assert_eq!(position["recognized_total"], "600.0000", "{position}");
+    assert_eq!(position["pending_billing_count"], 1, "{position}");
+    assert_eq!(position["pending_recognition_count"], 1, "{position}");
+    let journals = "book_journals WHERE description LIKE 'Contract %'";
+    let dates = w
+        .sql(
+            books,
+            &format!("SELECT accounting_date::text AS d FROM {journals}"),
+        )
+        .await;
+    assert_eq!(dates.len(), 2, "{dates:?}");
+    for row in &dates {
+        assert_eq!(row["d"], due.to_string(), "posted on its own date");
+    }
+
+    billing_passes(&host).await;
+    assert_eq!(w.count(books, journals).await, 2, "nothing posts twice");
+    w.finish().await;
+}
+
+/// An entry of a closed month is refused, stays pending and is listed as failed
+/// work for a person. It is not queued again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contract_never_posts_into_a_closed_month() {
+    let Some(w) = world().await else { return };
+    let books = &w.a;
+    let (due, today) = year_start_and_today(&w, books).await;
+    let contract = active_contract(&w, books, due, today).await;
+    exec(
+        &w.registry,
+        books,
+        "UPDATE fiscal_periods SET state = 'CLOSED'",
+    )
+    .await;
+    let worker = w.worker(books).await;
+    let host = jobs::standard_host(w.registry.clone(), host_config(books, &worker), &[]);
+    billing_passes(&host).await;
+
+    let position = w.run(books, "revenue.contract.position", contract).await;
+    assert_eq!(position["billed_total"], "0.0000", "{position}");
+    assert_eq!(position["recognized_total"], "0.0000", "{position}");
+    assert_eq!(position["pending_billing_count"], 2, "{position}");
+    let posted = "book_journals WHERE description LIKE 'Contract %'";
+    assert_eq!(w.count(books, posted).await, 0);
+    let failed = w
+        .sql(
+            books,
+            "SELECT j.state, j.last_error_code AS code, \
+             d.dead_letter_id IS NOT NULL AND d.resolved_at IS NULL AS listed \
+             FROM jobs j LEFT JOIN dead_letters d ON d.source_id = j.job_id \
+             WHERE j.handler IN ('revenue.billing.execute','revenue.recognition.execute')",
+        )
+        .await;
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    for job in &failed {
+        assert_eq!(job["state"], "DEAD", "{job}");
+        assert_eq!(job["code"], "PERIOD_CLOSED", "{job}");
+        assert_eq!(job["listed"], true, "{job}");
+    }
+    w.finish().await;
+}
+
+/// Only the worker is let in on less: a person who may draft but not issue or
+/// adjust cannot start contract billing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clerk_cannot_start_contract_billing() {
+    let Some(w) = world().await else { return };
+    let books = &w.a;
+    let (due, today) = year_start_and_today(&w, books).await;
+    active_contract(&w, books, due, today).await;
+    let (_, clerk) = w.member(books, "DATA_ENTRY").await;
+    let op = "revenue.schedule.scan";
+    for kind in ["BILLING", "RECOGNITION", "ALL"] {
+        let payload = json!({"kind": kind, "as_of": today.to_string(), "enqueue": true});
+        let (status, body) = w.command_as(books, &clerk, op, kind, payload).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}: {body}");
+    }
+    let queued = "jobs WHERE handler LIKE 'revenue.%'";
+    assert_eq!(w.count(books, queued).await, 0);
+    w.finish().await;
+}
+
 /// The host rests between passes when there is nothing to do, and such a pass
 /// writes nothing to the permanent audit log. The daily scans once replayed
 /// their stored receipt on every pass: that counted as work, so the worker ran
@@ -1016,25 +1264,7 @@ async fn a_file_being_checked_is_committed_only_by_the_person() {
 async fn a_worker_with_nothing_to_do_rests() {
     let Some(w) = world().await else { return };
     let worker = w.worker(&w.a).await;
-    let host = jobs::standard_host(
-        w.registry.clone(),
-        jobs::host::HostConfig {
-            worker_id: "bank-rules-db-host".into(),
-            principal: worker.principal().id(),
-            poll_ms: 50,
-            claim: ClaimSpec {
-                worker: "bank-rules-db-host".into(),
-                limit: 8,
-                lease_ms: 60_000,
-                max_inflight: 8,
-            },
-            heartbeat_ms: 1_000,
-            tenant_refresh_ms: 1_000,
-            tenant_allowlist: Some(vec![w.a.tenant]),
-            schema_epoch: jobs::host::WORKER_SCHEMA_EPOCH,
-        },
-        &[],
-    );
+    let host = jobs::standard_host(w.registry.clone(), host_config(&w.a, &worker), &[]);
     let scans = |pass: &jobs::host::HostPass| -> usize {
         let lanes = pass.tenants.iter().flat_map(|t| &t.lanes);
         lanes

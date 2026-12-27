@@ -33,9 +33,10 @@ x-server: &server
     TENANT_POOL_DB: tenant_pool
     TENANT_POOL_USER: postgres
     REDIS_URL: redis://127.0.0.1:6379/0
-    # Sign-in: scripts/live-stack/issuer.mjs, trusted by this stack only.
-    AUTH_SERVICE_ISSUER_URL: http://127.0.0.1:18442
-    AUTH_SERVICE_AUDIENCE: ledgermind-live
+    # Sign-in: scripts/live-stack/issuer.mjs, trusted by this stack only, unless
+    # `live.mjs sign-in` named a real auth service.
+    AUTH_SERVICE_ISSUER_URL: ${LIVE_ISSUER:-http://127.0.0.1:18442}
+    AUTH_SERVICE_AUDIENCE: ${LIVE_AUDIENCE:-ledgermind-live}
     CORE_CORS_ORIGINS: http://localhost:18444,http://127.0.0.1:18444,http://localhost:18445,http://127.0.0.1:18445
     # Customers' links open the web app of this stack.
     PUBLIC_APP_URL: http://localhost:18444

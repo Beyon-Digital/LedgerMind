@@ -167,7 +167,7 @@ pub async fn invoke(
             match name.as_str() {
                 "preview_gst_draft" => {
                     let req: GstPreviewArgs=decode(args)?;
-                    Ok(json!({"input":req.draft,"summary":crate::tax::gst::summarize(&req.draft,chrono::Utc::now().date_naive())?,"saved":false}))
+                    Ok(json!({"input":req.draft,"summary":crate::tax::gst::summarize(&req.draft,crate::tax::returns::calendar::today_ist())?,"saved":false}))
                 }
                 "get_gst_draft" => {
                     let req: GstArgs = decode(args)?;

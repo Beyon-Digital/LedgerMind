@@ -9,7 +9,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::service::{close_if_done, end_intent, in_file_line, targets};
+use super::service::{close_if_done, end_intent, in_file_line, intent_of, targets};
 use crate::finance::authorization::capability as cap;
 use crate::finance::banking::rowutil::{opt_str, req_str, req_uuid, stmt};
 use crate::finance::banking::BankingError;
@@ -92,7 +92,8 @@ pub fn candidates<'a>(line: &Statement<'_>, waiting: &'a [Waiting]) -> Vec<(&'a 
     found
 }
 
-/// The payments of this workspace that are in a file.
+/// The payments of bills of this workspace that are in a file. Salaries are
+/// payroll's: a statement line is never offered one.
 pub async fn waiting(
     tx: &DatabaseTransaction,
     entity_id: Uuid,
@@ -104,7 +105,7 @@ pub async fn waiting(
            FROM payment_run_lines l \
            JOIN payment_runs r ON r.run_id = l.run_id \
            JOIN parties p ON p.party_id = l.party_id \
-          WHERE l.entity_id = $1::uuid AND l.state = 'IN_FILE'",
+          WHERE l.entity_id = $1::uuid AND l.state = 'IN_FILE' AND r.purpose = 'BILLS'",
         vec![entity_id.to_string().into()],
     ))
     .await
@@ -180,7 +181,7 @@ pub const WAITING_LINES: &str = "SELECT s.bank_line_id::text, s.bank_account_id:
   WHERE s.entity_id = $1::uuid AND s.recon_status = 'QUEUED' AND s.direction = 'DEBIT' \
     AND EXISTS (SELECT 1 FROM payment_run_lines l \
                   JOIN payment_runs r ON r.run_id = l.run_id \
-                 WHERE l.entity_id = s.entity_id AND l.state = 'IN_FILE' \
+                 WHERE l.entity_id = s.entity_id AND l.state = 'IN_FILE' AND r.purpose = 'BILLS' \
                    AND r.bank_account_id = s.bank_account_id AND r.currency = s.currency \
                    AND l.amount = s.amount \
                    AND s.booking_date BETWEEN r.pay_date - $2::text::int \
@@ -293,6 +294,46 @@ pub async fn expected(
         .map(|(w, _)| w.line_id))
 }
 
+/// Whether a statement line could be an exported salary run, whole or one
+/// employee's part. `$1` entity, `$2` bank account, `$3` currency, `$4` amount,
+/// `$5` booking date, `$6` and `$7` the days allowed before and after.
+pub const SALARY_EXPECTED: &str = "SELECT 1 AS n FROM payment_runs r \
+  WHERE r.entity_id = $1::uuid AND r.purpose = 'SALARY' AND r.status = 'EXPORTED' \
+    AND r.bank_account_id = $2::uuid AND r.currency = $3 \
+    AND $5::date BETWEEN r.pay_date - $6::text::int AND r.pay_date + $7::text::int \
+    AND ($4::numeric IN (SELECT l.amount FROM payment_run_lines l \
+                          WHERE l.run_id = r.run_id AND l.state = 'IN_FILE') \
+      OR $4::numeric = (SELECT SUM(l.amount) FROM payment_run_lines l \
+                         WHERE l.run_id = r.run_id AND l.state = 'IN_FILE')) LIMIT 1";
+
+/// Payroll has a payment with the bank that this line could be. Filing the line
+/// elsewhere would record the money twice once payroll records it.
+pub async fn salary_expected(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    line: &BankLineRow,
+) -> Result<bool, BankingError> {
+    if line.direction != "DEBIT" {
+        return Ok(false);
+    }
+    Ok(tx
+        .query_one(stmt(
+            SALARY_EXPECTED,
+            vec![
+                entity_id.to_string().into(),
+                line.bank_account_id.to_string().into(),
+                line.currency.clone().into(),
+                line.amount.to_string().into(),
+                line.booking_date.to_string().into(),
+                DAYS_BEFORE.to_string().into(),
+                DAYS_AFTER.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(BankingError::storage)?
+        .is_some())
+}
+
 /// A payment booked because the bank made it.
 pub struct Booked {
     pub payment_id: Uuid,
@@ -319,8 +360,11 @@ pub async fn book(
     if !ctx.has_capability(cap::PAYMENT_RECORD) {
         return Err(CommandError::forbidden("capability:payment:record"));
     }
-    let entity_id = ctx.entity_id();
-    let (run, run_line, intent) = in_file_line(tx, entity_id, run_line_id).await?;
+    let (run, run_line) = in_file_line(tx, ctx, run_line_id).await?;
+    if run.salary {
+        return Err(CommandError::forbidden("salary_is_recorded_in_payroll"));
+    }
+    let intent = intent_of(tx, &run_line).await?;
     let refuse = |why: &str| Err(CommandError::forbidden(why));
     if line.direction != "DEBIT" {
         return refuse("payment_needs_money_out");

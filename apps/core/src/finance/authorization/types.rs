@@ -455,7 +455,7 @@ mod scope_tests {
         /// Validates: enterprise-controls Requirements 1.3
         #[test]
         fn property_4_narrowing_never_widens(
-            chosen in proptest::sample::subsequence(roles::ALL_CAPABILITIES.to_vec(), 0..=26),
+            chosen in proptest::sample::subsequence(roles::ALL_CAPABILITIES.to_vec(), 0..=roles::ALL_CAPABILITIES.len()),
             custom in proptest::bool::ANY,
             held in proptest::sample::subsequence(MEMBERSHIP_SCOPES.to_vec(), 0..=6),
             token in proptest::sample::subsequence(MEMBERSHIP_SCOPES.to_vec(), 0..=6),

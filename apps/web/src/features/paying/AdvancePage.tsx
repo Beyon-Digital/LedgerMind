@@ -13,6 +13,7 @@ import {
   rateSourceWords,
   type JsonRecord,
   type WithholdingRateSource,
+  businessToday,
 } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {
@@ -39,8 +40,6 @@ import { command, failureMessage, resultOf, succeeded } from "../suite/api";
 import { sectionOptions, useWithholdingSections } from "../suite/WithholdingSection";
 import { listCashAccounts } from "../payments/paymentsLib";
 
-const today = () => new Date().toISOString().slice(0, 10);
-
 interface Withheld {
   section: string;
   amount: string;
@@ -66,7 +65,7 @@ function AdvanceForm({ onPaid }: { onPaid: (paid: Paid) => void }): React.JSX.El
   });
   const [vendor, setVendor] = useState<PickerItem | null>(null);
   const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(businessToday);
   const [chosen, setChosen] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [reference, setReference] = useState("");
@@ -76,7 +75,7 @@ function AdvanceForm({ onPaid }: { onPaid: (paid: Paid) => void }): React.JSX.El
   const attempt = useAttempt("payments.payment.record");
   const { sections } = useWithholdingSections(
     "VENDOR_PAYMENT",
-    isCalendarDate(date) ? date : today(),
+    isCalendarDate(date) ? date : businessToday(),
   );
   // The section this vendor usually has, offered first.
   const profile = useQuery({
@@ -352,7 +351,7 @@ function AdvanceForm({ onPaid }: { onPaid: (paid: Paid) => void }): React.JSX.El
 
 export function AdvancePage(): React.JSX.Element {
   const [paid, setPaid] = useState<Paid | null>(null);
-  const { sections, loading } = useWithholdingSections("VENDOR_PAYMENT", today());
+  const { sections, loading } = useWithholdingSections("VENDOR_PAYMENT", businessToday());
   return (
     <div className="lm-page">
       <PageHeader title="Vendor advance" />

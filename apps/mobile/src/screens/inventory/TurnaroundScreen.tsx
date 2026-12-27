@@ -5,7 +5,7 @@
 import React, { useState } from "react";
 import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import { formatAmount } from "@finops/api-client";
+import { formatAmount, businessToday } from "@finops/api-client";
 import {
   Button,
   FilterChips,
@@ -278,7 +278,7 @@ function AgeReport({ scope }: { scope: Scope }): React.JSX.Element {
 
 export function TurnaroundScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
-  const [today] = useState(() => new Date());
+  const [today] = useState(() => businessToday());
   const [report, setReport] = useState<Report>("reorder");
   const [period, setPeriod] = useState<Period>("30");
   const [warehouse, setWarehouse] = useState("");

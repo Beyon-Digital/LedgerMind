@@ -24,6 +24,7 @@ use super::everyday::{base_currency, broken, look, observe_version, statement, u
 use super::submissions::{display_str, payload_id};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::clock;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Execution;
 use crate::finance::commercial::master_data::service::{self, OP_CATALOG_UPSERT, OP_PARTY_UPDATE};
@@ -380,10 +381,8 @@ struct ItemRead {
     price: Option<Price>,
     /// The next price already scheduled after today.
     scheduled: Option<String>,
-}
-
-fn today() -> String {
-    chrono::Utc::now().date_naive().to_string()
+    /// The workspace's today, the day a new price starts.
+    day: String,
 }
 
 /// A stored price as money when four places hold it exactly, else as stored.
@@ -481,8 +480,8 @@ impl ReachTool for CatalogUpdateItemTool {
     ) -> BoxFut<'a, Result<ToolFacts, ReachError>> {
         Box::pin(async move {
             let item_id = payload_id(payload, "item_id")?;
-            let day = today();
-            let read = read_item(registry, ctx, item_id, day.clone()).await?;
+            let read = read_item(registry, ctx, item_id).await?;
+            let day = &read.day;
             if let Some(currency) = payload.get("currency").and_then(Value::as_str) {
                 if currency != read.currency {
                     return Err(ReachError::Invalid(format!(
@@ -529,7 +528,7 @@ impl ReachTool for CatalogUpdateItemTool {
                         &format!("{} {} from {day}", format_money(&new), read.currency),
                     ));
                     if let Some(end) = read.price.as_ref().and_then(|p| p.valid_to.clone()) {
-                        let keeps = read.price.as_ref().is_some_and(|p| p.valid_from == day);
+                        let keeps = read.price.as_ref().is_some_and(|p| p.valid_from == *day);
                         changes.push(changed(
                             "Price end date",
                             &end,
@@ -582,15 +581,12 @@ impl ReachTool for CatalogUpdateItemTool {
         Box::pin(async move {
             let item_id = payload_id(payload, "item_id")
                 .map_err(|_| CommandError::forbidden("item_payload_invalid"))?;
-            let day = today();
-            let read = read_item(registry, ctx, item_id, day.clone())
-                .await
-                .map_err(unread)?;
+            let read = read_item(registry, ctx, item_id).await.map_err(unread)?;
             service::upsert_catalog_item(
                 registry,
                 ctx,
                 idempotency_key,
-                item_spec(payload, &read, &day),
+                item_spec(payload, &read, &read.day),
             )
             .await
             .map_err(CommandError::from)
@@ -660,7 +656,6 @@ async fn read_item(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
     item_id: Uuid,
-    day: String,
 ) -> Result<ItemRead, ReachError> {
     let entity = ctx.entity_id();
     look(registry, ctx, move |tx| {
@@ -691,6 +686,7 @@ async fn read_item(
             if item.uom_code.is_some() && uom.is_none() {
                 return refused("that item's unit is missing; a person fixes it first");
             }
+            let day = clock::today(tx, &entity).await?.to_string();
             let currency = base_currency(tx, entity).await?;
             let values = || -> Vec<sea_orm::Value> {
                 vec![
@@ -733,6 +729,7 @@ async fn read_item(
                 currency,
                 price,
                 scheduled,
+                day,
             }))
         })
     })
@@ -865,6 +862,7 @@ mod tests {
             currency: "INR".into(),
             price,
             scheduled: None,
+            day: "2026-12-08".into(),
         }
     }
 

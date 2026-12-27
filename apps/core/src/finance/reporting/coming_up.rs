@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{Datelike, Duration, NaiveDate};
 use futures::future::BoxFuture;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement, Value as DbValue};
@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+pub use crate::finance::clock::Clock;
 use crate::finance::commands::error::CommandError;
 use crate::finance::workflow::needs_you::{self, Kind as NeedKind, Open, RecordRef};
 use crate::render::format_money;
@@ -535,14 +536,6 @@ pub fn expected_bank_statements(rows: &[BankAccountRow], window: &Window) -> Vec
 // The sources
 // ---------------------------------------------------------------------------
 
-/// The workspace's clock: its time zone and what that makes today.
-#[derive(Debug, Clone)]
-pub struct Clock {
-    pub timezone: String,
-    pub today: NaiveDate,
-    pub now: DateTime<Utc>,
-}
-
 /// What a source reads: the caller's transaction and context, the window, the
 /// clock, and the caller's lapsing Needs-you rows (read once for the two expiry
 /// sources).
@@ -835,36 +828,12 @@ impl DeadlineSource for ExpectedBankStatement {
 // The read
 // ---------------------------------------------------------------------------
 
-/// The workspace's clock from its entity profile: the profile's
-/// `accounting_timezone` when Postgres knows it, UTC otherwise, and what today
-/// is there.
+/// The workspace's clock from its entity profile.
 pub async fn clock(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
 ) -> Result<Clock, CommandError> {
-    let row = tx
-        .query_one(query(
-            "WITH z AS (SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_timezone_names n \
-                                                  WHERE n.name = p.accounting_timezone) \
-                                    THEN p.accounting_timezone ELSE 'UTC' END AS tz \
-                        FROM legal_entity_profile p WHERE p.entity_id = $1::uuid) \
-             SELECT tz, (NOW() AT TIME ZONE tz)::date::text AS today FROM z",
-            vec![ctx.entity_id().to_string().into()],
-        ))
-        .await?;
-    let now = Utc::now();
-    Ok(match row {
-        Some(row) => Clock {
-            timezone: row.try_get("", "tz")?,
-            today: date_of(&row, "today")?,
-            now,
-        },
-        None => Clock {
-            timezone: "UTC".to_string(),
-            today: now.date_naive(),
-            now,
-        },
-    })
+    Ok(crate::finance::clock::clock(tx, &ctx.entity_id()).await?)
 }
 
 /// The caller's lapsing Needs-you rows with their expiry dated in the clock's

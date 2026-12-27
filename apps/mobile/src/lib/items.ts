@@ -12,6 +12,7 @@ import {
   type CallOptions,
   type JsonRecord,
   type JsonValue,
+  businessToday,
 } from "@finops/api-client";
 
 import { answered } from "./attempt-key";
@@ -289,7 +290,7 @@ export async function upsertCatalogItem(
             price_list: "BASE",
             currency: input.price.currency,
             unit_price: input.price.unit_price,
-            valid_from: new Date().toISOString().slice(0, 10),
+            valid_from: businessToday(),
             valid_to: null,
           }
         : null,
@@ -437,7 +438,7 @@ export const chooseCostingMethod = (bookId: string, key: string) =>
     {
       book_id: bookId,
       method: COSTING_METHOD.value,
-      effective_from: new Date().toISOString().slice(0, 10),
+      effective_from: businessToday(),
     },
     key,
     bookId,
@@ -685,16 +686,12 @@ export const PERIODS: ReadonlyArray<{ value: Period; label: string }> = [
   { value: "365", label: "Last 12 months" },
 ];
 
-/** Ends today (a whole UTC day) and holds exactly that many days. */
+/** Ends on `today` (`YYYY-MM-DD`) and holds exactly that many days. */
 export function periodRange(
   period: Period,
-  today: Date,
+  today: string,
 ): { from: string; to: string } {
-  const end = Date.UTC(
-    today.getUTCFullYear(),
-    today.getUTCMonth(),
-    today.getUTCDate(),
-  );
+  const end = Date.parse(`${today}T00:00:00Z`);
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   return {
     from: iso(end - (Number(period) - 1) * 86_400_000),
