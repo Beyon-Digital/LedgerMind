@@ -435,8 +435,15 @@ const discovery = (): AuthSession.DiscoveryDocument => {
   };
 };
 
+/** Where the sign-in page sends a phone back to: the app's own id, which iOS and
+ * Android both hand to this app. The auth service takes no other kind of app
+ * address (RFC 8252, 7.1), so not `ledgermind://`. */
+const NATIVE_RETURN = "app.ledgermind.mobile:/";
+
 export function redirectUri(): string {
-  return AuthSession.makeRedirectUri({ scheme: RETURN_URL_SCHEME });
+  return Platform.OS === "web"
+    ? AuthSession.makeRedirectUri({ scheme: RETURN_URL_SCHEME })
+    : NATIVE_RETURN;
 }
 
 /** Build the PKCE auth request config — pair with `useAuthRequest`. */

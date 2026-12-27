@@ -22,14 +22,14 @@ export function phoneKey(folder) {
 }
 
 /** What the phone build needs, by this Mac's name so a new address breaks nothing. */
-export function phoneSettings(folder) {
+export function phoneSettings(folder, signIn) {
   const host = execFileSync("scutil", ["--get", "LocalHostName"], { encoding: "utf8" }).trim();
   const base = `http://${host}.local:${PORT}/${phoneKey(folder)}`;
   return {
     EXPO_PUBLIC_API_BASE_URL: `${base}/api`,
-    EXPO_PUBLIC_AUTH_ISSUER_URL: `${base}/sign-in`,
-    EXPO_PUBLIC_AUTH_CLIENT_ID: "ledgermind-mobile-live",
-    EXPO_PUBLIC_AUTH_AUDIENCE: "ledgermind-live",
+    EXPO_PUBLIC_AUTH_ISSUER_URL: signIn.phone ? signIn.issuer : `${base}/sign-in`,
+    EXPO_PUBLIC_AUTH_CLIENT_ID: signIn.phone ?? "ledgermind-mobile-live",
+    EXPO_PUBLIC_AUTH_AUDIENCE: signIn.audience,
   };
 }
 

@@ -13,6 +13,7 @@ jest.mock("expo-secure-store", () => ({
 }));
 jest.mock("expo-auth-session", () => ({
   makeRedirectUri: () => "ledgermind://",
+  ResponseType: { Code: "code" },
   exchangeCodeAsync: (...args: unknown[]) => mockExchange(...args),
   revokeAsync: (...args: unknown[]) => mockRevoke(...args),
 }));
@@ -27,12 +28,15 @@ jest.mock("../src/lib/config", () => ({
   }),
 }));
 
+import appJson from "../app.json";
 import {
   acceptToken,
+  authRequestConfig,
   exchangeCode,
   freshAccessToken,
   onAuthChange,
   readAccessToken,
+  redirectUri,
   renewSession,
   restoreSession,
   resumeSession,
@@ -77,6 +81,16 @@ afterEach(() => {
 });
 
 describe("native authentication", () => {
+  it("returns to an address the auth service accepts for a native client", () => {
+    // Reverse-domain scheme and one slash; app.json's own id, so iOS and Android
+    // open this app.
+    expect(redirectUri()).toBe(`${appJson.expo.ios.bundleIdentifier}:/`);
+    expect(appJson.expo.android.package).toBe(
+      appJson.expo.ios.bundleIdentifier,
+    );
+    expect(authRequestConfig()?.config.redirectUri).toBe(redirectUri());
+  });
+
   it("shares one PKCE exchange and forwards the configured resource", async () => {
     mockExchange.mockResolvedValue({ accessToken: "session" });
     const request = { codeVerifier: "verifier" };

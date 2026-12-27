@@ -18,6 +18,12 @@ const BIN = path.join(LIVE, "bin");
 const IMAGE = process.env.LIVE_RUNTIME_IMAGE ?? "ledgermind-live-runtime:trixie";
 const SERVERS = ["core", "core-worker"];
 
+/** Who people sign in with: the stand-in, or the auth service `signIn` kept. */
+const SIGN_IN = path.join(LIVE, "sign-in.json");
+const signInWith = fs.existsSync(SIGN_IN)
+  ? JSON.parse(fs.readFileSync(SIGN_IN, "utf8"))
+  : { issuer: ISSUER, audience: "ledgermind-live", web: "ledgermind-web-live", phone: null };
+
 function fail(text) {
   console.error(text);
   process.exit(1);
@@ -26,7 +32,13 @@ function fail(text) {
 const compose = (args, options = {}) =>
   spawnSync("docker", ["compose", "-f", path.join(HERE, "compose.yml"), ...args], {
     stdio: "inherit",
-    env: { ...process.env, LIVE_DIR: LIVE, LIVE_RUNTIME_IMAGE: IMAGE },
+    env: {
+      ...process.env,
+      LIVE_DIR: LIVE,
+      LIVE_RUNTIME_IMAGE: IMAGE,
+      LIVE_ISSUER: signInWith.issuer,
+      LIVE_AUDIENCE: signInWith.audience,
+    },
     ...options,
   });
 
@@ -72,6 +84,22 @@ function prepare() {
     MAIL_GATEWAY_TOKEN: mail,
     AZURE_STORAGE_ACCOUNT_KEY: key(),
   });
+}
+
+/** Keep a real auth service's settings, or go back to the stand-in. Its clients
+ * are public (PKCE), so nothing here is a secret. The next `up`, `web` and
+ * `phone-build` use them. People of one sign-in are strangers to the other. */
+function signIn([issuer, audience, webClient, phoneClient]) {
+  if (issuer === "stand-in") fs.rmSync(SIGN_IN, { force: true });
+  else {
+    if (!issuer?.startsWith("https://") || !audience || !webClient || !phoneClient)
+      fail(
+        "Usage: sign-in stand-in | sign-in <https issuer> <audience> <web client> <phone client>",
+      );
+    const kept = { issuer, audience, web: webClient, phone: phoneClient };
+    fs.writeFileSync(SIGN_IN, JSON.stringify(kept, null, 2));
+  }
+  console.log("Kept. Run up, then web, and build the phone app again.");
 }
 
 /** Whether a file is an x86-64 Linux program. */
@@ -164,7 +192,7 @@ async function up() {
   // After the API: both apply migrations when they start.
   composed(["up", "-d", "worker"]);
   console.log(
-    `API ${API}\nSign-in ${ISSUER}\nRecorded mail ${MAIL}\nNext: node scripts/live-stack/live.mjs seed, then web`,
+    `API ${API}\nSign-in ${signInWith.issuer}\nRecorded mail ${MAIL}\nNext: node scripts/live-stack/live.mjs seed, then web`,
   );
 }
 
@@ -185,21 +213,24 @@ function web() {
         env: {
           ...process.env,
           VITE_API_URL: API,
-          VITE_AUTH_ISSUER_URL: ISSUER,
+          VITE_AUTH_ISSUER_URL: signInWith.issuer,
           VITE_AUTH_CLIENT_ID: client,
-          VITE_AUTH_AUDIENCE: "ledgermind-live",
+          VITE_AUTH_AUDIENCE: signInWith.audience,
         },
       },
     );
   };
   const running = [
-    serve("web", 18444, "ledgermind-web-live"),
-    serve("admin", 18445, "ledgermind-admin-live"),
+    serve("web", 18444, signInWith.web),
+    // The operator screens have a client only in the stand-in.
+    ...(signInWith.phone ? [] : [serve("admin", 18445, "ledgermind-admin-live")]),
   ];
   const stop = () => running.forEach((child) => child.kill());
   for (const child of running) child.on("exit", stop);
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, stop);
-  console.log(`Web app ${WEB}\nOperator screens http://localhost:18445`);
+  console.log(
+    `Web app ${WEB}${signInWith.phone ? "" : "\nOperator screens http://localhost:18445"}`,
+  );
 }
 
 /** Let a real phone on this Wi-Fi in, until Ctrl-C. */
@@ -212,7 +243,7 @@ function phone() {
 /** Run a build with the phone's settings in its environment; they hold the key. */
 function phoneBuild([program, ...args]) {
   if (!program) fail("Usage: phone-build <command that builds the app>");
-  const env = { ...process.env, ...phoneSettings(LIVE) };
+  const env = { ...process.env, ...phoneSettings(LIVE, signInWith) };
   process.exit(spawnSync(program, args, { stdio: "inherit", env }).status ?? 1);
 }
 
@@ -316,6 +347,7 @@ const commands = {
   up,
   web,
   phone,
+  "sign-in": () => signIn(rest),
   "phone-build": () => phoneBuild(rest),
   seed: async () => (await import("./seed.mjs")).seed(),
   check: async () => (await import("./seed.mjs")).check(),
@@ -336,6 +368,7 @@ if (!Object.hasOwn(commands, command ?? ""))
   check              read it back and say what is wrong
   web                serve the web app and operator screens until Ctrl-C
   phone              let a real phone on this Wi-Fi in, until Ctrl-C
+  sign-in ...        use a real auth service, or the stand-in again
   phone-build <cmd>  build the phone app with this stack's address in it
   call <person> <workspace or -> <METHOD> </path> [json | @file]
                      one API request, for what has no screen yet

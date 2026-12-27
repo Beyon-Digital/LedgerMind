@@ -25,7 +25,7 @@ node apps/mobile/scripts/check-release-config.cjs production
 ### Sign-in
 
 - [ ] A production OAuth client for the app in the auth service: public, PKCE,
-      redirect `ledgermind://`, with the scopes in
+      type native, redirect `app.ledgermind.mobile:/`, with the scopes in
       `apps/mobile/src/lib/auth.ts`. A scope the client lacks breaks sign-in.
 - [ ] Fill in `EXPO_PUBLIC_AUTH_ISSUER_URL`, `EXPO_PUBLIC_AUTH_CLIENT_ID` and
       `EXPO_PUBLIC_AUTH_AUDIENCE` for `preview` and `production` in `eas.json`.

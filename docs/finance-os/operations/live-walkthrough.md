@@ -91,6 +91,22 @@ about 3 seconds using 60 MB. Expect heavy computing to be slowest: reading text 
 scanned pages, making many PDFs, creating a workspace. Do not judge speed here.
 If the servers crash oddly, turn on "Use Rosetta" in Docker Desktop's settings.
 
+## Sign in with a real auth service
+
+The stand-in is the default. To use a real service, register two public PKCE clients
+there, both of type native: one that returns to `http://localhost:18444/auth/callback`
+and one that returns to `app.ledgermind.mobile:/`. Give both the scopes in
+`apps/mobile/src/lib/auth.ts` and an audience only this stack uses, then:
+
+```bash
+node scripts/live-stack/live.mjs sign-in <https issuer> <audience> <web client> <phone client>
+```
+
+Run `up` and `web` again and rebuild the phone app. People sign in with their own
+accounts and start without a workspace: the sample firms belong to the invented
+people, and `seed`, `check`, `call` and the operator screens need the stand-in
+(`sign-in stand-in` goes back).
+
 ## People
 
 Sign in as one of these. To change person, sign out, or use a private window.
