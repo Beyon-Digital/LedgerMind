@@ -6,6 +6,8 @@
 //!   (ADR-0011's floor), and it spends each intent's approval once.
 //! * A payment is recorded only when a statement line confirms it
 //!   (`confirm`), through the ordinary `banking.line.categorize` command.
+//! * A run pays bills or salaries, never both. A salary run (`salaries`) is seen
+//!   only by people who may see payroll, and its payment is recorded there.
 //! * Account numbers come out of the vault into the bytes of the file and
 //!   nowhere else. The file itself is never stored: a run pins what it was
 //!   built from, and its SHA-256.
@@ -13,6 +15,7 @@
 pub mod confirm;
 pub mod files;
 pub mod guard;
+pub mod salaries;
 pub mod service;
 pub mod store;
 

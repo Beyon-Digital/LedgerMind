@@ -315,6 +315,7 @@ export * from "./gmail";
 export * from "./gst-import";
 export * from "./statement-import";
 export * from "./payment-runs";
+export * from "./payroll";
 export * from "./ai-records";
 export * from "./bank-rules";
 export * from "./list-sort";

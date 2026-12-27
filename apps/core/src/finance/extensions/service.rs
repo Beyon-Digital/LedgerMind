@@ -168,6 +168,16 @@ fn suspend_payload(s: &SuspendSpec) -> Value {
 // commands — policy:manage
 // ---------------------------------------------------------------------------
 
+/// Payroll's figures come into use only when somebody who manages payroll has
+/// reviewed them (`payroll.rules.review`); these commands ask for another
+/// capability and could change them without that.
+fn not_payroll(pack_id: &str) -> Result<(), ExtensionError> {
+    if pack_id.trim().starts_with("payroll.") {
+        return Err(ExtensionError::forbidden("pack_belongs_to_payroll"));
+    }
+    Ok(())
+}
+
 /// `extensions.packs.register` — validate + persist a manifest, its
 /// declared config rows, and the REGISTERED event.
 pub async fn register_pack(
@@ -177,6 +187,12 @@ pub async fn register_pack(
     spec: RegisterSpec,
 ) -> Result<Execution, ExtensionError> {
     require(ctx, capability::POLICY_MANAGE)?;
+    not_payroll(
+        spec.manifest
+            .get("pack_id")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )?;
     let env = envelope(
         ctx,
         command::PACKS_REGISTER,
@@ -232,6 +248,7 @@ pub async fn append_config(
     spec: AppendConfigSpec,
 ) -> Result<Execution, ExtensionError> {
     require(ctx, capability::POLICY_MANAGE)?;
+    not_payroll(&spec.pack_id)?;
     let env = envelope(
         ctx,
         command::CONFIG_APPEND,
@@ -268,6 +285,7 @@ pub async fn review_config(
     spec: ReviewConfigSpec,
 ) -> Result<Execution, ExtensionError> {
     require(ctx, capability::POLICY_MANAGE)?;
+    not_payroll(&spec.pack_id)?;
     let env = envelope(
         ctx,
         command::CONFIG_REVIEW,
@@ -305,6 +323,7 @@ pub async fn activate_pack(
     spec: ActivateSpec,
 ) -> Result<Execution, ExtensionError> {
     require(ctx, capability::POLICY_MANAGE)?;
+    not_payroll(&spec.pack_id)?;
     let env = envelope(
         ctx,
         command::PACKS_ACTIVATE,
@@ -374,6 +393,7 @@ pub async fn suspend_pack(
     spec: SuspendSpec,
 ) -> Result<Execution, ExtensionError> {
     require(ctx, capability::POLICY_MANAGE)?;
+    not_payroll(&spec.pack_id)?;
     let env = envelope(
         ctx,
         command::PACKS_SUSPEND,
