@@ -18,6 +18,7 @@ import {
   type GstDraftInput,
   type GstRecord,
   formatMoney,
+  indiaToday,
 } from "@finops/api-client";
 import {
   Button,
@@ -48,7 +49,7 @@ const KIND_ICONS = {
 } as const;
 export function GstReturnScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
-  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [period, setPeriod] = useState(() => indiaToday().slice(0, 7));
   const [monthLocked, setMonthLocked] = useState(false);
   return (
     <>

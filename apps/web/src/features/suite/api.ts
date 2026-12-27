@@ -13,6 +13,7 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type PayeeDetailsStored,
+  businessToday,
 } from "@finops/api-client";
 
 import { Refused } from "../../lib/attempt";
@@ -579,7 +580,7 @@ export async function upsertCatalogItem(
   attemptKey: string,
   options: CallOptions = {},
 ): Promise<{ catalog_item_id: string; row_version: number }> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const payload: JsonRecord = {
     sku: input.sku,
     label: input.label,

@@ -30,8 +30,8 @@ import { useReportFile, type OfferFile } from "./ShareReport";
 
 /** The first day of the month three months back. */
 function threeMonthsAgo(): string {
-  const now = new Date();
-  return today(new Date(now.getFullYear(), now.getMonth() - 3, 1));
+  const [year = 0, month = 1] = today().split("-").map(Number);
+  return new Date(Date.UTC(year, month - 4, 1)).toISOString().slice(0, 10);
 }
 
 export function PartyStatement({

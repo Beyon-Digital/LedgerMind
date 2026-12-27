@@ -6,6 +6,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, Field, InlineError, SectionTitle, Select } from "@finops/ui/primitives";
+import { businessToday } from "@finops/api-client";
 
 import { newAttemptKey, suiteKeys } from "../suite/api";
 import { refusalSentence } from "./errors";
@@ -20,8 +21,6 @@ export function costingMethodLabel(method: string): string {
   return COSTING_METHODS.find((m) => m.value === method)?.label ?? "Costing method set";
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
-
 export function CostingMethodSetup({ bookId }: { bookId: string }): React.JSX.Element {
   const client = useQueryClient();
   const [method, setMethod] = useState(COSTING_METHODS[0]?.value ?? "WEIGHTED_AVERAGE");
@@ -30,7 +29,10 @@ export function CostingMethodSetup({ bookId }: { bookId: string }): React.JSX.El
   const save = useMutation({
     meta: { success: "Costing method set" },
     mutationFn: () =>
-      chooseCostingMethod({ book_id: bookId, method, effective_from: today() }, key.current),
+      chooseCostingMethod(
+        { book_id: bookId, method, effective_from: businessToday() },
+        key.current,
+      ),
     onSuccess: async () => {
       key.current = newAttemptKey("costing");
       await client.invalidateQueries({ queryKey: suiteKeys.root() });

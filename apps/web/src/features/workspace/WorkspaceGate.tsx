@@ -12,6 +12,7 @@ import { Button, InlineError } from "@finops/ui/primitives";
 
 import { accountingApi } from "../../lib/accounting-api";
 import { activeWorkspace, onWorkspaceChange } from "../../lib/active-workspace";
+import { getEntityProfile } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 
 export function WorkspaceGate({ children }: { children: React.ReactNode }): React.JSX.Element {
@@ -21,6 +22,15 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }): Reac
     queryKey: workspaceKeys.tenants(),
     staleTime: stale.tenants,
     queryFn: ({ signal }) => accountingApi.tenants({ signal }),
+  });
+
+  // Every form dates by the workspace's own day, so its profile (which names the
+  // time zone) is read as the app opens. Nothing waits for it.
+  useQuery({
+    queryKey: workspaceKeys.entityProfile(),
+    staleTime: stale.tenants,
+    queryFn: ({ signal }) => getEntityProfile({ signal }),
+    enabled: workspace !== null,
   });
 
   // A stored choice is enough to start: the server refuses it if the

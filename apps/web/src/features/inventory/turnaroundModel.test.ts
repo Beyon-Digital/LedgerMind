@@ -77,23 +77,24 @@ const catalog: CatalogItem = {
 
 describe("date ranges", () => {
   it("ends today and holds exactly the days of the period", () => {
-    const today = new Date("2026-06-30T13:45:00Z");
+    const today = "2026-06-30";
     expect(periodRange("30", today)).toEqual({ from: "2026-06-01", to: "2026-06-30" });
     expect(periodRange("90", today)).toEqual({ from: "2026-04-02", to: "2026-06-30" });
     expect(periodRange("365", today)).toEqual({ from: "2025-07-01", to: "2026-06-30" });
   });
 
-  it("counts whole UTC days whatever the time of day", () => {
+  it("counts whole days up to any day", () => {
     fc.assert(
       fc.property(
         fc.date({ min: new Date("2000-01-01"), max: new Date("2060-01-01") }),
         fc.constantFrom<Period>(...PERIODS.map((p) => p.value)),
-        (today, period) => {
+        (date, period) => {
+          const today = date.toISOString().slice(0, 10);
           const range = periodRange(period, today);
           const days = PERIODS.find((p) => p.value === period)?.days ?? 0;
           const span = (Date.parse(range.to) - Date.parse(range.from)) / 86_400_000 + 1;
           expect(span).toBe(days);
-          expect(range.to).toBe(today.toISOString().slice(0, 10));
+          expect(range.to).toBe(today);
         },
       ),
       { numRuns: 200 },

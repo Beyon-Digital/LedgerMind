@@ -12,7 +12,7 @@ import { TriggersPanel } from "../automations/TriggersPanel";
 import { parseDays } from "../automations/ReturnSettingsDialog";
 import { gstRegistration } from "../suite/lineTaxFixtures";
 import { TasksPage } from "../tasks/TasksPage";
-import { indiaToday } from "./tasks";
+import { indiaToday } from "@finops/api-client";
 
 const NOW = new Date("2026-12-08T20:00:00Z"); // The 9th in India.
 beforeEach(() => vi.useFakeTimers({ now: NOW, toFake: ["Date"] }));

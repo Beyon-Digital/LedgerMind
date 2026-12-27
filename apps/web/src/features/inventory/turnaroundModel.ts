@@ -35,11 +35,11 @@ function isoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/** The range that ends today (a whole UTC day) and starts `days - 1` days
+/** The range that ends on `today` (`YYYY-MM-DD`) and starts `days - 1` days
  * earlier, so a 30 day range holds exactly 30 days. */
-export function periodRange(period: Period, today: Date): { from: string; to: string } {
+export function periodRange(period: Period, today: string): { from: string; to: string } {
   const days = PERIODS.find((p) => p.value === period)?.days ?? 30;
-  const end = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const end = Date.parse(`${today}T00:00:00Z`);
   return { from: isoDate(end - (days - 1) * DAY_MS), to: isoDate(end) };
 }
 

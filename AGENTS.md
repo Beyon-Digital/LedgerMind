@@ -259,7 +259,9 @@ toolchain:
   `legal_entity_profile.accounting_timezone`. Never `Utc::now().date_naive()` or
   `CURRENT_DATE`: in India they say yesterday until 05:30. GST filing dates use
   `tax::returns::calendar::today_ist`; stored instants, credit months and
-  schedules set in UTC hours stay UTC.
+  schedules set in UTC hours stay UTC. The web and mobile apps take both days
+  from `@finops/api-client` (`businessToday`, `indiaToday`), never from
+  `new Date().toISOString()`.
 - Optimistic concurrency: `expected_version` valid range `0..=i32::MAX-1`;
   failure path must not advance the version.
 - Tenant isolation runs through `db::routing` (transaction-local `search_path`

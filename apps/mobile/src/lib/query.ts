@@ -16,6 +16,7 @@
 
 import { haptic, toast } from "@finops/ui-native";
 import { MutationCache, QueryClient } from "@tanstack/react-query";
+import { setBusinessZoneSource } from "@finops/api-client";
 
 import { activeTenantId, onWorkspaceChange } from "./workspace";
 
@@ -226,7 +227,7 @@ export function isUnsettledReceipt(data: unknown): boolean {
 }
 
 export function createAppQueryClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     mutationCache: new MutationCache({
       onSuccess: (data, _variables, _context, mutation) => {
         const message = mutation.meta?.success;
@@ -243,6 +244,14 @@ export function createAppQueryClient(): QueryClient {
       },
     },
   });
+  // Dates default to the open workspace's day, by the zone its profile names.
+  setBusinessZoneSource(
+    () =>
+      client.getQueryData<{ accounting_timezone?: string } | null>(
+        workspaceKeys.entityProfile(),
+      )?.accounting_timezone,
+  );
+  return client;
 }
 
 /**

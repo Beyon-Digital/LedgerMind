@@ -16,6 +16,7 @@ import {
   useTheme,
 } from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
+import { businessToday } from "@finops/api-client";
 
 import { accountingApi } from "../../lib/api";
 import { usePrimaryBook } from "../../lib/finance";
@@ -40,10 +41,6 @@ import { TaxCharges } from "../money/LineTaxCard";
 import { PayBillButton } from "../paying/PayBillButton";
 import { BillFacts, LIFECYCLE_WORDS } from "./BillFacts";
 import { BillTax } from "./BillTax";
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 const EVENT_LABELS: Record<string, string> = {
   REGISTERED: "Registered",
@@ -111,7 +108,7 @@ export function BillReviewScreen(): React.JSX.Element {
   const vendorName =
     vendors.data?.contacts.find((c) => c.party_id === bill?.party_id)?.name ??
     "Vendor on file";
-  const [accountingDate, setAccountingDate] = useState(today());
+  const [accountingDate, setAccountingDate] = useState(businessToday());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");

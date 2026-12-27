@@ -22,6 +22,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { businessToday } from "@finops/api-client";
 
 import { useAttempt } from "../../lib/attempt";
 import { formatDate } from "../../lib/dates";
@@ -54,7 +55,7 @@ function params(): URLSearchParams {
 export function ReleasePaymentPage(): React.JSX.Element {
   const qc = useQueryClient();
   const intentId = params().get("intent");
-  const [accountingDate, setAccountingDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [accountingDate, setAccountingDate] = useState(() => businessToday());
   const [reference, setReference] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
 

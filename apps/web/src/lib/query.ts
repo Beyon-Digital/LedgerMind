@@ -16,6 +16,7 @@
 
 import { toast } from "@finops/ui/primitives";
 import { MutationCache, QueryClient } from "@tanstack/react-query";
+import { setBusinessZoneSource } from "@finops/api-client";
 
 import { activeTenantId, onWorkspaceChange } from "./active-workspace";
 
@@ -184,7 +185,7 @@ declare module "@tanstack/react-query" {
 }
 
 export function createAppQueryClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     mutationCache: new MutationCache({
       onSuccess: (_data, _variables, _context, mutation) => {
         const message = mutation.meta?.success;
@@ -199,6 +200,13 @@ export function createAppQueryClient(): QueryClient {
       },
     },
   });
+  // Dates default to the open workspace's day, by the zone its profile names.
+  setBusinessZoneSource(
+    () =>
+      client.getQueryData<{ accounting_timezone?: string } | null>(workspaceKeys.entityProfile())
+        ?.accounting_timezone,
+  );
+  return client;
 }
 
 /**

@@ -13,6 +13,7 @@ import {
   purchaseCredit,
   type JsonRecord,
   type MediaObject,
+  businessToday,
 } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {
@@ -70,7 +71,6 @@ import {
 } from "../suite/api";
 
 const NO_TAX = "none";
-const today = () => new Date().toISOString().slice(0, 10);
 
 interface Recorded {
   journalId: string;
@@ -94,7 +94,7 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
   });
 
   const [chosenBank, setBank] = useState("");
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(businessToday);
   const [amount, setAmount] = useState("");
   const [account, setAccount] = useState<PickerItem | null>(null);
   const [vendor, setVendor] = useState<PickerItem | null>(null);

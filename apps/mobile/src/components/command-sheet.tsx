@@ -5,16 +5,16 @@
 import React from "react";
 import { View } from "react-native";
 import { Button, FormField, Notice, TextField } from "@finops/ui-native";
+import { businessToday } from "@finops/api-client";
 
 import { DateField } from "./date-field";
 import { Sheet } from "./sheet";
 
 export const REASON_MAX = 255;
 
-/** Today as an ISO day on this phone. */
+/** The workspace's today as an ISO day. */
 export function today(now: Date = new Date()): string {
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+  return businessToday(now);
 }
 
 export interface CommandState {

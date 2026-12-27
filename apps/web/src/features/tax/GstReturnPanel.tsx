@@ -15,6 +15,7 @@ import {
   type CallOptions,
   type TaxRegistration,
   formatMoney,
+  indiaToday,
 } from "@finops/api-client";
 import {
   Button,
@@ -67,9 +68,7 @@ const amountLabel = (
 /** Papers of the month that name no GSTIN: those made before there were several. */
 const SHARED = "shared";
 function currentMonth(): string {
-  return new Date()
-    .toLocaleDateString("en-CA", { year: "numeric", month: "2-digit", timeZone: "Asia/Kolkata" })
-    .replace(/^(\d{2})\/(\d{4})$/, "$2-$1");
+  return indiaToday().slice(0, 7);
 }
 /** Where this month's return stands. The heading names the step for screen
  * readers; the row of steps shows the same thing, with a tick on those passed. */

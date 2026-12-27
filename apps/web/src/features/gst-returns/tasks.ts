@@ -9,6 +9,7 @@ import {
   unwrapV2Read,
   type GstReturnRef,
   type NeedItem,
+  indiaToday,
 } from "@finops/api-client";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -53,10 +54,6 @@ function read(row: WorkItemRow): ReturnTask | null {
     warnings: count(about.warnings),
   };
 }
-
-/** Today in India, where returns fall due. */
-export const indiaToday = (now: Date = new Date()): string =>
-  new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
 
 const daysBetween = (from: string, to: string): number =>
   Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);

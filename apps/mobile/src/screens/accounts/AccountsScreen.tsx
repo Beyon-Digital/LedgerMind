@@ -28,7 +28,7 @@ import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import { accountTypeIcon } from "../../lib/row-icons";
 import { useBaseCurrency } from "../../lib/base-currency";
-import { formatMoney } from "@finops/api-client";
+import { formatMoney, businessToday } from "@finops/api-client";
 import { useEntryKey } from "../../lib/attempt-key";
 
 const ACCOUNT_TYPES = [
@@ -160,9 +160,7 @@ function JournalEntrySheet({
 }): React.JSX.Element {
   const { colors } = useTheme();
   const [description, setDescription] = useState("");
-  const [valueDate, setValueDate] = useState(() =>
-    new Date().toISOString().slice(0, 10),
-  );
+  const [valueDate, setValueDate] = useState(() => businessToday());
   const [lines, setLines] = useState<EntryLine[]>([
     { account: "", debit: "", credit: "" },
     { account: "", debit: "", credit: "" },

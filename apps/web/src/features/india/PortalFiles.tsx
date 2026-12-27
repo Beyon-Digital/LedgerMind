@@ -12,6 +12,7 @@ import {
   indiaTaxApi,
   taxExportProblems,
   type EWayBillConsignment,
+  indiaToday,
 } from "@finops/api-client";
 import {
   Button,
@@ -209,7 +210,6 @@ export function PortalFiles({
   );
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
 const NOT_SENT = "A file to check. Nothing is sent or filed.";
 
 /** The same files for many documents, as actions of a list's selection. Empty
@@ -229,7 +229,8 @@ export function usePortalFileActions(): BulkAction<DocumentRow>[] {
         issued(row) && (row.document_kind === "INVOICE" || row.document_kind === "CREDIT_NOTE"),
       runBatch: async (rows) => {
         const batch = await indiaTaxApi.eInvoices(rows.map((row) => row.header_id));
-        if (batch.payload !== null) savePayload(exportFileName(EINVOICE, today()), batch.payload);
+        if (batch.payload !== null)
+          savePayload(exportFileName(EINVOICE, indiaToday()), batch.payload);
         return batch.documents.map((document) => ({
           id: document.header_id,
           error: document.payload === null ? taxExportProblems([document]).join(" ") : null,
@@ -255,7 +256,7 @@ export function usePortalFileActions(): BulkAction<DocumentRow>[] {
           transportInput(form),
         );
         if (file.payload !== null) {
-          savePayload(exportFileName(EWAYBILL, today()), file.payload);
+          savePayload(exportFileName(EWAYBILL, indiaToday()), file.payload);
           return rows.map((row) => ({ id: row.header_id, error: null }));
         }
         // One refused document refuses the whole file, so none is in it.

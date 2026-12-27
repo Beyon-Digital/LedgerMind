@@ -15,6 +15,7 @@ import {
   type PartyWithholding as Profile,
   type WithholdingCertificate,
   type WithholdingSection,
+  indiaToday,
 } from "@finops/api-client";
 import {
   Button,
@@ -40,7 +41,6 @@ import { sectionOptions } from "../suite/WithholdingSection";
 const NONE = "none";
 const AUTO = "auto";
 const day = (iso: string) => formatDate(iso, { dateStyle: "medium" }) ?? iso;
-const today = () => new Date().toISOString().slice(0, 10);
 
 /** India's financial year of a date: `2026-27`. */
 export function financialYear(date: string): string {
@@ -283,8 +283,8 @@ export function PartyWithholding({ partyId }: { partyId: string }): React.JSX.El
   const [editing, setEditing] = useState(false);
   const key = workspaceKeys.tax(tenant);
   const sections = useQuery({
-    queryKey: [...key, "withholding-sections", today()],
-    queryFn: ({ signal }) => indiaTaxApi.withholdingSections(today(), { signal }),
+    queryKey: [...key, "withholding-sections", indiaToday()],
+    queryFn: ({ signal }) => indiaTaxApi.withholdingSections(indiaToday(), { signal }),
     staleTime: stale.tax,
     enabled: withholding,
   });
@@ -296,7 +296,7 @@ export function PartyWithholding({ partyId }: { partyId: string }): React.JSX.El
     enabled,
   });
   const usual = profile.data?.default_section ?? null;
-  const fy = financialYear(today());
+  const fy = financialYear(indiaToday());
   const year = useQuery({
     queryKey: [...key, "withholding-year", partyId, usual, fy],
     queryFn: ({ signal }) =>

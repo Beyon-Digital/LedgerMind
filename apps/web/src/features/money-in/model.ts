@@ -2,6 +2,7 @@
 //! invoice state derivation. No React, no money arithmetic (amounts stay
 //! Monetary_String and are only compared/validated for input, never summed).
 
+import { businessToday } from "@finops/api-client";
 import type { DocumentHeader, DocumentLine, OpenItem } from "./api";
 
 export type BadgeTone = "accent" | "neutral" | "success" | "warning" | "danger" | "info";
@@ -85,9 +86,9 @@ export function documentRef(
   return header.document_number ?? header.temporary_ref;
 }
 
-/** Today's date as an ISO calendar date for `accounting_date` / `issue_date`. */
+/** The workspace's today as an ISO calendar date for `accounting_date` / `issue_date`. */
 export function todayIsoDate(now: Date = new Date()): string {
-  return now.toISOString().slice(0, 10);
+  return businessToday(now);
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;

@@ -4,7 +4,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ApiError, formatAmount, isMoneyString } from "@finops/api-client";
+import { ApiError, formatAmount, isMoneyString, businessToday } from "@finops/api-client";
 import { Plus, X } from "@finops/ui/icons";
 import {
   Button,
@@ -71,7 +71,7 @@ export function JournalEntryDialog({
   const queryClient = useQueryClient();
   const base = useBaseCurrency();
   const [description, setDescription] = useState("");
-  const [date, setDate] = useState<string | null>(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState<string | null>(() => businessToday());
   const rowIds = useRef(0);
   const newLine = (): EntryLine => ({
     rowId: rowIds.current++,
