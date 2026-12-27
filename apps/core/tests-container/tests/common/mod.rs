@@ -7,6 +7,7 @@ use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbErr, Statement};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
+use uuid::Uuid;
 
 pub mod v2_client;
 
@@ -26,6 +27,18 @@ pub fn docker_tests_disabled() -> bool {
         ),
         Err(_) => false,
     }
+}
+
+/// The password of every database container this process starts, made for it.
+fn db_password() -> &'static str {
+    static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PASSWORD.get_or_init(|| Uuid::new_v4().simple().to_string())
+}
+
+/// Where a database on one of those containers is reached.
+pub fn database_url(host: &str, port: impl std::fmt::Display, name: &str) -> String {
+    let password = db_password();
+    format!("postgres://postgres:{password}@{host}:{port}/{name}")
 }
 
 /// Start one PostgreSQL 16 container and return (container, base URL).
@@ -51,6 +64,7 @@ pub async fn start_postgres() -> (ContainerAsync<Postgres>, String, String, Stri
 async fn try_start_postgres() -> Result<(ContainerAsync<Postgres>, String, String, String), String>
 {
     let container = Postgres::default()
+        .with_password(db_password())
         .start()
         .await
         .map_err(|e| format!("start: {e}"))?;
@@ -70,8 +84,9 @@ async fn try_start_postgres() -> Result<(ContainerAsync<Postgres>, String, Strin
         }
     }
     let port = port.ok_or_else(|| "port 5432 was never mapped".to_string())?;
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-    Ok((container, url.clone(), host.to_string(), port.to_string()))
+    let host = host.to_string();
+    let url = database_url(&host, port, "postgres");
+    Ok((container, url, host, port.to_string()))
 }
 
 /// Create an empty database over the admin connection.
@@ -99,9 +114,10 @@ pub async fn create_database(base_url: &str, name: &str) {
 /// Build a `Settings` pair pointing both environments at distinct databases on
 /// the same container instance (mirrors the reference fixtures).
 pub fn settings_for(host: &str, port: u16, catalog_db: &str, pool_db: &str) -> Settings {
+    let target = |db: &str| DbTarget::new(host, port, db, "postgres", db_password());
     Settings {
-        global_catalog: DbTarget::new(host, port, catalog_db, "postgres", "postgres"),
-        tenant_pool: DbTarget::new(host, port, pool_db, "postgres", "postgres"),
+        global_catalog: target(catalog_db),
+        tenant_pool: target(pool_db),
     }
 }
 

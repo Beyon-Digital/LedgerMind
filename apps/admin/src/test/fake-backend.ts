@@ -58,6 +58,9 @@ function uuid(prefix: number, n: number): string {
   return `${prefix.toString(16).padStart(8, "0")}-0000-4000-8000-${hex}`;
 }
 
+/** Hosts that need neither https nor a key. */
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "host.docker.internal"]);
+
 function envelope(status: number, code: string, message: string): FakeResponse {
   return { status, body: { error: { code, message } } };
 }
@@ -920,10 +923,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
       try {
         const url = new URL(endpoint);
         host = url.hostname;
-        if (
-          url.protocol !== "https:" &&
-          !["localhost", "127.0.0.1", "host.docker.internal"].includes(host)
-        )
+        if (url.protocol !== "https:" && !LOCAL_HOSTS.has(host))
           return invalid("The endpoint must use https.");
       } catch {
         return invalid("The endpoint is not a valid URL.");
@@ -932,7 +932,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
       host = kind === "mock" ? "mock" : "api.openai.com";
     }
     if (endpoint.includes("blocked")) return invalid("The endpoint host is not allowed.");
-    const local = ["localhost", "127.0.0.1", "host.docker.internal"].includes(host);
+    const local = LOCAL_HOSTS.has(host);
     if (kind !== "mock" && !key && !local)
       return invalid("An API key (or a saved provider) is required for this endpoint.");
     if (key === "sk-bad")

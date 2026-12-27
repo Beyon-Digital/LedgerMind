@@ -26,9 +26,10 @@ export function rowsOf(data: unknown): Row[] | null {
 
 const upper = (value: unknown): string => (typeof value === "string" ? value.toUpperCase() : "");
 
-function counted(data: unknown, name: keyof Facts): Facts | null {
+/** What the rows of a list answer say; nothing when it is not a list. */
+function fromRows(data: unknown, read: (rows: Row[]) => Facts): Facts | null {
   const rows = rowsOf(data);
-  return rows ? { [name]: rows.length } : null;
+  return rows ? read(rows) : null;
 }
 
 /** What one successful query says, keyed on the part of the key after
@@ -70,7 +71,8 @@ export function factsFrom(path: readonly unknown[], data: unknown): Facts | null
       ? { receivables: rows.filter((row) => upper(row.lifecycle) === "OPEN").length }
       : null;
   }
-  if (area === "money-in" && second === "customers") return counted(data, "customers");
+  if (area === "money-in" && second === "customers")
+    return fromRows(data, (rows) => ({ customers: rows.length }));
   // Only the unfiltered bill list says how many wait; a filtered one would not.
   if (area === "money-out" && second === "bills" && third === "") {
     const rows = rowsOf(data);
@@ -83,15 +85,18 @@ export function factsFrom(path: readonly unknown[], data: unknown): Facts | null
       : null;
   }
   if (area === "money-out" && second === "evidence" && path.length === 2) {
-    return counted(data, "documents");
+    return fromRows(data, (rows) => ({ documents: rows.length }));
   }
   if (area === "contacts" && path.length === 2) {
-    if (second === "CUSTOMER") return counted(data, "customers");
-    if (second === "VENDOR") return counted(data, "vendors");
+    if (second === "CUSTOMER") return fromRows(data, (rows) => ({ customers: rows.length }));
+    if (second === "VENDOR") return fromRows(data, (rows) => ({ vendors: rows.length }));
     return null;
   }
-  if (area === "cash-accounts" && path.length === 1) return counted(data, "bankAccounts");
-  if (area === "approvals" && second === "requested") return counted(data, "approvalsRequested");
-  if (area === "tax" && second === "registrations") return counted(data, "taxRegistrations");
+  if (area === "cash-accounts" && path.length === 1)
+    return fromRows(data, (rows) => ({ bankAccounts: rows.length }));
+  if (area === "approvals" && second === "requested")
+    return fromRows(data, (rows) => ({ approvalsRequested: rows.length }));
+  if (area === "tax" && second === "registrations")
+    return fromRows(data, (rows) => ({ taxRegistrations: rows.length }));
   return null;
 }

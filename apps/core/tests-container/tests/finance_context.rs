@@ -90,7 +90,7 @@ async fn schema_db(
 ) {
     let (container, base, host, port) = common::start_postgres().await;
     common::create_database(&base, name).await;
-    let url = format!("postgres://postgres:postgres@{host}:{port}/{name}");
+    let url = common::database_url(&host, port, name);
     let conn = Database::connect(&url).await.expect("connect tenant db");
     conn.execute_unprepared(r#"CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA public"#)
         .await

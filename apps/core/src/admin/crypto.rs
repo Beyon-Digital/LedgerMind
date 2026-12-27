@@ -321,7 +321,9 @@ mod tests {
         let mut bad_nonce = sealed.nonce.clone();
         bad_nonce[0] ^= 0x01;
         assert!(bx.open(b"row-1", &sealed.ciphertext, &bad_nonce).is_err());
-        assert!(bx.open(b"row-1", &sealed.ciphertext, &[0u8; 3]).is_err());
+        assert!(bx
+            .open(b"row-1", &sealed.ciphertext, &sealed.nonce[..3])
+            .is_err());
         let mut truncated = sealed.ciphertext.clone();
         truncated.pop();
         assert!(bx.open(b"row-1", &truncated, &sealed.nonce).is_err());

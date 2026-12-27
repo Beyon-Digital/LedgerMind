@@ -272,9 +272,9 @@ verification gates.
 
 `Desktop release` accepts a `desktop-vX.Y.Z` tag push or manual dispatch.
 Versions must also fit MSI limits (major/minor <=255, patch <=65535).
-An existing tag selects its exact commit, including when the workflow was
-dispatched from another branch. A new manual tag uses the selected workflow
-ref's commit. That source must belong to main. The workflow runs the counted
+A run builds the commit it was started from. For a tag that already exists, start
+it from that tag (`--ref desktop-vX.Y.Z`); from anywhere else it stops before
+building. That source must belong to main. The workflow runs the counted
 default and real-PostgreSQL suites on the same source, while the reusable
 desktop build matrix runs in parallel. Ancestry alone does not count as test
 acceptance.

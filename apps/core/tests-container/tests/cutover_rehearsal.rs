@@ -588,13 +588,13 @@ async fn open_to_expanded(fx: &Fx, migration_key: &str) -> Uuid {
 
 /// Mint a decided approval bound to the approve intent (mirrors the
 /// finance_migration approval helper). Returns the approval id.
-async fn mint_approval(fx: &Fx, operation_id: Uuid, nonce: i64) -> Uuid {
+async fn mint_approval(fx: &Fx, operation_id: Uuid, request_number: i64) -> Uuid {
     let (_, _, version) = op_snapshot(fx, operation_id).await;
     let bound = migration::digest::approve_intent_digest(&fx.entity_id, &operation_id, None);
     let requested = workflow::service::request_approval(
         &fx.harness.registry,
         &fx.operator_ctx,
-        &format!("hc10b-approve-request-{nonce}"),
+        &format!("hc10b-approve-request-{request_number}"),
         workflow::types::NewApproval {
             operation: migration::service::APPROVE_OPERATION.to_string(),
             contract_version: 1,
@@ -611,7 +611,7 @@ async fn mint_approval(fx: &Fx, operation_id: Uuid, nonce: i64) -> Uuid {
             ttl_secs: Some(3600),
             impact_preview: serde_json::json!({}),
             proposal_ref: None,
-            request_nonce: nonce,
+            request_nonce: request_number,
             create_work_item: false,
             book_id: None,
         },
@@ -630,7 +630,7 @@ async fn mint_approval(fx: &Fx, operation_id: Uuid, nonce: i64) -> Uuid {
     let decided = workflow::service::decide_approval(
         &fx.harness.registry,
         &fx.approver_ctx,
-        &format!("hc10b-approve-decide-{nonce}"),
+        &format!("hc10b-approve-decide-{request_number}"),
         approval_id,
         workflow::types::ApprovalStepDecision::Approve,
         None,
