@@ -179,13 +179,15 @@ export function Wizard({
           : []),
       ]}
     >
-      <Progress
-        value={at + 1}
-        max={steps.length}
-        valueText={`Step ${at + 1} of ${steps.length}`}
-        accessibilityLabel={title}
-        style={styles.progress}
-      />
+      {steps.length > 1 ? (
+        <Progress
+          value={at + 1}
+          max={steps.length}
+          valueText={`Step ${at + 1} of ${steps.length}`}
+          accessibilityLabel={title}
+          style={styles.progress}
+        />
+      ) : null}
       {/* A new step starts at its top, so it is a new page. */}
       <ScrollView
         key={current.key}

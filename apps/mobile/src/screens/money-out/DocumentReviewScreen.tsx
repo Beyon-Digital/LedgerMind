@@ -13,11 +13,13 @@ import {
   Badge,
   Button,
   CardShell,
+  EmptyState,
   ErrorState,
   FormField,
   Kv,
   NText,
   Illustration,
+  Notice,
   Surface,
   TextField,
   useTheme,
@@ -29,6 +31,7 @@ import {
   commandIdempotencyKey,
   documentSuggestions,
   documentApi,
+  readStatementText,
   reviewedDocumentFields,
   type DocumentLine,
 } from "@finops/api-client";
@@ -336,6 +339,21 @@ function DocumentReviewBody({
       return { ...prev, ...patch };
     });
   }, [hydrated, sourceRun, sourceSuggestions]);
+  /** Its own text, read as a bank statement. A bill never adds up as one. */
+  const statement = useMemo(() => {
+    const text = (sourceRun ?? latestRun)?.extracted_fields as
+      | { text?: string }
+      | undefined;
+    const reading = text?.text ? readStatementText(text.text) : null;
+    if (!reading || !object.data?.source_media_object_id) return null;
+    return isStatement
+      ? reading.payments.length > 0
+        ? reading
+        : null
+      : reading.addsUp && reading.payments.length >= 3
+        ? reading
+        : null;
+  }, [sourceRun, latestRun, isStatement, object.data]);
   const openOriginal = async () => {
     try {
       if (
@@ -525,6 +543,40 @@ function DocumentReviewBody({
           body={queryError(object.error)}
           onRetry={() => void object.refetch()}
         />
+      </ScreenShell>
+    );
+  }
+
+  if (statement && object.data) {
+    const media = object.data.source_media_object_id!;
+    const name = (object.data as { detail?: { original_filename?: string } })
+      .detail?.original_filename;
+    return (
+      <ScreenShell route="/money/evidence" title="Bank statement">
+        {notice ? <Notice tone="danger">{notice}</Notice> : null}
+        <EmptyState
+          illustration="banking"
+          title={`${statement.payments.length} payments found`}
+          action={
+            <Button
+              size="lg"
+              onPress={() =>
+                router.push(
+                  `/banking/import?media=${encodeURIComponent(media)}&name=${encodeURIComponent(name ?? "Statement")}` as never,
+                )
+              }
+            >
+              Add them to Banking
+            </Button>
+          }
+        />
+        <Button
+          variant="secondary"
+          icon="document"
+          onPress={() => void openOriginal()}
+        >
+          Open the statement
+        </Button>
       </ScreenShell>
     );
   }

@@ -379,7 +379,9 @@ describe("a bank line", () => {
   it("is filed with its GST, once what becomes of it was shown", async () => {
     server.reads["banking/review_queue"] = page([line()]);
     mountScreen(<ReviewScreen />);
-    fireEvent.press(await screen.findByText("Categorize"));
+    fireEvent.press(await screen.findByText("Van hire"));
+    fireEvent.press(await screen.findByText("More about this payment"));
+    fireEvent.press(await screen.findByText("₹1,180.00"));
     await choose("Account", "Travel");
     await choose("Vendor", "Acme Supplies");
     await choose("GST", "GST18");

@@ -24,6 +24,7 @@ import { uploadDocument, type PickedDocument } from "../../lib/documents";
 import { DocumentSources } from "../../components/document-source";
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
+import { handStatement } from "../../lib/statement-file";
 import { ScreenShell } from "../../components/shell";
 import { documentTypeIcon } from "../../lib/row-icons";
 
@@ -39,7 +40,7 @@ const DOCUMENT_TYPES = [
 const STAGES = [
   "Uploading the original…",
   "Saving to your workspace…",
-  "Preparing extraction…",
+  "Reading it…",
 ];
 
 /** screen.upload — "Add a document". Takes a photo, or picks one from the
@@ -70,6 +71,12 @@ export function UploadScreen(): React.JSX.Element {
     if (inFlight.current) return;
     const picked = pending.current?.picked ?? chosen;
     if (!picked) return;
+    // A statement is payments to add, not a document to check.
+    if (!pending.current && documentType === "BANK_STATEMENT") {
+      handStatement(picked);
+      router.push("/banking/import" as never);
+      return;
+    }
     inFlight.current = true;
     setBusy(true);
     setNotice("");
@@ -99,7 +106,7 @@ export function UploadScreen(): React.JSX.Element {
       const result = registered.receipt.result as { evidence_id?: string };
       const evidenceId = result.evidence_id ?? "";
       if (!evidenceId) throw new Error("Evidence recorded without an id");
-      setStage("Preparing extraction…");
+      setStage("Reading it…");
       await documentApi.start(evidenceId, assistWithAi).catch(() => undefined);
       router.push(`/money/documents/${evidenceId}` as never);
     } catch (reason) {
@@ -138,24 +145,20 @@ export function UploadScreen(): React.JSX.Element {
             }}
           />
         </FormField>
-        <View>
-          <Switch
-            label="Use configured AI for suggestions"
-            checked={assistWithAi}
-            disabled={busy}
-            onCheckedChange={setAssistWithAi}
-          />
-          <NText variant="small" color={colors.textSecondary}>
-            When enabled, extracted document text is sent to your workspace’s AI
-            provider. You check every suggestion.
-          </NText>
-        </View>
-        <NText variant="caption" color={colors.textSecondary}>
-          If your workspace has turned on document automation, a supplier bill
-          or receipt is also read by the AI assistant to prepare a draft bill,
-          whether or not this is enabled. The draft waits for a person to
-          approve it.
-        </NText>
+        {documentType === "BANK_STATEMENT" ? null : (
+          <View style={{ gap: 4 }}>
+            <Switch
+              label="Fill in the details with AI"
+              checked={assistWithAi}
+              disabled={busy}
+              onCheckedChange={setAssistWithAi}
+            />
+            <NText variant="small" color={colors.textSecondary}>
+              Sends the document’s text to your AI provider. If document
+              automation is on, bills and receipts are read by AI either way.
+            </NText>
+          </View>
+        )}
         {busy ? (
           <View accessibilityLiveRegion="polite">
             {STAGES.map((label, i) => {

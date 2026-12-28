@@ -135,7 +135,7 @@ describe("a line a bank rule covers", () => {
       receipt("SUCCEEDED", { result: { lines: [{ outcome: "CATEGORISED" }] } });
     show();
     expect(
-      await screen.findByText("Rule: Bank charges · Bank fees"),
+      await screen.findByText("You usually file this as Bank fees"),
     ).toBeTruthy();
     fireEvent.press(await accept());
     await waitFor(() => expect(server.sent).toHaveLength(1));

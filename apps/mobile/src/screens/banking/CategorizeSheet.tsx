@@ -14,6 +14,7 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
+import { bankPlace } from "../../lib/bank-place";
 import { CreditFigures, PurchaseTax } from "../../components/purchase-tax";
 import { SearchPicker } from "../../components/search-picker";
 import { Sheet } from "../../components/sheet";
@@ -87,7 +88,8 @@ export function CategorizeSheet({
 
   const save = useMutation({
     meta: { success: "Categorized" },
-    mutationFn: () => {
+    mutationFn: async () => {
+      if (!fundingAccountId) await bankPlace(line.bank_account_id, bookId);
       const input: CategorizeInput = {
         bank_line_id: line.bank_line_id,
         book_id: bookId,

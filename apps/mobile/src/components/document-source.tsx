@@ -34,6 +34,12 @@ const SOURCES: { source: DocumentSource; label: string; icon: IconName }[] = [
   { source: "files", label: "Files", icon: "file" },
 ];
 
+/** The likeliest source is the solid one, and comes first. */
+const inOrder = (first: DocumentSource) =>
+  [...SOURCES].sort(
+    (a, b) => Number(b.source === first) - Number(a.source === first),
+  );
+
 type Problem =
   | { kind: "denied"; message: string }
   | { kind: "refused"; message: string };
@@ -41,9 +47,11 @@ type Problem =
 export function DocumentSources({
   onPicked,
   disabled = false,
+  first = "camera",
 }: {
   onPicked: (document: PickedDocument) => void;
   disabled?: boolean;
+  first?: DocumentSource;
 }): React.JSX.Element {
   const { colors } = useTheme();
   const [opening, setOpening] = useState<DocumentSource | null>(null);
@@ -98,7 +106,7 @@ export function DocumentSources({
           {problem.message}
         </Notice>
       ) : null}
-      {SOURCES.map(({ source, label, icon }) => (
+      {inOrder(first).map(({ source, label, icon }) => (
         <PressableScale
           key={source}
           scale="row"
@@ -116,10 +124,7 @@ export function DocumentSources({
             },
           ]}
         >
-          <IconChip
-            icon={icon}
-            tone={source === "camera" ? "solid" : "accent"}
-          />
+          <IconChip icon={icon} tone={source === first ? "solid" : "accent"} />
           <NText
             variant="strong"
             color={colors.textPrimary}
@@ -138,7 +143,10 @@ export function DocumentSources({
  * with the document, or with null when the sheet is closed. Render `sheet`
  * once in the screen. The sheet stays up while the camera or a picker is over
  * it, so backing out of one leaves the other sources a tap away. */
-export function useDocumentSource(title = "Add a document"): {
+export function useDocumentSource(
+  title = "Add a document",
+  first: DocumentSource = "camera",
+): {
   choose: () => Promise<PickedDocument | null>;
   sheet: React.JSX.Element;
 } {
@@ -177,7 +185,7 @@ export function useDocumentSource(title = "Add a document"): {
     choose,
     sheet: (
       <Sheet open={open} title={title} onClose={() => finish(null)}>
-        {open ? <DocumentSources onPicked={finish} /> : null}
+        {open ? <DocumentSources onPicked={finish} first={first} /> : null}
       </Sheet>
     ),
   };

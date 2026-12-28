@@ -68,6 +68,9 @@ jest.mock("../src/lib/ui-hooks", () => ({
 jest.mock("../src/lib/finance", () => ({
   usePrimaryBook: () => ({ data: "book-1" }),
 }));
+jest.mock("../src/lib/bank-place", () => ({
+  placeFor: async () => "acc-bank",
+}));
 jest.mock("../src/lib/base-currency", () => ({
   useBaseCurrency: () => "INR",
 }));
@@ -399,6 +402,8 @@ describe("setting up", () => {
       account_key: "hdfc-current",
       currency: "INR",
       external_ref_masked: "****6789",
+      // Without this nothing on its statements could be filed.
+      ledger_account_id: "acc-bank",
     });
     expect(JSON.stringify(sent[0])).not.toContain("50100123456789");
   });
