@@ -47,3 +47,22 @@ Effects (colour, opacity) use `--motion-ease-out` at 120 to 200ms.
 ## Checks before finishing a screen
 
 Five-second test, squint test, count the peaks, keyboard path, contrast in both themes, 375px and 1280px, reduced motion emulated.
+
+## Forms on the phone
+
+A form that makes something and asks more than about five things is a wizard
+(`apps/mobile/src/components/wizard.tsx`), never one long page:
+
+- One question a step, asked by the title ("Who is it from?"), with only the fields
+  that answer it: at most four or five.
+- Never ask what is known. Fill it in, and let the last step show it.
+- A choice of up to about seven is `Choices`; a longer one is `SearchPicker`. Never
+  a row of buttons with a tick typed into the label, and never a code to type
+  (a state, a currency, a month) when there is a list.
+- Words, not wire values ("Credit note to a customer", not "SALE CREDIT").
+- No paragraph that explains the page. A field's hint is at most one short line.
+- The last step is `WizardReview`: every answer, each a way back to its step.
+- Rare fields go behind an optional step (Skip), not onto every page.
+- What repeats (lines, documents) is a list with one Add; one item opens as its own
+  short wizard or sheet.
+- A change to one or two fields of something that exists stays a sheet.

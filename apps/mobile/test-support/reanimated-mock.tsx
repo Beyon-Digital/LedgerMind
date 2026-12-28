@@ -95,6 +95,8 @@ function builder(): Builder {
 }
 export const FadeIn = builder();
 export const FadeInDown = builder();
+export const FadeInLeft = builder();
+export const FadeInRight = builder();
 export const FadeOut = builder();
 export const FadeOutUp = builder();
 export const LinearTransition = builder();
