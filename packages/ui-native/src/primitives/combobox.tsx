@@ -1,11 +1,8 @@
 import React, { useState } from "react";
 import { Keyboard, type StyleProp, type ViewStyle } from "react-native";
 
-import { NText, SearchField } from "../atoms";
-import { ListRow } from "../molecules";
-import { useTheme } from "../theme";
+import { ChoiceSheet } from "./choice-sheet";
 import { PickerField } from "./picker-field";
-import { Sheet } from "./sheet";
 import { useControllable } from "./use-controllable";
 
 export interface ComboboxOption {
@@ -57,7 +54,7 @@ function matches(option: ComboboxOption, words: readonly string[]): boolean {
 }
 
 /** The web `Combobox` on native: one choice from a list too long to scan. The
- * list opens in a sheet with its search box. */
+ * list opens in the platform's sheet with its search field. */
 export function Combobox({
   options,
   value: valueProp,
@@ -73,7 +70,6 @@ export function Combobox({
   clearLabel = "Clear",
   style,
 }: ComboboxProps): React.JSX.Element {
-  const { colors } = useTheme();
   const [value, setValue] = useControllable<string | null>(
     valueProp,
     defaultValue,
@@ -110,41 +106,21 @@ export function Combobox({
         }}
         style={style}
       />
-      <Sheet open={open} title={label} onClose={close}>
-        <SearchField
-          value={query}
-          onChangeText={setQuery}
-          placeholder={searchPlaceholder}
-          accessibilityLabel={searchPlaceholder}
-          autoCorrect={false}
-        />
-        {clearable && chosen && words.length === 0 ? (
-          <ListRow title={clearLabel} onPress={() => choose(null)} />
-        ) : null}
-        {visible.map((option) => (
-          <ListRow
-            key={option.value}
-            title={option.label}
-            subtitle={option.detail}
-            status={
-              option.value === value
-                ? { label: "Selected", tone: "accent" }
-                : undefined
-            }
-            onPress={option.disabled ? undefined : () => choose(option.value)}
-            style={option.disabled ? { opacity: 0.5 } : undefined}
-          />
-        ))}
-        {visible.length === 0 ? (
-          <NText
-            variant="small"
-            color={colors.textTertiary}
-            style={{ paddingVertical: 16 }}
-          >
-            {emptyText}
-          </NText>
-        ) : null}
-      </Sheet>
+      <ChoiceSheet
+        open={open}
+        title={label}
+        options={visible}
+        value={value}
+        query={query}
+        onQuery={setQuery}
+        searchPlaceholder={searchPlaceholder}
+        emptyText={emptyText}
+        clearLabel={
+          clearable && chosen && words.length === 0 ? clearLabel : undefined
+        }
+        onChoose={choose}
+        onClose={close}
+      />
     </>
   );
 }
