@@ -220,7 +220,7 @@ function BankTile(): React.JSX.Element {
       note={
         !currency
           ? "Add your bank"
-          : `${review > 0 ? `${review} to review` : "All reviewed"}${also(others)}`
+          : `${review > 0 ? `${review} to sort` : "All sorted"}${also(others)}`
       }
       loading={query.isLoading}
       failed={query.isError}

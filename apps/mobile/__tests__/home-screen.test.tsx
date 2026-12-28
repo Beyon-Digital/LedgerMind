@@ -230,7 +230,7 @@ describe("Home: the dashboard", () => {
     server();
     mount();
     await screen.findByLabelText(
-      "In the bank, ₹1,23,45,67,89,01,23,45,67,890.1234, 3 to review",
+      "In the bank, ₹1,23,45,67,89,01,23,45,67,890.1234, 3 to sort",
     );
     await screen.findByLabelText("Profit, ₹3,200.00, This month");
     // Owed in all: overdue plus not yet due.
@@ -299,6 +299,62 @@ describe("Home: the dashboard", () => {
     ).toBeTruthy();
     fireEvent.press(screen.getByLabelText(/^In the bank, —, Couldn’t load/));
     await screen.findByLabelText(/^In the bank, ₹/);
+  });
+});
+
+describe("Home: what to do next", () => {
+  const nothing = () => {
+    server();
+    jest.mocked(bankAccountSummaries).mockResolvedValue([]);
+    jest.mocked(statusTotals).mockResolvedValue([]);
+    jest.mocked(incomeStatementMonthly).mockResolvedValue([]);
+    jest.mocked(cashFlowMonthly).mockResolvedValue([]);
+  };
+
+  it("is one card above the figures, with the server's number and one button", async () => {
+    server({ needs: [needItem()], needsCount: 3 });
+    mount();
+    expect(await screen.findByText("3 payments to sort")).toBeTruthy();
+    expect(screen.queryByText("3 things need you")).toBeNull();
+    fireEvent.press(screen.getByRole("button", { name: "Sort payments" }));
+    expect(mockPush).toHaveBeenLastCalledWith("/banking/review");
+  });
+
+  it("starts a new business with its bank statement, and leaves out what has nothing to show", async () => {
+    nothing();
+    mount();
+    expect(await screen.findByText("Add a bank statement")).toBeTruthy();
+    expect(screen.getByText("PDF, photo, Excel or CSV")).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Choose a file" }));
+    expect(mockPush).toHaveBeenLastCalledWith("/banking/import");
+    // The figures are still there, below the card.
+    await screen.findByLabelText("In the bank, No accounts, Add your bank");
+    expect(screen.queryByText("Cash in and out")).toBeNull();
+    expect(screen.queryByText("Coming up")).toBeNull();
+  });
+
+  it("shows a new business what is coming up as soon as there is something", async () => {
+    nothing();
+    jest.mocked(financeV2Api.reads.comingUp).mockResolvedValue({
+      today: "2026-11-20",
+      days: 14,
+      timezone: "Asia/Kolkata",
+      count: 1,
+      items: [comingItem()],
+    });
+    mount();
+    expect(await screen.findByText("Coming up")).toBeTruthy();
+  });
+
+  it("shows an outline, never a guess, until the reads answer", () => {
+    server();
+    jest
+      .mocked(bankAccountSummaries)
+      .mockReturnValue(new Promise(() => undefined));
+    mount();
+    expect(screen.getByLabelText("Loading what to do next")).toBeTruthy();
+    expect(screen.queryByText(/to sort$/)).toBeNull();
+    expect(screen.queryByText("Add a bank statement")).toBeNull();
   });
 });
 

@@ -15,11 +15,11 @@ it("opens chat history with its header already on", () => {
   });
 });
 
-it("opens + New with its header already on", () => {
+it("opens Add with its header already on", () => {
   expect(NEW_SHEET).toMatchObject({
     presentation: "modal",
     headerShown: true,
-    title: "New",
+    title: "Add",
   });
 });
 

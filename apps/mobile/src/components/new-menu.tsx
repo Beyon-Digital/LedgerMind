@@ -1,28 +1,65 @@
-//! "+ New": the web's groups, with the person's three most used first, as rows
-//! with an icon in the area's colour beside the name. A row the role may not
-//! use is not offered.
+//! Add: one large action that takes a photo or a file of anything, the five
+//! things this person makes most, and the rest behind one row. A row the role
+//! may not use is not offered.
 
 import React, { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
+import { radius } from "@finops/design-tokens";
 import {
-  AreaTile,
+  AreaFill,
   Card,
+  LedgerIcon,
   NText,
   PressableScale,
   haptic,
   useTheme,
 } from "@finops/ui-native";
 
-import { NEW_GROUPS, type NewItem } from "../lib/nav";
+import { NEW_GROUPS, SCAN_ID, type NewItem } from "../lib/nav";
 import {
   countNewUse,
-  frequentNew,
+  firstNew,
   readNewUsage,
   type NewUsage,
 } from "../lib/new-usage";
 import { useDeniedOperations } from "../lib/settings";
 import { useActiveTenant } from "../lib/ui-hooks";
+import { PlaceRow } from "./place-row";
+
+function ScanCard({
+  entry,
+  onPress,
+}: {
+  entry: NewItem;
+  onPress: () => void;
+}): React.JSX.Element {
+  return (
+    <PressableScale
+      accessibilityRole="button"
+      accessibilityLabel="Scan or upload"
+      accessibilityHint={entry.about}
+      onPress={() => {
+        haptic.selection();
+        onPress();
+      }}
+      style={styles.scan}
+    >
+      <AreaFill area="today" />
+      <View style={styles.scanIcon}>
+        <LedgerIcon name={entry.icon} size={30} color="#ffffff" />
+      </View>
+      <View style={styles.words}>
+        <NText variant="title" color="#ffffff">
+          Scan or upload
+        </NText>
+        <NText variant="body" color="#ffffff">
+          {entry.about}
+        </NText>
+      </View>
+    </PressableScale>
+  );
+}
 
 export function NewMenu({
   onChoose,
@@ -35,6 +72,7 @@ export function NewMenu({
   const tenant = useActiveTenant();
   const denied = useDeniedOperations();
   const [usage, setUsage] = useState<NewUsage>({});
+  const [all, setAll] = useState(false);
 
   // Read when the menu opens, so no row moves under the finger.
   useEffect(() => {
@@ -48,69 +86,94 @@ export function NewMenu({
   }, [tenant]);
 
   const open = (entry: NewItem) => {
-    haptic.selection();
     void countNewUse(tenant, entry.id);
     onChoose?.();
     router.push(entry.route as never);
   };
 
-  const groups = NEW_GROUPS.map((group) => ({
+  const offered = NEW_GROUPS.flatMap((group) => group.items).filter(
+    (entry) => !denied.data?.has(entry.operation),
+  );
+  const scan = offered.find((entry) => entry.id === SCAN_ID);
+  const rows = offered.filter((entry) => entry !== scan);
+  const first = firstNew(usage, rows);
+  const rest = NEW_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((entry) => !denied.data?.has(entry.operation)),
-  }));
-  const frequent = frequentNew(
-    usage,
-    groups.flatMap((group) => group.items),
+    items: group.items.filter(
+      (entry) => rows.includes(entry) && !first.includes(entry),
+    ),
+  })).filter((group) => group.items.length > 0);
+
+  const row = (group: string, entry: NewItem) => (
+    <PlaceRow
+      key={entry.id}
+      testID={`${group}-${entry.id}`}
+      icon={entry.icon}
+      area={entry.area}
+      name={entry.label}
+      about={entry.about}
+      onPress={() => open(entry)}
+    />
   );
 
   return (
     <View style={styles.groups}>
-      {[{ id: "frequent", label: "Frequent", items: frequent }, ...groups]
-        .filter((group) => group.items.length > 0)
-        .map((group) => (
-          <Card key={group.id}>
-            <NText
-              variant="heading"
-              color={colors.textPrimary}
-              accessibilityRole="header"
-              style={styles.heading}
-            >
-              {group.label}
-            </NText>
-            {group.items.map((entry) => (
-              <PressableScale
-                key={entry.id}
-                testID={`${group.id}-${entry.id}`}
-                accessibilityRole="button"
-                accessibilityLabel={entry.label}
-                onPress={() => open(entry)}
-                style={styles.row}
-              >
-                <AreaTile name={entry.icon} area={entry.area} size={44} />
-                <NText
-                  variant="body"
-                  color={colors.textPrimary}
-                  style={styles.label}
-                >
-                  {entry.label}
-                </NText>
-              </PressableScale>
-            ))}
-          </Card>
-        ))}
+      {scan ? <ScanCard entry={scan} onPress={() => open(scan)} /> : null}
+      {first.length > 0 ? (
+        <Card style={styles.rows}>
+          {first.map((entry) => row("first", entry))}
+        </Card>
+      ) : null}
+      {rest.length > 0 ? (
+        <Card style={styles.rows}>
+          <PlaceRow
+            icon="more"
+            area="settings"
+            name="Everything else"
+            more={{ open: all }}
+            onPress={() => setAll((was) => !was)}
+          />
+          {all
+            ? rest.map((group) => (
+                <View key={group.id}>
+                  <NText
+                    variant="label"
+                    color={colors.textSecondary}
+                    accessibilityRole="header"
+                    style={styles.heading}
+                  >
+                    {group.label}
+                  </NText>
+                  {group.items.map((entry) => row(group.id, entry))}
+                </View>
+              ))
+            : null}
+        </Card>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   groups: { gap: 14 },
-  heading: { marginBottom: 6 },
-  row: {
+  rows: { paddingVertical: 8 },
+  heading: { marginTop: 14, marginBottom: 2 },
+  scan: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 14,
-    minHeight: 56,
-    paddingVertical: 6,
+    gap: 16,
+    padding: 20,
+    minHeight: 112,
+    borderRadius: radius.card,
+    overflow: "hidden",
   },
-  label: { flex: 1, fontWeight: "600" },
+  scanIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.2)",
+  },
+  words: { flex: 1, minWidth: 0, gap: 2 },
 });

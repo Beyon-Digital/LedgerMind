@@ -16,7 +16,7 @@ People arriving from QuickBooks, Xero or Zoho Books could not find things. The m
 4. **Rarely used tools live in their section** (Settings holds AI, automations and the audit log). Nothing is hidden behind a mode switch.
 5. **Standard words** replace in-house ones. The table in `.kiro/specs/standard-layout/design.md` is the source.
 6. **Missing server support is added**: status-aware document lists, bank balances and review queue, categorising a bank line, recording a paid expense, monthly cash flow, payment lists, party balances and record search. Every new write goes through the same authority map and governed AI gate as existing writes.
-7. **Web and mobile use the same sections, order and words.**
+7. **Web and mobile use the same sections, order and words.** Amended 28 December 2026 by owner direction: the app has the same sections and pages, but its bottom bar shows a name under every icon (Home, Inbox, Add, Copilot, More), More lists the sections as rows in its own order, and Home starts with one next step. See "The app's main pages" in the spec.
 
 ## Consequences
 

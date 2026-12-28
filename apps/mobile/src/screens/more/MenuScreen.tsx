@@ -1,37 +1,35 @@
-//! Menu: the workspace at the top, a search for any page, then every page in the
-//! web's sections, each area in its own colour (ADR-0017) with our own icons.
+//! More: the workspace at the top, a search for any page, then one row for each
+//! part of the business. A row opens that part's own page; the pages themselves
+//! are never all shown at once.
 
 import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import Animated, { FadeInDown } from "react-native-reanimated";
 import { financeV2Api, type Firm } from "@finops/api-client";
-import { motion, type AreaName, radius } from "@finops/design-tokens";
+import { radius } from "@finops/design-tokens";
 import {
   AreaFill,
-  AreaTile,
   Button,
   Card,
   LedgerIcon,
   NText,
   PressableScale,
   TextField,
-  haptic,
   useTheme,
 } from "@finops/ui-native";
 
+import { PlaceRow } from "../../components/place-row";
 import { ScreenShell } from "../../components/shell";
 import { signOut } from "../../lib/auth";
 import { countDeviceDrafts, forgetDeviceDrafts } from "../../lib/device-drafts";
 import { useFirms } from "../../lib/firm";
-import { MENU_SECTIONS, sectionLabel, type MobileNavItem } from "../../lib/nav";
+import { MORE_ROWS } from "../../lib/nav";
 import { workspaceKeys } from "../../lib/query";
-import { isForbidden, useInboundEmail } from "../../lib/settings";
-import { useTaxName } from "../../lib/standard-hooks";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { clearWorkspace } from "../../lib/workspace";
 import { confirmFirst } from "../sales/parts";
+import { useMenuSections } from "./sections";
 
 function WorkspaceCard(): React.JSX.Element {
   const router = useRouter();
@@ -69,76 +67,23 @@ function WorkspaceCard(): React.JSX.Element {
 
 /** Shown only to a person who belongs to an accounting firm. */
 function ClientsRow({ firms }: { firms: Firm[] }): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   // The server counts every client of the firm. Staff see only the ones they
   // are on, so for them the number would promise more than the list holds.
   const clients = firms.some((firm) => firm.firm_role === "STAFF")
-    ? null
-    : firms.reduce((sum, firm) => sum + firm.clients, 0);
+    ? undefined
+    : String(firms.reduce((sum, firm) => sum + firm.clients, 0));
   return (
-    <Card>
-      <PressableScale
-        scale="row"
-        accessibilityRole="button"
-        accessibilityLabel="Clients"
-        onPress={() => {
-          haptic.selection();
-          router.push("/firm" as never);
-        }}
-        style={styles.clients}
-      >
-        <AreaTile name="customers" area="contacts" size={44} />
-        <View style={styles.who}>
-          <NText variant="strong" color={colors.textPrimary}>
-            Clients
-          </NText>
-          <NText variant="small" color={colors.textTertiary} numberOfLines={1}>
-            {firms.map((firm) => firm.name).join(" · ")}
-          </NText>
-        </View>
-        {clients === null ? null : (
-          <NText variant="strong" color={colors.textSecondary}>
-            {String(clients)}
-          </NText>
-        )}
-        <LedgerIcon name="chevron" size={20} color={colors.textTertiary} />
-      </PressableScale>
+    <Card style={styles.rows}>
+      <PlaceRow
+        icon="customers"
+        area="contacts"
+        name="Clients"
+        about={firms.map((firm) => firm.name).join(" · ")}
+        end={clients}
+        onPress={() => router.push("/firm" as never)}
+      />
     </Card>
-  );
-}
-
-function Tile({
-  item,
-  area,
-}: {
-  item: MobileNavItem;
-  area: AreaName;
-}): React.JSX.Element {
-  const { colors } = useTheme();
-  const router = useRouter();
-  return (
-    <View style={styles.cell}>
-      <PressableScale
-        accessibilityRole="button"
-        accessibilityLabel={item.label}
-        onPress={() => {
-          haptic.selection();
-          router.push(item.route as never);
-        }}
-        style={styles.tile}
-      >
-        <AreaTile name={item.icon} area={area} />
-        <NText
-          variant="caption"
-          color={colors.textPrimary}
-          numberOfLines={2}
-          style={styles.label}
-        >
-          {item.label}
-        </NText>
-      </PressableScale>
-    </View>
   );
 }
 
@@ -146,10 +91,7 @@ export function MenuScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const taxName = useTaxName();
-  const emailIn = useInboundEmail();
-  const noEmailIn =
-    emailIn.data?.enabled === false || isForbidden(emailIn.error);
+  const sections = useMenuSections();
   const firms = useFirms();
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLowerCase();
@@ -177,23 +119,20 @@ export function MenuScreen(): React.JSX.Element {
     );
   };
 
-  const sections = MENU_SECTIONS.map((section) => {
-    const label = sectionLabel(section, taxName);
-    return {
-      id: section.id as AreaName,
-      label,
-      items: section.items.filter(
-        (entry) =>
-          (entry.id !== "email-in" || !noEmailIn) &&
-          (!wanted ||
-            entry.label.toLowerCase().includes(wanted) ||
-            label.toLowerCase().includes(wanted)),
-      ),
-    };
-  }).filter((section) => section.items.length > 0);
+  const found = wanted
+    ? sections.flatMap((section) =>
+        [...section.pages, ...section.inner]
+          .filter((page) =>
+            [page.label, page.name, section.label].some((words) =>
+              words.toLowerCase().includes(wanted),
+            ),
+          )
+          .map((page) => ({ page, area: section.id })),
+      )
+    : [];
 
   return (
-    <ScreenShell route="/menu" title="Menu">
+    <ScreenShell route="/menu" title="More">
       <WorkspaceCard />
       <TextField
         value={query}
@@ -204,33 +143,44 @@ export function MenuScreen(): React.JSX.Element {
         returnKeyType="search"
       />
       {showClients ? <ClientsRow firms={firms.data ?? []} /> : null}
-      {sections.length === 0 && !showClients ? (
+      {wanted && found.length === 0 && !showClients ? (
         <NText variant="body" color={colors.textSecondary}>
           No page by that name
         </NText>
       ) : null}
-      {sections.map((section, index) => (
-        <Animated.View
-          key={section.id}
-          entering={FadeInDown.delay(motion.stagger * 2 * index).springify()}
-        >
-          <Card>
-            <NText
-              variant="heading"
-              color={colors.textPrimary}
-              accessibilityRole="header"
-              style={styles.heading}
-            >
-              {section.label}
-            </NText>
-            <View style={styles.grid}>
-              {section.items.map((item) => (
-                <Tile key={item.id} item={item} area={section.id} />
-              ))}
-            </View>
+      {wanted ? (
+        found.length > 0 ? (
+          <Card style={styles.rows}>
+            {found.map(({ page, area }) => (
+              <PlaceRow
+                key={page.id}
+                icon={page.icon}
+                area={area}
+                name={page.name}
+                about={page.about}
+                onPress={() => router.push(page.route as never)}
+              />
+            ))}
           </Card>
-        </Animated.View>
-      ))}
+        ) : null
+      ) : (
+        <Card style={styles.rows}>
+          {MORE_ROWS.map((row) => (
+            <PlaceRow
+              key={row.id}
+              icon={row.icon}
+              area={row.id}
+              name={
+                sections.find((section) => section.id === row.id)?.label ?? ""
+              }
+              about={row.about}
+              onPress={() =>
+                router.push((row.start ?? `/menu/${row.id}`) as never)
+              }
+            />
+          ))}
+        </Card>
+      )}
       <Button
         variant="ghost"
         onPress={() => void leave()}
@@ -260,11 +210,6 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.2)",
   },
   who: { flex: 1, minWidth: 0 },
-  clients: { flexDirection: "row", alignItems: "center", gap: 12 },
-  heading: { marginBottom: 12 },
-  grid: { flexDirection: "row", flexWrap: "wrap", rowGap: 16 },
-  cell: { width: "25%", alignItems: "center" },
-  tile: { alignItems: "center", gap: 8, paddingHorizontal: 2 },
-  label: { textAlign: "center", fontWeight: "600" },
+  rows: { paddingVertical: 8 },
   signOut: { alignSelf: "center" },
 });

@@ -170,7 +170,7 @@ Do these in order. "Phone" says what to try there. A row marked **API** has no s
 | Feature | Do | You should see |
 |---|---|---|
 | Sign-in and first run | Sign in as Someone new, create a workspace | Currency and year start follow the country; you land on Home |
-| Clients | Asha: Clients | Three clients with overdue totals in their own currencies, never added together. Phone: Menu, Clients |
+| Clients | Asha: Clients | Three clients with overdue totals in their own currencies, never added together. Phone: More, Clients |
 | Staff see less | Meera: Clients | Two clients, no Harbour and Finch |
 | Firm inbox | Rohan: Clients, inbox icon | Items named by client; opening one switches workspace. Phone: same icon |
 | Team links | Asha: Clients, team icon, new link; open it as Someone new | They join in the chosen role; the link does not work twice |

@@ -39,31 +39,74 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-describe("+ New", () => {
-  it("shows the web's groups, without what the role may not do", async () => {
+/** The five rows, by name. */
+const first = () =>
+  screen.getAllByTestId(/^first-/).map((row) => row.props.accessibilityLabel);
+
+describe("Add", () => {
+  it("starts with one large action, the five most common, and the rest folded away", async () => {
+    const view = mountScreen(<NewMenu />);
+    expect(screen.getByText("Bills, receipts, bank statements")).toBeTruthy();
+    expect(first()).toEqual([
+      "Invoice",
+      "Bill",
+      "Expense",
+      "Payment received",
+      "Customer",
+    ]);
+    expect(screen.queryByText("Quote")).toBeNull();
+    fireEvent.press(screen.getByRole("button", { name: "Scan or upload" }));
+    expect(mockPush).toHaveBeenLastCalledWith("/money/documents/new");
+    await waitFor(() => expect(view.client.isFetching()).toBe(0));
+  });
+
+  it("opens everything else in place, in groups, without what the role may not do", async () => {
     mountScreen(<NewMenu />);
+    const more = screen.getByRole("button", { name: "Everything else" });
+    expect(more.props.accessibilityState).toMatchObject({ expanded: false });
+    fireEvent.press(more);
     for (const label of ["Customer", "Vendor", "Other"])
       expect(screen.getByRole("header", { name: label })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Quote" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Credit note" })).toBeTruthy();
+    for (const name of [
+      "Quote",
+      "Sales order",
+      "Credit note",
+      "Purchase order",
+      "Pay bills",
+      "Vendor",
+      "Item",
+    ])
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+    // Nothing is offered twice.
+    expect(screen.getAllByRole("button", { name: "Invoice" })).toHaveLength(1);
+    expect(screen.queryByText("Upload document")).toBeNull();
     await waitFor(() =>
       expect(screen.queryByText("Journal entry") === null).toBe(true),
     );
-    expect(screen.queryByText("Frequent")).toBeNull();
     expect((await getDeniedOperations()).has("journal.post")).toBe(true);
   });
 
-  it("closes, opens the screen and repeats it under Frequent next time", async () => {
+  it("closes, opens the screen, and gives what the person uses one of the five places next time", async () => {
     const close = jest.fn();
-    const first = mountScreen(<NewMenu onChoose={close} />);
+    const before = mountScreen(<NewMenu onChoose={close} />);
+    fireEvent.press(screen.getByRole("button", { name: "Everything else" }));
     fireEvent.press(screen.getByTestId("customer-new-quote"));
     expect(close).toHaveBeenCalled();
     expect(mockPush).toHaveBeenCalledWith("/sales/quotes/new");
     await waitFor(() => expect(AsyncStorage.setItem).toHaveBeenCalled());
-    first.unmount();
+    before.unmount();
 
     mountScreen(<NewMenu onChoose={close} />);
-    expect(await screen.findByText("Frequent")).toBeTruthy();
-    expect(screen.getByTestId("frequent-new-quote")).toBeTruthy();
+    expect(await screen.findByTestId("first-new-quote")).toBeTruthy();
+    expect(first()).toEqual([
+      "Invoice",
+      "Bill",
+      "Expense",
+      "Payment received",
+      "Quote",
+    ]);
+    // The one it replaced is still there, under Everything else.
+    fireEvent.press(screen.getByRole("button", { name: "Everything else" }));
+    expect(screen.getByTestId("customer-new-customer")).toBeTruthy();
   });
 });

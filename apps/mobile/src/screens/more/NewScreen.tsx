@@ -1,4 +1,4 @@
-//! The "+ New" sheet, opened by the bar's "+".
+//! The Add sheet, opened by the bar's "Add".
 
 import React from "react";
 import { useRouter } from "expo-router";
@@ -11,7 +11,7 @@ export function NewScreen(): React.JSX.Element {
   return (
     <ScreenShell
       route="/create"
-      title="New"
+      title="Add"
       headerAction={{
         icon: "close",
         label: "Close",

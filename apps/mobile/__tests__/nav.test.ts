@@ -2,8 +2,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  COMMON_NEW,
   DESTINATIONS,
+  INNER_PAGES,
   MENU_SECTIONS,
+  MORE_ROWS,
   NEW_GROUPS,
   activeDestination,
   navEntryFor,
@@ -28,13 +31,13 @@ const APP_ROUTES = (
   );
 
 describe("mobile nav (standard layout)", () => {
-  it("has Home, Inbox, +, Copilot and Menu in the bottom bar", () => {
+  it("has Home, Inbox, Add, Copilot and More in the bottom bar", () => {
     expect(DESTINATIONS.map((d) => d.label)).toEqual([
       "Home",
       "Inbox",
-      "New",
+      "Add",
       "Copilot",
-      "Menu",
+      "More",
     ]);
     expect(DESTINATIONS.map((d) => d.route)).toEqual([
       "/home",
@@ -94,7 +97,7 @@ describe("mobile nav (standard layout)", () => {
     ]);
   });
 
-  it("gives + New the web's groups, rows and operations", () => {
+  it("gives Add the web's groups, rows and operations", () => {
     expect(
       NEW_GROUPS.map((g) => [g.label, g.items.map((i) => i.label)]),
     ).toEqual([
@@ -104,7 +107,7 @@ describe("mobile nav (standard layout)", () => {
           "Invoice",
           "Quote",
           "Sales order",
-          "Receive payment",
+          "Payment received",
           "Credit note",
           "Customer",
         ],
@@ -121,11 +124,39 @@ describe("mobile nav (standard layout)", () => {
     for (const entry of NEW) expect(web).toContain(`"${entry.operation}"`);
   });
 
-  it("points every tab, menu page and + New action at a screen that exists", () => {
+  it("opens every section from one row of More, and says what each page is for", () => {
+    expect(MORE_ROWS.map((row) => row.id)).toEqual([
+      "sales",
+      "purchases",
+      "banking",
+      "tax",
+      "contacts",
+      "items",
+      "reports",
+      "accounting",
+      "settings",
+    ]);
+    expect(MORE_ROWS.map((row) => row.id).sort()).toEqual(
+      MENU_SECTIONS.map((section) => section.id).sort(),
+    );
+    for (const page of MENU) expect(page.about).toBeTruthy();
+    for (const entry of NEW) expect(entry.about).toBeTruthy();
+    expect(COMMON_NEW.every((id) => NEW.some((entry) => entry.id === id))).toBe(
+      true,
+    );
+  });
+
+  it("points every tab, page and Add action at a screen that exists", () => {
     const patterns = APP_ROUTES.map(
       (route) => new RegExp(`^${route.replace(/\[[^\]]+\]/g, "[^/]+")}$`),
     );
-    const missing = [...DESTINATIONS, ...MENU, ...NEW]
+    const missing = [
+      ...DESTINATIONS,
+      ...MENU,
+      ...NEW,
+      ...Object.values(INNER_PAGES).flat(),
+      ...MORE_ROWS.map((row) => ({ route: row.start ?? `/menu/${row.id}` })),
+    ]
       .map((i) => i.route.split("?")[0]!)
       .filter((route) => !patterns.some((pattern) => pattern.test(route)));
     expect(missing).toEqual([]);
@@ -146,6 +177,7 @@ describe("mobile nav (standard layout)", () => {
     expect(activeDestination("/money/incoming")).toBe("menu");
     expect(activeDestination("/banking")).toBe("menu");
     expect(activeDestination("/settings")).toBe("menu");
+    expect(activeDestination("/menu/sales")).toBe("menu");
     expect(activeDestination("/nope")).toBe("");
   });
 

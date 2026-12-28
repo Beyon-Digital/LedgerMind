@@ -114,7 +114,7 @@ export function ChatSkeleton({ label }: { label: string }): React.JSX.Element {
   );
 }
 
-/** Home as it opens: title, four tiles and a card, in Home's own places. */
+/** Home as it opens: title, the next step, four tiles, in Home's own places. */
 export function HomeSkeleton({
   label,
   title,
@@ -142,6 +142,7 @@ export function HomeSkeleton({
           <Skeleton width={110} height={30} radius="sm" />
         )}
       </View>
+      <Skeleton height={162} radius="card" />
       <View style={styles.grid}>
         {[0, 1, 2, 3].map((tile) => (
           <View key={tile} style={styles.cell}>

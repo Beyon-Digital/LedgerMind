@@ -1,13 +1,14 @@
-//! "Frequent" in "+ New" (requirement 1.3): the three things this person starts
-//! most in this workspace. Only counts are kept, on the device.
+//! What Add offers first (requirement 1.3): the five most people need, with this
+//! person's own habits in this workspace taking their places. Only counts are
+//! kept, on the device.
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-import { NEW_GROUPS, type NewItem } from "./nav";
+import { COMMON_NEW, type NewItem } from "./nav";
 
 export type NewUsage = Record<string, number>;
 
-const FREQUENT = 3;
+const FIRST = 5;
 const key = (tenant: string) => `ledgermind.new_usage.${tenant}`;
 
 export async function readNewUsage(tenant: string): Promise<NewUsage> {
@@ -26,17 +27,26 @@ export async function countNewUse(tenant: string, id: string): Promise<void> {
   try {
     await AsyncStorage.setItem(key(tenant), JSON.stringify(usage));
   } catch {
-    // Frequent is a convenience: losing a count changes nothing else.
+    // The order is a convenience: losing a count changes nothing else.
   }
 }
 
-/** Most used first; ties keep the menu's order. Unused entries never show. */
-export function frequentNew(
+/** The rows shown before "Everything else", never more than five: what the
+ * person uses replaces the usual row they use least. The usual ones keep their
+ * order, so a row is where it was last time. */
+export function firstNew(
   usage: NewUsage,
-  items: readonly NewItem[] = NEW_GROUPS.flatMap((group) => group.items),
+  offered: readonly NewItem[],
 ): NewItem[] {
-  return items
+  const usual = COMMON_NEW.flatMap(
+    (id) => offered.find((entry) => entry.id === id) ?? [],
+  );
+  const used = offered
     .filter((entry) => (usage[entry.id] ?? 0) > 0)
-    .sort((a, b) => (usage[b.id] ?? 0) - (usage[a.id] ?? 0))
-    .slice(0, FREQUENT);
+    .sort((a, b) => (usage[b.id] ?? 0) - (usage[a.id] ?? 0));
+  const first = new Set([...new Set([...used, ...usual])].slice(0, FIRST));
+  return [
+    ...usual.filter((entry) => first.has(entry)),
+    ...used.filter((entry) => first.has(entry) && !usual.includes(entry)),
+  ];
 }

@@ -16,6 +16,7 @@ import {
   Card,
   IconChip,
   NText,
+  SectionTitle,
   useTheme,
   Beside,
 } from "@finops/ui-native";
@@ -35,8 +36,8 @@ const PLACES: Record<SetupHrefKind, { icon: IconName; route: string | null }> =
   };
 
 /** The open steps, none while they are read or when they cannot be: a list of
- * work never waits on a checklist. */
-export function useSetupNeeds(): SetupNeed[] {
+ * work never waits on a checklist. Only "all caught up" does. */
+export function useSetupNeeds(): { items: SetupNeed[]; loading: boolean } {
   const tenant = useActiveTenant();
   const checklist = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "setup", "checklist"],
@@ -46,7 +47,10 @@ export function useSetupNeeds(): SetupNeed[] {
     gcTime: stale.feed,
     queryFn: ({ signal }) => onboardingApi.checklist({ signal }),
   });
-  return checklist.data?.needs_you ?? [];
+  return {
+    items: checklist.data?.needs_you ?? [],
+    loading: checklist.isLoading,
+  };
 }
 
 export function SetupNeeds({
@@ -59,6 +63,7 @@ export function SetupNeeds({
   if (needs.length === 0) return null;
   return (
     <View style={{ gap: 10 }}>
+      <SectionTitle icon="settings" title="Finish setting up" />
       {needs.map((need) => {
         const place = PLACES[need.open.href_kind];
         const route = place?.route;
