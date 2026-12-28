@@ -17,6 +17,7 @@ import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { RecordSkeleton } from "../../components/skeletons";
 import { CLAIM_WORDS } from "../../lib/changes";
 import { expenseCategoryIcon } from "../../lib/row-icons";
 import { ClaimActions } from "./ClaimActions";
@@ -92,9 +93,13 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
   if (!claim.data) {
     return (
       <ScreenShell route="/tools/expense" title="Expense submitted">
-        <NText variant="body" color={colors.textSecondary}>
-          {claim.isLoading ? "Loading…" : "Claim not found."}
-        </NText>
+        {claim.isLoading ? (
+          <RecordSkeleton label="Loading the claim" />
+        ) : (
+          <NText variant="body" color={colors.textSecondary}>
+            Claim not found.
+          </NText>
+        )}
       </ScreenShell>
     );
   }

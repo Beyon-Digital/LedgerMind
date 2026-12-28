@@ -52,6 +52,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
 import { billRefusalNotice } from "../money/lineTaxView";
 import { FieldPicker } from "../money/shared";
 import { useIndia } from "../../lib/india-tax";
@@ -550,12 +551,11 @@ function DocumentReviewBody({
       <CardShell
         icon="document"
         title="Document"
-        subtitle={
-          object.data
-            ? object.data.document_type.replace(/_/g, " ")
-            : "Loading…"
-        }
+        subtitle={object.data?.document_type.replace(/_/g, " ")}
       >
+        {object.isLoading ? (
+          <RowsSkeleton label="Loading the document" rows={2} />
+        ) : null}
         {object.data ? (
           <>
             {[

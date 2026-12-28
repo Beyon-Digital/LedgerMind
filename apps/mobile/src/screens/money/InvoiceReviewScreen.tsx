@@ -259,7 +259,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
             title="Lines"
             subtitle={
               linesQuery.isLoading
-                ? "Loading…"
+                ? undefined
                 : hasTotals
                   ? "Stored amounts"
                   : "Amounts are calculated and stored when the draft saves"

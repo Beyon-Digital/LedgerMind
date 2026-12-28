@@ -28,6 +28,7 @@ import {
   NIcon,
   NText,
   SearchField,
+  Skeleton,
   Spinner,
 } from "./atoms";
 import { EmptyState, ErrorState, IconChip, RowSkeleton } from "./molecules";
@@ -464,7 +465,16 @@ export function FinancialReport({
   return (
     <CardShell title={title} subtitle={subtitle} icon={icon}>
       {loading ? (
-        <Spinner />
+        <View
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={`Loading ${title}`}
+          style={{ gap: 14, paddingVertical: 6 }}
+        >
+          {(["70%", "55%", "64%", "48%", "60%"] as const).map((width) => (
+            <Skeleton key={width} height={12} width={width} />
+          ))}
+        </View>
       ) : (
         <View>
           {large ? null : (

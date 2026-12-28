@@ -21,6 +21,7 @@ import {
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { RecordSkeleton } from "../../components/skeletons";
 
 const RUN_STATUS_TONES: Record<
   string,
@@ -97,9 +98,13 @@ export function EvidenceDetailScreen(): React.JSX.Element {
   if (!object.data) {
     return (
       <ScreenShell route="/money/evidence" title="Documents">
-        <NText variant="body" color={colors.textSecondary}>
-          {object.isLoading ? "Loading…" : "Object not found."}
-        </NText>
+        {object.isLoading ? (
+          <RecordSkeleton label="Loading the document" />
+        ) : (
+          <NText variant="body" color={colors.textSecondary}>
+            Object not found.
+          </NText>
+        )}
       </ScreenShell>
     );
   }

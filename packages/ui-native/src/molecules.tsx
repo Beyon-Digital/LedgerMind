@@ -566,7 +566,8 @@ export function ListRow({
           </View>
         ) : null}
       </View>
-      {trailing || large ? null : badge}
+      {/* In a box of its own, or the badge holds to the top of the row. */}
+      {trailing || large || !badge ? null : <View>{badge}</View>}
       {trailing && !large ? (
         <View style={styles.trailing}>
           {amount ? (

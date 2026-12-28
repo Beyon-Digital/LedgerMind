@@ -26,7 +26,6 @@ import {
   Notice,
   NText,
   Skeleton,
-  Spinner,
   Step,
   useTheme,
   type BadgeTone,
@@ -61,6 +60,7 @@ import { workspaceKeys } from "../../lib/query";
 import { recoveryRoute } from "../../lib/settings";
 import { queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
 import { ChecklistSetup, PeriodsCard } from "./CloseSetup";
 
 const VERDICT_TONE: Record<string, BadgeTone> = {
@@ -533,19 +533,7 @@ export function CloseScreen(): React.JSX.Element {
             </View>
           </>
         ) : (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-              marginTop: 24,
-            }}
-          >
-            <Spinner />
-            <NText variant="body" color={colors.textSecondary}>
-              Running a fresh close preview…
-            </NText>
-          </View>
+          <RowsSkeleton label="Running a fresh close preview" rows={5} />
         )}
       </ScreenShell>
     );
@@ -662,21 +650,11 @@ export function CloseScreen(): React.JSX.Element {
               />
             ))}
         {!evaluation && (busy === "evaluate" || !checks.data) ? (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-              paddingVertical: 10,
-            }}
-          >
-            <Spinner />
-            <NText variant="body" color={colors.textSecondary}>
-              {checks.data
-                ? "Running the close checks…"
-                : "Loading the checklist…"}
-            </NText>
-          </View>
+          <RowsSkeleton
+            label={
+              checks.data ? "Running the close checks" : "Loading the checklist"
+            }
+          />
         ) : null}
       </CardShell>
 

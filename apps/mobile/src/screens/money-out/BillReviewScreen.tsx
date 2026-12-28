@@ -34,6 +34,7 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
 import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
+import { RecordSkeleton } from "../../components/skeletons";
 import { matchRefusal } from "../../lib/bill-match";
 import { BillMatchCard, useBillMatch } from "./BillMatch";
 import { useIndia, useIssuedCharges } from "../../lib/india-tax";
@@ -158,9 +159,13 @@ export function BillReviewScreen(): React.JSX.Element {
   if (!bill) {
     return (
       <ScreenShell route="/money/bills" title="Review a bill">
-        <NText variant="body" color={colors.textSecondary}>
-          {detail.isLoading ? "Loading…" : "Bill not found."}
-        </NText>
+        {detail.isLoading ? (
+          <RecordSkeleton label="Loading the bill" />
+        ) : (
+          <NText variant="body" color={colors.textSecondary}>
+            Bill not found.
+          </NText>
+        )}
       </ScreenShell>
     );
   }

@@ -9,7 +9,7 @@
 import React, { useEffect, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import { Button, ErrorState, Spinner, useTheme } from "@finops/ui-native";
+import { Button, ErrorState, useTheme } from "@finops/ui-native";
 
 import { accountingApi } from "../lib/api";
 import { signOut } from "../lib/auth";
@@ -21,6 +21,7 @@ import {
   onWorkspaceChange,
   resolveActiveWorkspace,
 } from "../lib/workspace";
+import { HomeSkeleton } from "./skeletons";
 
 /** How long the list may take. A server that cannot be reached does not refuse:
  * the phone waits a minute or more for each try, with nothing to show. */
@@ -98,6 +99,9 @@ export function WorkspaceGate({
   const noMemberships = data !== undefined && data.tenant_mappings.length === 0;
   if (workspace !== null || noMemberships) return <>{children}</>;
 
+  if (!tenants.isError || tenants.isFetching)
+    return <HomeSkeleton label="Opening your workspace" />;
+
   return (
     <View
       style={{
@@ -106,30 +110,18 @@ export function WorkspaceGate({
         backgroundColor: colors.bgBase,
       }}
     >
-      {tenants.isError && !tenants.isFetching ? (
-        <>
-          <ErrorState
-            title="Couldn’t open your workspace"
-            body={queryError(tenants.error)}
-            onRetry={() => void tenants.refetch()}
-          />
-          <Button
-            variant="ghost"
-            style={{ alignSelf: "center" }}
-            onPress={() => void signOut()}
-          >
-            Sign out
-          </Button>
-        </>
-      ) : (
-        <View
-          accessible
-          accessibilityRole="progressbar"
-          accessibilityLabel="Opening your workspace"
-        >
-          <Spinner size="large" />
-        </View>
-      )}
+      <ErrorState
+        title="Couldn’t open your workspace"
+        body={queryError(tenants.error)}
+        onRetry={() => void tenants.refetch()}
+      />
+      <Button
+        variant="ghost"
+        style={{ alignSelf: "center" }}
+        onPress={() => void signOut()}
+      >
+        Sign out
+      </Button>
     </View>
   );
 }

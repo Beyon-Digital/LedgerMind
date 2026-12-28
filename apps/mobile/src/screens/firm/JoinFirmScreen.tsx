@@ -21,12 +21,12 @@ import {
   FormField,
   NText,
   Notice,
-  Spinner,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
+import { ResultSkeleton } from "../../components/skeletons";
 import { firmKeys } from "../../lib/firm";
 import { inviteToken } from "../../lib/settings";
 
@@ -142,12 +142,7 @@ export function JoinFirmScreen(): React.JSX.Element {
           </Button>
         </View>
       ) : state.kind === "loading" ? (
-        <View style={{ gap: 12, alignItems: "center", paddingVertical: 32 }}>
-          <Spinner />
-          <NText variant="body" color={colors.textSecondary}>
-            Checking your link…
-          </NText>
-        </View>
+        <ResultSkeleton label="Checking your link" />
       ) : state.kind === "joined" ? (
         <CompletionHero
           title={`You’ve joined ${state.firm.name}`}

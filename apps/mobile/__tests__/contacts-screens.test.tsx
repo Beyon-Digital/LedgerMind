@@ -203,7 +203,7 @@ describe("a contact record", () => {
     expect(mockPush).toHaveBeenLastCalledWith("/money/invoices/h1");
 
     fireEvent.press(screen.getByText("Details"));
-    expect(screen.getByText("ap@zed.test")).toBeTruthy();
+    expect(await screen.findByText("ap@zed.test")).toBeTruthy();
     expect(screen.getByText("No addresses yet.")).toBeTruthy();
     await screen.findByText("No bank details yet.");
   });
@@ -212,7 +212,7 @@ describe("a contact record", () => {
     const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
     mountScreen(<ContactRecordScreen />);
     fireEvent.press(await screen.findByText("Details"));
-    fireEvent.press(screen.getByText("ap@zed.test"));
+    fireEvent.press(await screen.findByText("ap@zed.test"));
     fireEvent.press(screen.getByText("Remove"));
     expect(command).not.toHaveBeenCalled();
     alert.mock.calls[0]![2]![1]!.onPress!();
