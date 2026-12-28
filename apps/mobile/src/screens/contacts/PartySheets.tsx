@@ -1,22 +1,26 @@
 //! The editors of one contact's record: details, email and phone, addresses,
 //! tax numbers, bank details and merging a duplicate. Each change is gated by
 //! the record's `row_version`; an existing line is changed in place by id.
+//! Each sheet shows at most five fields: what is seldom filled in is under More.
 
 import React, { useState } from "react";
 import { Alert, View } from "react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { GST_STATES } from "@finops/api-client";
 import {
   Button,
-  Choice,
   FormField,
   Kv,
   NativeHost,
   NativeSwitch,
+  Notice,
   NText,
 } from "@finops/ui-native";
 
+import { Disclosure } from "../../components/disclosure";
 import { SearchPicker } from "../../components/search-picker";
 import { Sheet } from "../../components/sheet";
+import { Choices } from "../../components/wizard";
 import { attemptKey } from "../../lib/attempt-key";
 import {
   accountNumberError,
@@ -86,6 +90,51 @@ export function usePartyWrite(party: PartyRecord, done?: () => void) {
 
 const failure = (error: unknown) => (error ? partyRefusal(error) : null);
 
+/** The sheet all of these are: the fields, then what went wrong and one full
+ * width button, which stay in sight while the fields scroll. */
+function EditSheet({
+  title,
+  confirm,
+  onConfirm,
+  pending,
+  error,
+  aside,
+  onClose,
+  children,
+}: {
+  title: string;
+  confirm: string;
+  /** Left out when this person may not make the change. */
+  onConfirm?: () => void;
+  pending: boolean;
+  error: string | null;
+  /** A second, quieter action under the button. */
+  aside?: React.ReactNode;
+  onClose: () => void;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <Sheet
+      open
+      title={title}
+      onClose={onClose}
+      footer={
+        <View style={{ flex: 1, gap: 10 }}>
+          {error ? <Notice tone="danger">{error}</Notice> : null}
+          {onConfirm ? (
+            <Button block loading={pending} onPress={onConfirm}>
+              {confirm}
+            </Button>
+          ) : null}
+          {aside}
+        </View>
+      }
+    >
+      {children}
+    </Sheet>
+  );
+}
+
 function Toggle({
   label,
   value,
@@ -114,8 +163,8 @@ function RemoveButton({
 }): React.JSX.Element {
   return (
     <Button
-      variant="danger"
-      style={{ marginTop: 10 }}
+      block
+      variant="ghost"
       onPress={() =>
         Alert.alert(title, `${what} is removed from this record.`, [
           { text: "Cancel", style: "cancel" },
@@ -152,12 +201,14 @@ export function DetailsSheet({
   const [label, setLabel] = useState("");
   const [days, setDays] = useState("30");
   const [submitted, setSubmitted] = useState(false);
+  // Counts the times a mistake was found under More: each one opens it.
+  const [unfold, setUnfold] = useState(0);
   const errors = {
     name: name.trim() ? null : "Enter a name.",
     roles: roles.length ? null : "Choose at least one role.",
     limit: creditLimitError(limit),
     code: creating ? termsCodeError(code) : null,
-    label: creating && !label.trim() ? "Enter a label." : null,
+    label: creating && !label.trim() ? "Enter a name for the terms." : null,
     days:
       creating && !/^\d{1,3}$/.test(days.trim())
         ? "Enter a whole number of days, 0 or more."
@@ -178,6 +229,7 @@ export function DetailsSheet({
   const submit = async () => {
     setSubmitted(true);
     update.reset();
+    if (errors.limit) setUnfold((n) => n + 1);
     if (Object.values(errors).some(Boolean)) return;
     let chosen = termsId;
     if (creating) {
@@ -219,18 +271,13 @@ export function DetailsSheet({
   };
 
   return (
-    <Sheet
-      open
+    <EditSheet
       title="Edit details"
+      confirm="Save"
+      onConfirm={() => void submit()}
+      pending={update.isPending || newTerms.isPending}
+      error={failure(newTerms.error ?? update.error)}
       onClose={onClose}
-      footer={
-        <Button
-          loading={update.isPending || newTerms.isPending}
-          onPress={() => void submit()}
-        >
-          Save
-        </Button>
-      }
     >
       <Field
         label="Name"
@@ -257,19 +304,20 @@ export function DetailsSheet({
       {creating ? (
         <View>
           <Field
+            label="Name of the terms"
+            value={label}
+            onChangeText={setLabel}
+            maxLength={127}
+            placeholder="Net 30"
+            error={show(errors.label)}
+          />
+          <Field
             label="Code"
             value={code}
             onChangeText={setCode}
             autoCapitalize="characters"
             maxLength={31}
             error={show(errors.code)}
-          />
-          <Field
-            label="Label"
-            value={label}
-            onChangeText={setLabel}
-            maxLength={127}
-            error={show(errors.label)}
           />
           <Field
             label="Days until due"
@@ -302,37 +350,38 @@ export function DetailsSheet({
       >
         {creating ? "Choose existing terms" : "New payment terms"}
       </Button>
-      <FormField label="Tax treatment">
-        <SearchPicker
-          label="Tax treatment"
-          value={treatment}
-          placeholder="Not set"
-          clearLabel="Not set"
-          options={[...TAX_TREATMENTS]}
-          onChange={setTreatment}
+      <Disclosure key={unfold} label="More" defaultOpen={unfold > 0}>
+        <Field
+          label="Credit limit"
+          value={limit}
+          onChangeText={setLimit}
+          keyboardType="decimal-pad"
+          placeholder="No limit"
+          error={show(errors.limit)}
         />
-      </FormField>
-      <FormField label="Default currency">
-        <SearchPicker
-          label="Default currency"
-          value={currency}
-          placeholder="Workspace currency"
-          clearLabel="Workspace currency"
-          options={currencyOptions(currency)}
-          onChange={setCurrency}
-        />
-      </FormField>
-      <Field
-        label="Credit limit"
-        value={limit}
-        onChangeText={setLimit}
-        keyboardType="decimal-pad"
-        placeholder="No limit"
-        error={show(errors.limit)}
-      />
-      <Field label="Notes" value={notes} onChangeText={setNotes} multiline />
-      <InlineError message={failure(newTerms.error ?? update.error)} />
-    </Sheet>
+        <FormField label="Tax treatment">
+          <SearchPicker
+            label="Tax treatment"
+            value={treatment}
+            placeholder="Not set"
+            clearLabel="Not set"
+            options={[...TAX_TREATMENTS]}
+            onChange={setTreatment}
+          />
+        </FormField>
+        <FormField label="Default currency">
+          <SearchPicker
+            label="Default currency"
+            value={currency}
+            placeholder="Workspace currency"
+            clearLabel="Workspace currency"
+            options={currencyOptions(currency)}
+            onChange={setCurrency}
+          />
+        </FormField>
+        <Field label="Notes" value={notes} onChangeText={setNotes} multiline />
+      </Disclosure>
+    </EditSheet>
   );
 }
 
@@ -359,32 +408,38 @@ export function ChannelSheet({
   const problem = email ? emailError(value) : phoneError(value);
 
   return (
-    <Sheet
-      open
+    <EditSheet
       title={channel ? `Edit ${noun}` : `Add ${email ? "an" : "a"} ${noun}`}
-      onClose={onClose}
-      footer={
-        <Button
-          loading={update.isPending}
-          onPress={() => {
-            setSubmitted(true);
-            if (problem) return;
-            update.mutate({
-              channels: [
-                {
-                  ...(channel ? { channel_id: channel.channel_id } : {}),
-                  channel_key: key,
-                  channel: kind,
-                  channel_value: value.trim(),
-                  is_primary: primary,
-                },
-              ],
-            });
-          }}
-        >
-          {channel ? "Save" : "Add"}
-        </Button>
+      confirm={channel ? "Save" : "Add"}
+      onConfirm={() => {
+        setSubmitted(true);
+        if (problem) return;
+        update.mutate({
+          channels: [
+            {
+              ...(channel ? { channel_id: channel.channel_id } : {}),
+              channel_key: key,
+              channel: kind,
+              channel_value: value.trim(),
+              is_primary: primary,
+            },
+          ],
+        });
+      }}
+      pending={update.isPending}
+      error={failure(update.error)}
+      aside={
+        channel ? (
+          <RemoveButton
+            title={`Remove ${noun}?`}
+            what={channel.channel_value}
+            onConfirm={() =>
+              update.mutate({ remove_channel_ids: [channel.channel_id] })
+            }
+          />
+        ) : null
       }
+      onClose={onClose}
     >
       <Field
         label={email ? "Email address" : "Phone number"}
@@ -401,19 +456,14 @@ export function ChannelSheet({
         value={primary}
         onChange={setPrimary}
       />
-      <InlineError message={failure(update.error)} />
-      {channel ? (
-        <RemoveButton
-          title={`Remove ${noun}?`}
-          what={channel.channel_value}
-          onConfirm={() =>
-            update.mutate({ remove_channel_ids: [channel.channel_id] })
-          }
-        />
-      ) : null}
-    </Sheet>
+    </EditSheet>
   );
 }
+
+/** Kept by name: the server reads the GST state from it. */
+const STATES = GST_STATES.filter(({ code }) => code !== "99").map(
+  ({ name }) => ({ value: name, label: name }),
+);
 
 export function AddressSheet({
   party,
@@ -448,38 +498,50 @@ export function AddressSheet({
     ? [...COUNTRIES]
     : [{ value: country, label: country }, ...COUNTRIES];
 
+  const inIndia = country === "IN";
+  // A state written another way ("MH") stays as it was written.
+  const states = STATES.some((state) => state.value === region)
+    ? STATES
+    : [...(region ? [{ value: region, label: region }] : []), ...STATES];
+
   return (
-    <Sheet
-      open
+    <EditSheet
       title={address ? "Edit address" : "Add an address"}
-      onClose={onClose}
-      footer={
-        <Button
-          loading={update.isPending}
-          onPress={() => {
-            setSubmitted(true);
-            if (problem) return;
-            update.mutate({
-              addresses: [
-                {
-                  ...(address ? { address_id: address.address_id } : {}),
-                  address_key: key,
-                  address_kind: kind,
-                  line1: line1.trim(),
-                  line2: clean(line2),
-                  city: clean(city),
-                  region: clean(region),
-                  postal_code: clean(postal),
-                  country_code: country,
-                  is_primary: primary,
-                },
-              ],
-            });
-          }}
-        >
-          {address ? "Save" : "Add address"}
-        </Button>
+      confirm={address ? "Save" : "Add address"}
+      onConfirm={() => {
+        setSubmitted(true);
+        if (problem) return;
+        update.mutate({
+          addresses: [
+            {
+              ...(address ? { address_id: address.address_id } : {}),
+              address_key: key,
+              address_kind: kind,
+              line1: line1.trim(),
+              line2: clean(line2),
+              city: clean(city),
+              region: clean(region),
+              postal_code: clean(postal),
+              country_code: country,
+              is_primary: primary,
+            },
+          ],
+        });
+      }}
+      pending={update.isPending}
+      error={failure(update.error)}
+      aside={
+        address ? (
+          <RemoveButton
+            title="Remove this address?"
+            what={address.line1}
+            onConfirm={() =>
+              update.mutate({ remove_address_ids: [address.address_id] })
+            }
+          />
+        ) : null
       }
+      onClose={onClose}
     >
       <FormField label="Kind">
         <SearchPicker
@@ -497,54 +559,67 @@ export function AddressSheet({
         maxLength={255}
         error={submitted ? problem : null}
       />
-      <Field
-        label="Address line 2"
-        value={line2}
-        onChangeText={setLine2}
-        maxLength={255}
-      />
       <Field label="City" value={city} onChangeText={setCity} maxLength={127} />
+      {inIndia ? (
+        <FormField label="State">
+          <SearchPicker
+            label="State"
+            value={region}
+            placeholder="Choose a state"
+            clearLabel="Not set"
+            options={states}
+            onChange={setRegion}
+          />
+        </FormField>
+      ) : (
+        <Field
+          label="State or region"
+          value={region}
+          onChangeText={setRegion}
+          maxLength={127}
+        />
+      )}
       <Field
-        label="State or region"
-        value={region}
-        onChangeText={setRegion}
-        maxLength={127}
-      />
-      <Field
-        label="Postal code"
+        label={inIndia ? "PIN code" : "Postal code"}
         value={postal}
         onChangeText={setPostal}
         maxLength={31}
       />
-      <FormField label="Country">
-        <SearchPicker
-          label="Country"
-          value={country}
-          placeholder="Country"
-          options={countries}
-          onChange={setCountry}
+      <Disclosure
+        label="More"
+        defaultOpen={Boolean(address?.line2) || country !== defaultCountry}
+      >
+        <Field
+          label="Address line 2"
+          value={line2}
+          onChangeText={setLine2}
+          maxLength={255}
         />
-      </FormField>
-      <Toggle
-        label={
-          kind === "OTHER"
-            ? "Primary address"
-            : `Primary ${kindWord?.toLowerCase()} address`
-        }
-        value={primary}
-        onChange={setPrimary}
-      />
-      <InlineError message={failure(update.error)} />
-      {address ? (
-        <RemoveButton
-          title="Remove this address?"
-          what={address.line1}
-          onConfirm={() =>
-            update.mutate({ remove_address_ids: [address.address_id] })
+        <FormField label="Country">
+          <SearchPicker
+            label="Country"
+            value={country}
+            placeholder="Country"
+            options={countries}
+            onChange={(next) => {
+              // An Indian state is not one of another country's.
+              if (next !== "IN" && STATES.some((s) => s.value === region))
+                setRegion("");
+              setCountry(next);
+            }}
+          />
+        </FormField>
+        <Toggle
+          label={
+            kind === "OTHER"
+              ? "Primary address"
+              : `Primary ${kindWord?.toLowerCase()} address`
           }
+          value={primary}
+          onChange={setPrimary}
         />
-      ) : null}
-    </Sheet>
+      </Disclosure>
+    </EditSheet>
   );
 }
 
@@ -588,14 +663,17 @@ export function TaxNumberSheet({
   };
 
   return (
-    <Sheet
-      open
+    <EditSheet
       title={identity ? "Edit tax number" : "Add a tax number"}
-      onClose={onClose}
-      footer={
+      confirm={identity ? "Save" : "Add"}
+      onConfirm={() => submit(false)}
+      pending={update.isPending}
+      error={failure(update.error)}
+      aside={
         <>
           {duplicate ? (
             <Button
+              block
               variant="secondary"
               loading={update.isPending}
               onPress={() => submit(true)}
@@ -603,16 +681,35 @@ export function TaxNumberSheet({
               Save anyway
             </Button>
           ) : null}
-          <Button loading={update.isPending} onPress={() => submit(false)}>
-            {identity ? "Save" : "Add"}
-          </Button>
+          {identity ? (
+            <RemoveButton
+              title="Remove this tax number?"
+              what={identity.identity_value}
+              onConfirm={() =>
+                update.mutate({
+                  remove_tax_identities: [
+                    {
+                      jurisdiction: identity.jurisdiction,
+                      identity_type: identity.identity_type,
+                    },
+                  ],
+                })
+              }
+            />
+          ) : null}
         </>
       }
+      onClose={onClose}
     >
       {identity ? (
         <>
           <Kv label="Country" value={countryLabel(country)} />
-          <Kv label="Type" value={type} />
+          <Kv
+            label="Type"
+            value={
+              TAX_IDENTITY_TYPES.find((t) => t.value === type)?.label ?? type
+            }
+          />
         </>
       ) : (
         <>
@@ -646,24 +743,7 @@ export function TaxNumberSheet({
         maxLength={63}
         error={submitted ? problem : null}
       />
-      <InlineError message={failure(update.error)} />
-      {identity ? (
-        <RemoveButton
-          title="Remove this tax number?"
-          what={identity.identity_value}
-          onConfirm={() =>
-            update.mutate({
-              remove_tax_identities: [
-                {
-                  jurisdiction: identity.jurisdiction,
-                  identity_type: identity.identity_type,
-                },
-              ],
-            })
-          }
-        />
-      ) : null}
-    </Sheet>
+    </EditSheet>
   );
 }
 
@@ -684,6 +764,8 @@ export function BankSheet({
   const [number, setNumber] = useState("");
   const [routing, setRouting] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  // Counts the times a mistake was found under More: each one opens it.
+  const [unfold, setUnfold] = useState(0);
   const [stored, setStored] = useState<{
     secret_ref: string;
     account_display: string;
@@ -748,45 +830,18 @@ export function BankSheet({
         : partyRefusal(save.error);
 
   return (
-    <Sheet
-      open
+    <EditSheet
       title="Add bank details"
+      confirm="Save payee"
+      onConfirm={() => {
+        setSubmitted(true);
+        if (errors.label) setUnfold((n) => n + 1);
+        if (!errors.label && !errors.number && !errors.routing) save.mutate();
+      }}
+      pending={save.isPending}
+      error={error}
       onClose={onClose}
-      footer={
-        <Button
-          loading={save.isPending}
-          onPress={() => {
-            setSubmitted(true);
-            if (!errors.label && !errors.number && !errors.routing)
-              save.mutate();
-          }}
-        >
-          Save payee
-        </Button>
-      }
     >
-      <Field
-        label="Label"
-        value={label}
-        onChangeText={setLabel}
-        error={show(errors.label)}
-      />
-      <FormField label="Currency">
-        <SearchPicker
-          label="Currency"
-          value={currency}
-          placeholder="Currency"
-          options={currencyOptions(currency)}
-          onChange={setCurrency}
-        />
-      </FormField>
-      <Field
-        label="Account holder"
-        hint="Optional"
-        value={holder}
-        onChangeText={sealed(setHolder)}
-        maxLength={120}
-      />
       {stored ? (
         <Kv label="Account number" value={stored.account_display} />
       ) : (
@@ -803,15 +858,38 @@ export function BankSheet({
       )}
       <Field
         label="Routing code"
-        hint="Optional"
         value={routing}
         onChangeText={sealed(setRouting)}
         autoCapitalize="characters"
         autoCorrect={false}
+        placeholder={currency === "INR" ? "IFSC, optional" : "Optional"}
         error={show(errors.routing)}
       />
-      <InlineError message={error} />
-    </Sheet>
+      <Field
+        label="Account holder"
+        value={holder}
+        onChangeText={sealed(setHolder)}
+        maxLength={120}
+        placeholder="Optional"
+      />
+      <FormField label="Currency">
+        <SearchPicker
+          label="Currency"
+          value={currency}
+          placeholder="Currency"
+          options={currencyOptions(currency)}
+          onChange={setCurrency}
+        />
+      </FormField>
+      <Disclosure key={unfold} label="More" defaultOpen={unfold > 0}>
+        <Field
+          label="Label"
+          value={label}
+          onChangeText={setLabel}
+          error={show(errors.label)}
+        />
+      </Disclosure>
+    </EditSheet>
   );
 }
 
@@ -847,34 +925,29 @@ export function MergeSheet({
   });
 
   return (
-    <Sheet
-      open
+    <EditSheet
       title="Merge records"
-      onClose={onClose}
-      footer={
-        can("commercial.party.merge") ? (
-          <Button loading={merge.isPending} onPress={() => merge.mutate()}>
-            Merge
-          </Button>
-        ) : undefined
+      confirm="Merge"
+      onConfirm={
+        can("commercial.party.merge") ? () => merge.mutate() : undefined
       }
+      pending={merge.isPending}
+      error={failure(merge.error)}
+      onClose={onClose}
     >
       <FormField label="Keep">
-        <Choice
-          title={party.display_name}
-          selected={keepThis}
-          onPress={() => setKeepThis(true)}
-        />
-        <Choice
-          title={other.display_name}
-          selected={!keepThis}
-          onPress={() => setKeepThis(false)}
+        <Choices
+          options={[
+            { value: "this", label: party.display_name },
+            { value: "other", label: other.display_name },
+          ]}
+          value={keepThis ? "this" : "other"}
+          onChange={(choice) => setKeepThis(choice === "this")}
         />
       </FormField>
       <NText variant="small" color="secondary">
         {`${gone.display_name} becomes inactive and merges into ${kept.display_name}.`}
       </NText>
-      <InlineError message={failure(merge.error)} />
-    </Sheet>
+    </EditSheet>
   );
 }

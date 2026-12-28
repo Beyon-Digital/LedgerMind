@@ -86,10 +86,12 @@ const page = (items: unknown[]) => ({ items, next_cursor: null });
 
 let reads: Record<string, unknown> = {};
 let denied: string[] = [];
+let country = "IN";
 const command = jest.fn();
 
 beforeEach(() => {
   denied = [];
+  country = "IN";
   reads = {
     "commercial/list_catalog_items": page([item]),
     "inventory/list_items": page([]),
@@ -121,7 +123,7 @@ beforeEach(() => {
   };
   jest.mocked(requestJson).mockImplementation(async (path: string) => {
     if (path.startsWith("/api/v1/preferences"))
-      return { base_currency: "INR", country: "IN" } as never;
+      return { base_currency: "INR", country } as never;
     const name = path.split("?")[0]!.replace("/api/v2/finance/reads/", "");
     if (!(name in reads)) throw new Error(`no fixture for ${name}`);
     return { ok: true, data: reads[name] } as never;
@@ -186,17 +188,30 @@ describe("Items", () => {
 });
 
 describe("the item editor", () => {
+  const next = async (title: string) => {
+    fireEvent.press(await screen.findByText("Continue"));
+    await screen.findByText(title);
+  };
+  const name = (code: string, called: string) => {
+    fireEvent.changeText(screen.getByLabelText("Code"), code);
+    fireEvent.changeText(screen.getByLabelText("Name"), called);
+  };
+
   it("checks what is typed before it creates an item", async () => {
     mockParams = { id: "new" };
     mountScreen(<ItemEditorScreen />);
-    fireEvent.press(screen.getByText("Create item"));
-    expect(screen.getByText("Enter a code for this item.")).toBeTruthy();
+    fireEvent.press(screen.getByText("Continue"));
+    expect(await screen.findByText("Enter a code for this item.")).toBeTruthy();
     expect(screen.getByText("Enter a name.")).toBeTruthy();
     expect(command).not.toHaveBeenCalled();
 
-    fireEvent.changeText(screen.getByLabelText("Code"), "SVC-1");
-    fireEvent.changeText(screen.getByLabelText("Name"), "Fitting");
+    name("SVC-1", "Fitting");
+    await next("What does it sell for?");
     fireEvent.changeText(screen.getByLabelText("Default price (INR)"), "99.50");
+    await next("How is it taxed?");
+    await next("Do you keep stock of it?");
+    await next("All correct?");
+    expect(screen.getByText("₹99.50")).toBeTruthy();
     fireEvent.press(screen.getByText("Create item"));
     await waitFor(() => expect(mockBack).toHaveBeenCalled());
     expect(command).toHaveBeenCalledTimes(1);
@@ -209,20 +224,142 @@ describe("the item editor", () => {
     });
   });
 
-  it("opens the folded fields to ask for a unit when stock is tracked", async () => {
+  it("asks for a unit and the accounts when stock is tracked", async () => {
     mockParams = { id: "new" };
     mountScreen(<ItemEditorScreen />);
+    name("WID-2", "Gadget");
+    await next("What does it sell for?");
+    await next("How is it taxed?");
+    await next("Do you keep stock of it?");
     expect(screen.queryByLabelText("Unit")).toBeNull();
     fireEvent(screen.getByLabelText("Track stock"), "valueChange", true);
-    fireEvent.changeText(screen.getByLabelText("Code"), "WID-2");
-    fireEvent.changeText(screen.getByLabelText("Name"), "Gadget");
     await screen.findByLabelText("Inventory account: Choose an account");
-    fireEvent.press(screen.getByText("Create item"));
-    expect(screen.getByText("Choose all three accounts.")).toBeTruthy();
+    // Its accounts have to be answered now.
+    expect(screen.queryByText("Skip")).toBeNull();
+    fireEvent.press(screen.getByText("Continue"));
+    expect(await screen.findByText("Choose all three accounts.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Enter the unit the stock is counted in, for example EA or KG.",
+      ),
+    ).toBeTruthy();
     fireEvent.changeText(screen.getByLabelText("Unit"), "EA");
-    // Fixing the problem leaves the fields open.
+    // Fixing the problem leaves the field there.
     expect(screen.getByLabelText("Unit")).toBeTruthy();
     expect(command).not.toHaveBeenCalled();
+  });
+
+  it("creates the item, its stock item and the link under one attempt", async () => {
+    mockParams = { id: "new" };
+    const account = (id: string) => ({
+      account_id: id,
+      account_number: id,
+      account_name: id,
+    });
+    reads["inventory/stock_defaults"] = {
+      accounts: {
+        inventory: account("a-inv"),
+        cogs: account("a-cogs"),
+        stock_adjustment: account("a-adj"),
+      },
+      costing_policy: { method: "WEIGHTED_AVERAGE", effective_from: "x" },
+    };
+    command.mockImplementation(async (operation: string) => ({
+      receipt:
+        operation === "commercial.catalog.link_stock"
+          ? { state: "DENIED", error_reason: "stock_already_linked" }
+          : {
+              state: "SUCCEEDED",
+              result: {
+                catalog_item_id: "cat-1",
+                row_version: 4,
+                item_id: "inv-9",
+              },
+            },
+    }));
+    mountScreen(<ItemEditorScreen />);
+    name("WID-2", "Gadget");
+    await next("What does it sell for?");
+    fireEvent.changeText(screen.getByLabelText("Unit"), "ea");
+    await next("How is it taxed?");
+    await next("Do you keep stock of it?");
+    fireEvent(screen.getByLabelText("Track stock"), "valueChange", true);
+    await screen.findByLabelText(/^Inventory account/);
+    // The unit is known already.
+    expect(screen.queryByLabelText("Unit")).toBeNull();
+    await next("All correct?");
+    fireEvent.press(screen.getByText("Create item"));
+    await screen.findByText(
+      "Stock item created, not linked. That stock item is already linked to another item.",
+    );
+    const [saved, made, linked] = command.mock.calls;
+    expect(made!.slice(0, 2)).toEqual([
+      "inventory.item.create",
+      {
+        sku: "WID-2",
+        name: "Gadget",
+        base_uom: "EA",
+        inventory_account_id: "a-inv",
+        cogs_account_id: "a-cogs",
+        adjustment_account_id: "a-adj",
+      },
+    ]);
+    expect(made![2]).toBe(`${saved![2]}-stock`);
+    expect(linked![2]).toBe(`${saved![2]}-link`);
+
+    // Only the link is left to do.
+    command.mockResolvedValue({ receipt: { state: "SUCCEEDED", result: {} } });
+    fireEvent.press(screen.getByText("Link to stock"));
+    await waitFor(() => expect(mockBack).toHaveBeenCalled());
+    expect(command).toHaveBeenCalledTimes(4);
+    expect(command.mock.calls[3]![1]).toMatchObject({
+      catalog_item_id: "cat-1",
+      inv_item_id: "inv-9",
+      expected_version: 4,
+    });
+  });
+
+  it("goes back to the step a refusal is about", async () => {
+    mockParams = { id: "new" };
+    command.mockResolvedValue({
+      receipt: { state: "DENIED", error_reason: "invalid_hsn_sac" },
+    });
+    mountScreen(<ItemEditorScreen />);
+    name("WID-3", "Gadget");
+    await next("What does it sell for?");
+    await next("How is it taxed?");
+    fireEvent.changeText(screen.getByLabelText("HSN code"), "8471");
+    await next("Do you keep stock of it?");
+    await next("All correct?");
+    fireEvent.press(screen.getByText("Create item"));
+    await screen.findByText("Use 4, 6 or 8 digits for the HSN or SAC code.");
+    expect(screen.getByText("How is it taxed?")).toBeTruthy();
+    expect(screen.getByLabelText("HSN code").props.value).toBe("8471");
+  });
+
+  it("asks for no HSN code outside India, but keeps the fields", async () => {
+    mockParams = { id: "new" };
+    country = "SG";
+    mountScreen(<ItemEditorScreen />);
+    name("WID-4", "Gadget");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("progressbar").props.accessibilityValue.text,
+      ).toBe("Step 1 of 4"),
+    );
+    await next("What does it sell for?");
+    fireEvent.press(screen.getByText("Tax"));
+    fireEvent.changeText(screen.getByLabelText("HSN code"), "12");
+    fireEvent.press(screen.getByText("Continue"));
+    expect(await screen.findByText("Use 4, 6 or 8 digits.")).toBeTruthy();
+  });
+
+  it("offers no wizard to a role that cannot save an item", async () => {
+    mockParams = { id: "new" };
+    denied = ["commercial.catalog.upsert"];
+    mountScreen(<ItemEditorScreen />);
+    expect(await screen.findByText("Your role can't add items.")).toBeTruthy();
+    expect(screen.queryByText("Continue")).toBeNull();
   });
 
   it("loads an item, keeps its code fixed and shows a refusal inline", async () => {

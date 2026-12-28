@@ -1,5 +1,5 @@
-//! A new sales order, or the edit of a draft (`?edit=`): the web's fields in
-//! its order. Saving keeps a draft; it is confirmed from the order screen.
+//! A new sales order, or the edit of a draft (`?edit=`), a question at a time.
+//! Saving keeps a draft; it is confirmed from the order screen.
 
 import React, { useRef, useState } from "react";
 import { View } from "react-native";
@@ -22,6 +22,8 @@ import {
 import { DateField } from "../../components/date-field";
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
+import { Wizard, WizardReview, type WizardStep } from "../../components/wizard";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { usePrimaryBook } from "../../lib/finance";
 import {
@@ -31,7 +33,7 @@ import {
   type CatalogItem,
 } from "../../lib/items";
 import { usePartyOptions } from "../../lib/pickers";
-import { decimalMoney } from "../../lib/purchase-orders";
+import { decimalMoney, isPositive, parseDec } from "../../lib/purchase-orders";
 import { stale } from "../../lib/query";
 import {
   getSalesOrder,
@@ -41,7 +43,6 @@ import {
 import {
   blankSalesLine,
   createSalesOrder,
-  hasSalesErrors,
   salesFormOf,
   salesLineAmount,
   salesOrderTotal,
@@ -50,11 +51,40 @@ import {
   type SalesLineDraft,
   type SalesOrderForm,
 } from "../../lib/sales-order-form";
-import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { todayIsoDate } from "../money/model";
-import { LaneLoading } from "../money/shared";
+import { FormLines, LineSheet } from "../money/FormLines";
 import { Field } from "../purchases/shared";
 import { useSalesCommand } from "./parts";
+
+type StepKey = "who" | "when" | "lines" | "stock" | "more";
+
+/** The step a refusal is about, by the server's reason. */
+const REFUSED_AT: readonly (readonly [RegExp, StepKey])[] = [
+  [/party_not_customer|party_inactive/, "who"],
+  [/warehouse_required_to_reserve|warehouse_inactive/, "stock"],
+  [
+    /lines_required|too_many_lines|catalog_item_inactive|discount_|uom_not_convertible|qty_not_exact/,
+    "lines",
+  ],
+  [/sales_orders:(?![0-9a-f]{8}-)/i, "more"],
+];
+
+function refusedAt(reason: unknown): StepKey | undefined {
+  if (!(reason instanceof Error)) return undefined;
+  const code = "code" in reason ? String(reason.code) : "";
+  return REFUSED_AT.find(([about]) =>
+    about.test(`${code} ${reason.message}`),
+  )?.[1];
+}
+
+/** Nothing has been written on it. */
+const isBlank = (line: SalesLineDraft): boolean =>
+  !line.itemId &&
+  !line.description.trim() &&
+  !line.unitPrice.trim() &&
+  !line.discount.trim() &&
+  !line.uom.trim();
 
 export function SalesOrderFormScreen(): React.JSX.Element {
   const { edit = "" } = useLocalSearchParams<{ edit?: string }>();
@@ -73,7 +103,7 @@ export function SalesOrderFormScreen(): React.JSX.Element {
   return (
     <ScreenShell title="Edit sales order">
       {draft.isPending ? (
-        <LaneLoading />
+        <RowsSkeleton label="Loading the order" />
       ) : draft.isError ? (
         <ErrorState
           title="Couldn’t load the order"
@@ -125,7 +155,11 @@ function OrderForm({ draft }: { draft?: SalesOrderDetail }): React.JSX.Element {
           lines: [blankSalesLine(0)],
         },
   );
-  const [submitted, setSubmitted] = useState(false);
+  const [step, setStep] = useState<string>("who");
+  /** The steps that were tried: only those say what is missing. */
+  const [tried, setTried] = useState<ReadonlySet<string>>(new Set());
+  /** The line in the sheet. It stays set while the sheet slides away. */
+  const [sheet, setSheet] = useState({ at: 0, open: false });
   const rowIds = useRef(form.lines.length);
   const patch = (next: Partial<SalesOrderForm>) =>
     setForm((f) => ({ ...f, ...next }));
@@ -144,6 +178,12 @@ function OrderForm({ draft }: { draft?: SalesOrderDetail }): React.JSX.Element {
     fallback: draft
       ? "The order could not be saved. Nothing was changed."
       : "The order could not be created. Nothing was recorded.",
+    words: (reason) => {
+      // The words are the shared ones; this only goes to where they apply.
+      const at = refusedAt(reason);
+      if (at) setStep(at);
+      return null;
+    },
     success: draft ? "Draft saved" : "Sales order created",
     onDone: async (orderId) => {
       await client.invalidateQueries({
@@ -155,7 +195,15 @@ function OrderForm({ draft }: { draft?: SalesOrderDetail }): React.JSX.Element {
   });
 
   const found = validateSalesOrder(form);
-  const errors = submitted ? found : { lines: [] as typeof found.lines };
+  const wrong: Record<StepKey, boolean> = {
+    who: Boolean(found.customer),
+    when: Boolean(found.orderDate),
+    lines: found.lines.some(Boolean),
+    stock: Boolean(found.warehouse),
+    more: Boolean(found.reference || found.memo),
+  };
+  const said = (at: StepKey, error?: string) =>
+    tried.has(at) ? error : undefined;
   const locked = save.pending || save.unknown;
   const total = salesOrderTotal(form.lines);
   const money = (amount: string) => formatAmount(amount, currency);
@@ -218,72 +266,360 @@ function OrderForm({ draft }: { draft?: SalesOrderDetail }): React.JSX.Element {
     </Field>
   );
 
-  return (
-    <ScreenShell
-      title={draft ? "Edit sales order" : "New sales order"}
-      scrollProps={{ keyboardShouldPersistTaps: "handled" }}
-    >
-      <Field label="Customer" error={errors.customer} disabled={locked}>
-        <SearchPicker
-          label="Customer"
-          placeholder="Choose a customer"
-          value={form.partyId}
-          options={customerOptions}
-          onChange={(partyId) => patch({ partyId })}
-        />
-      </Field>
-      <Field label="Order date" error={errors.orderDate} disabled={locked}>
-        <DateField
-          value={form.orderDate}
-          onChange={(orderDate) => patch({ orderDate })}
-          disabled={locked}
-        />
-      </Field>
-      <Field label="Delivery wanted by" disabled={locked}>
-        <DateField
-          value={form.requestedDate}
-          onChange={(requestedDate) => patch({ requestedDate })}
-          disabled={locked}
-          required={false}
-        />
-      </Field>
-      {text(
-        "Customer's reference",
-        form.reference,
-        (reference) => patch({ reference }),
-        errors.reference,
-      )}
-      <Field label="Warehouse" error={errors.warehouse} disabled={locked}>
-        <SearchPicker
-          label="Warehouse"
-          placeholder="No warehouse"
-          clearLabel="No warehouse"
-          value={form.warehouseId}
-          options={(warehouses.data ?? [])
-            .filter((w) => w.lifecycle === "ACTIVE")
-            .map((w) => ({ value: w.warehouse_id, label: w.name }))}
-          onChange={(warehouseId) => patch({ warehouseId })}
-        />
-      </Field>
-      <NativeHost fit>
-        <NativeSwitch
-          label="Reserve stock when the order is confirmed"
-          value={form.reserveStock}
-          disabled={locked}
-          onValueChange={(reserveStock) => patch({ reserveStock })}
-        />
-      </NativeHost>
-      {text("Note", form.memo, (memo) => patch({ memo }), errors.memo)}
+  const line = form.lines[sheet.at];
+  const lineErrors = tried.has("lines") ? found.lines[sheet.at] : undefined;
+  const n = sheet.at + 1;
+  const lineAmount = line ? salesLineAmount(line) : null;
+  // The one blank line a new form starts with is no line yet.
+  const noLines = form.lines.length === 1 && isBlank(form.lines[0]!);
+  // The line being written is judged when its sheet is put away.
+  const writing = (index: number) => sheet.open && index === sheet.at;
+  const rows = (noLines ? [] : form.lines).map((l, index) => {
+    const amount = salesLineAmount(l);
+    const discount = parseDec(l.discount);
+    const problem = writing(index)
+      ? undefined
+      : Object.values(found.lines[index] ?? {}).find(Boolean);
+    return {
+      key: l.rowId,
+      title: l.description.trim() || l.itemName || `Line ${index + 1}`,
+      detail: [
+        `${l.quantity.trim()}${l.uom.trim() ? ` ${l.uom.trim()}` : ""} × ${money(l.unitPrice)}`,
+        discount && isPositive(discount) ? `${l.discount.trim()}% off` : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      amount: amount ? money(decimalMoney(amount)) : null,
+      problem,
+    };
+  });
+  const closeLine = () => {
+    setSheet((s) => ({ ...s, open: false }));
+    // An added line that was left blank was not wanted.
+    if (!locked && line && isBlank(line) && form.lines.length > 1)
+      patch({ lines: form.lines.filter((l) => l.rowId !== line.rowId) });
+  };
 
-      {form.lines.map((line, index) => {
-        const n = index + 1;
-        const lineErrors = errors.lines[index];
-        const amount = salesLineAmount(line);
-        return (
-          <View key={line.rowId} accessibilityLabel={`Line ${n}`}>
-            <NText variant="heading" color={colors.textPrimary}>
-              {`Line ${n}`}
-            </NText>
+  const active = (warehouses.data ?? []).filter(
+    (w) => w.lifecycle === "ACTIVE",
+  );
+  // With no warehouse there is nothing to choose or to reserve at.
+  const stocked =
+    !warehouses.data ||
+    active.length > 0 ||
+    form.warehouseId !== "" ||
+    form.reserveStock;
+  const warehouse = warehouses.data?.find(
+    (w) => w.warehouse_id === form.warehouseId,
+  );
+  const warehouseOptions = active.map((w) => ({
+    value: w.warehouse_id,
+    label: w.name,
+  }));
+  if (form.warehouseId && !active.some((w) => w === warehouse))
+    warehouseOptions.unshift({
+      value: form.warehouseId,
+      label: warehouse?.name ?? "Chosen warehouse",
+    });
+  const unread = (what: string, query: typeof items | typeof warehouses) =>
+    query.isError ? (
+      <Notice
+        tone="danger"
+        action={
+          <Button
+            variant="ghost"
+            size="sm"
+            onPress={() => void query.refetch()}
+          >
+            Try again
+          </Button>
+        }
+      >
+        {`Couldn’t load ${what}. ${queryError(query.error)}`}
+      </Notice>
+    ) : null;
+
+  const steps: WizardStep[] = [
+    {
+      key: "who",
+      title: "Who is it for?",
+      content: (
+        <Field
+          label="Customer"
+          error={said("who", found.customer)}
+          disabled={locked}
+        >
+          <SearchPicker
+            label="Customer"
+            placeholder="Choose a customer"
+            value={form.partyId}
+            options={customerOptions}
+            onChange={(partyId) => patch({ partyId })}
+          />
+        </Field>
+      ),
+    },
+    {
+      key: "when",
+      title: "When is it for?",
+      content: (
+        <View>
+          <Field
+            label="Order date"
+            error={said("when", found.orderDate)}
+            disabled={locked}
+          >
+            <DateField
+              label="Order date"
+              value={form.orderDate}
+              onChange={(orderDate) => patch({ orderDate })}
+              disabled={locked}
+            />
+          </Field>
+          <Field label="Delivery wanted by" disabled={locked}>
+            <DateField
+              label="Delivery wanted by"
+              placeholder="No date"
+              value={form.requestedDate}
+              onChange={(requestedDate) => patch({ requestedDate })}
+              disabled={locked}
+              required={false}
+            />
+          </Field>
+        </View>
+      ),
+    },
+    {
+      key: "lines",
+      title: "What are they buying?",
+      content: (
+        <>
+          <FormLines
+            lines={rows.filter(
+              (_, index) => !writing(index) || !isBlank(form.lines[index]!),
+            )}
+            disabled={locked}
+            onOpen={(at) => setSheet({ at, open: true })}
+            onAdd={() => {
+              if (!noLines)
+                patch({
+                  lines: [...form.lines, blankSalesLine(rowIds.current++)],
+                });
+              // What a new line still needs is not a mistake yet.
+              setTried((all) => new Set([...all].filter((k) => k !== "lines")));
+              setSheet({ at: noLines ? 0 : form.lines.length, open: true });
+            }}
+            total={total ? { label: "Order total", value: money(total) } : null}
+          />
+          {noLines && tried.has("lines") ? (
+            <Notice tone="danger">Add at least one line.</Notice>
+          ) : null}
+          {unread("items", items)}
+        </>
+      ),
+    },
+    ...(stocked
+      ? [
+          {
+            key: "stock",
+            title: "Where does it ship from?",
+            optional: true,
+            content: (
+              <>
+                <Field
+                  label="Warehouse"
+                  error={said("stock", found.warehouse)}
+                  disabled={locked}
+                >
+                  <SearchPicker
+                    label="Warehouse"
+                    placeholder="No warehouse"
+                    clearLabel="No warehouse"
+                    value={form.warehouseId}
+                    options={warehouseOptions}
+                    onChange={(warehouseId) => patch({ warehouseId })}
+                  />
+                </Field>
+                <NativeHost fit>
+                  <NativeSwitch
+                    label="Reserve stock when the order is confirmed"
+                    value={form.reserveStock}
+                    disabled={locked}
+                    onValueChange={(reserveStock) => patch({ reserveStock })}
+                  />
+                </NativeHost>
+                {unread("warehouses", warehouses)}
+              </>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: "more",
+      title: "Anything to add?",
+      optional: true,
+      content: (
+        <View>
+          {text(
+            "Customer's reference",
+            form.reference,
+            (reference) => patch({ reference }),
+            said("more", found.reference),
+          )}
+          {text(
+            "Note",
+            form.memo,
+            (memo) => patch({ memo }),
+            said("more", found.memo),
+          )}
+        </View>
+      ),
+    },
+    {
+      key: "check",
+      title: "All correct?",
+      ready: Boolean(bookId),
+      content: (
+        <>
+          <WizardReview
+            disabled={save.pending}
+            onEdit={(key) => {
+              if (!save.unknown) save.clear();
+              setStep(key);
+            }}
+            groups={[
+              {
+                step: "who",
+                title: "Customer",
+                rows: [
+                  {
+                    label: "Name",
+                    value: customerOptions.find((c) => c.value === form.partyId)
+                      ?.label,
+                  },
+                ],
+              },
+              {
+                step: "when",
+                title: "Dates",
+                rows: [
+                  {
+                    label: "Ordered",
+                    value: form.orderDate && shortDate(form.orderDate),
+                  },
+                  {
+                    label: "Wanted by",
+                    value: form.requestedDate && shortDate(form.requestedDate),
+                  },
+                ],
+              },
+              {
+                step: "lines",
+                title: "Lines",
+                rows: rows.map((row, index) => ({
+                  // Two lines may say the same.
+                  label:
+                    rows.length > 1 ? `${index + 1}. ${row.title}` : row.title,
+                  value: row.amount ?? row.problem ?? row.detail,
+                })),
+              },
+              ...(stocked
+                ? [
+                    {
+                      step: "stock",
+                      title: "Stock",
+                      rows: [
+                        {
+                          label: "Warehouse",
+                          value: warehouseOptions.find(
+                            (w) => w.value === form.warehouseId,
+                          )?.label,
+                        },
+                        {
+                          label: "Reserve when confirmed",
+                          value: form.reserveStock ? "Yes" : null,
+                        },
+                      ],
+                    },
+                  ]
+                : []),
+              {
+                step: "more",
+                title: "Reference and note",
+                rows: [
+                  { label: "Reference", value: form.reference.trim() },
+                  { label: "Note", value: form.memo.trim() },
+                ],
+              },
+            ]}
+          />
+          {total ? <Kv label="Order total" value={money(total)} /> : null}
+        </>
+      ),
+    },
+  ];
+
+  const submit = () => {
+    save.clear();
+    if (save.unknown) return save.start();
+    setTried(new Set(Object.keys(wrong)));
+    const first = steps.find(({ key }) => wrong[key as StepKey]);
+    if (first) setStep(first.key);
+    else save.start();
+  };
+
+  return (
+    <>
+      <Wizard
+        title={draft ? "Edit sales order" : "New sales order"}
+        steps={steps}
+        step={step}
+        onStep={(key) => {
+          if (!save.unknown) save.clear();
+          setStep(key);
+        }}
+        onNext={(from) => {
+          setTried((all) => new Set([...all, from]));
+          return !wrong[from as StepKey];
+        }}
+        finish={{
+          label: save.unknown
+            ? "Try again"
+            : draft
+              ? "Save changes"
+              : "Create order",
+          onPress: submit,
+        }}
+        pending={save.pending}
+        error={
+          save.error ??
+          (!bookId && !book.isLoading ? "No accounting book yet." : null)
+        }
+        errorTone={save.unknown ? "warning" : "danger"}
+      />
+
+      <LineSheet
+        open={sheet.open}
+        title={`Line ${n}`}
+        onClose={closeLine}
+        onDone={() => {
+          if (!locked && found.lines[sheet.at])
+            setTried((all) => new Set([...all, "lines"]));
+          else closeLine();
+        }}
+        onRemove={
+          form.lines.length > 1 && !locked && line
+            ? () => {
+                setSheet((s) => ({ ...s, open: false }));
+                patch({
+                  lines: form.lines.filter((l) => l.rowId !== line.rowId),
+                });
+              }
+            : undefined
+        }
+      >
+        {line ? (
+          <View>
             <Field label="Item" disabled={locked}>
               <SearchPicker
                 label={`Item, line ${n}`}
@@ -302,113 +638,61 @@ function OrderForm({ draft }: { draft?: SalesOrderDetail }): React.JSX.Element {
               false,
               `Description, line ${n}`,
             )}
-            {text(
-              "Quantity",
-              line.quantity,
-              (quantity) => change(line.rowId, { quantity }),
-              lineErrors?.quantity,
-              true,
-              `Quantity, line ${n}`,
-            )}
-            {text(
-              "Unit",
-              line.uom,
-              (uom) => change(line.rowId, { uom }),
-              lineErrors?.uom,
-              false,
-              `Unit, line ${n}`,
-            )}
-            {text(
-              currency ? `Unit price (${currency})` : "Unit price",
-              line.unitPrice,
-              (unitPrice) => change(line.rowId, { unitPrice }),
-              lineErrors?.unitPrice,
-              true,
-              `Unit price, line ${n}`,
-            )}
-            {text(
-              "Discount (%)",
-              line.discount,
-              (discount) => change(line.rowId, { discount }),
-              lineErrors?.discount,
-              true,
-              `Discount, line ${n}`,
-            )}
+            <View style={{ flexDirection: "row", gap: 12 }}>
+              <View style={{ flex: 1 }}>
+                {text(
+                  "Quantity",
+                  line.quantity,
+                  (quantity) => change(line.rowId, { quantity }),
+                  lineErrors?.quantity,
+                  true,
+                  `Quantity, line ${n}`,
+                )}
+              </View>
+              <View style={{ flex: 1 }}>
+                {text(
+                  "Unit",
+                  line.uom,
+                  (uom) => change(line.rowId, { uom }),
+                  lineErrors?.uom,
+                  false,
+                  `Unit, line ${n}`,
+                )}
+              </View>
+            </View>
+            <View style={{ flexDirection: "row", gap: 12 }}>
+              <View style={{ flex: 1 }}>
+                {text(
+                  currency ? `Unit price (${currency})` : "Unit price",
+                  line.unitPrice,
+                  (unitPrice) => change(line.rowId, { unitPrice }),
+                  lineErrors?.unitPrice,
+                  true,
+                  `Unit price, line ${n}`,
+                )}
+              </View>
+              <View style={{ flex: 1 }}>
+                {text(
+                  "Discount (%)",
+                  line.discount,
+                  (discount) => change(line.rowId, { discount }),
+                  lineErrors?.discount,
+                  true,
+                  `Discount, line ${n}`,
+                )}
+              </View>
+            </View>
             {line.stock ? (
               <NText variant="small" color={colors.textTertiary}>
                 Tracked in stock
               </NText>
             ) : null}
-            {amount ? (
-              <Kv label="Line total" value={money(decimalMoney(amount))} />
-            ) : null}
-            {form.lines.length > 1 && !locked ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="close"
-                onPress={() =>
-                  patch({
-                    lines: form.lines.filter((l) => l.rowId !== line.rowId),
-                  })
-                }
-              >
-                {`Remove line ${n}`}
-              </Button>
+            {lineAmount ? (
+              <Kv label="Line total" value={money(decimalMoney(lineAmount))} />
             ) : null}
           </View>
-        );
-      })}
-      <Button
-        variant="secondary"
-        icon="plus"
-        disabled={locked}
-        onPress={() =>
-          patch({
-            lines: [...form.lines, blankSalesLine(rowIds.current++)],
-          })
-        }
-      >
-        Add line
-      </Button>
-      <Kv label="Order total" value={total ? money(total) : "–"} />
-
-      {items.isError || warehouses.isError ? (
-        <Notice
-          tone="danger"
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onPress={() => {
-                void items.refetch();
-                void warehouses.refetch();
-              }}
-            >
-              Try again
-            </Button>
-          }
-        >
-          {`Couldn’t load items or warehouses. ${queryError(items.error ?? warehouses.error)}`}
-        </Notice>
-      ) : null}
-      {!bookId && !book.isLoading ? (
-        <Notice tone="danger">No accounting book yet.</Notice>
-      ) : null}
-      {save.error ? <Notice tone="danger">{save.error}</Notice> : null}
-      <Button
-        block
-        size="lg"
-        loading={save.pending}
-        disabled={save.pending || !bookId}
-        onPress={() => {
-          setSubmitted(true);
-          save.clear();
-          if (save.unknown || !hasSalesErrors(found)) save.start();
-        }}
-      >
-        {save.unknown ? "Try again" : draft ? "Save changes" : "Create order"}
-      </Button>
-    </ScreenShell>
+        ) : null}
+      </LineSheet>
+    </>
   );
 }

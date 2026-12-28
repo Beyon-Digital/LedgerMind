@@ -1,14 +1,22 @@
+//! An expense claim: who is claiming, a list of what was spent (each line in a
+//! sheet of its own), the day it is handed in, then all of it to check.
+
 import React, { useCallback, useRef, useState } from "react";
+import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { taxV2Api, type MediaObject, businessToday } from "@finops/api-client";
+import {
+  businessToday,
+  formatAmount,
+  taxV2Api,
+  type MediaObject,
+} from "@finops/api-client";
 import {
   Button,
-  CardShell,
+  Card,
   ErrorState,
   FormField,
   NText,
-  Notice,
   TextField,
   useTheme,
 } from "@finops/ui-native";
@@ -16,9 +24,12 @@ import {
 import { DateField } from "../../components/date-field";
 import { useDocumentSource } from "../../components/document-source";
 import { EmployeePicker } from "../../components/employee-picker";
-import { ScreenShell } from "../../components/shell";
-import { useEntryKey } from "../../lib/attempt-key";
+import { ScreenShell, type HeaderAction } from "../../components/shell";
+import { RecordSkeleton } from "../../components/skeletons";
+import { Wizard, WizardReview } from "../../components/wizard";
+import { answered, useEntryKey } from "../../lib/attempt-key";
 import { uploadDocument, type PickedDocument } from "../../lib/documents";
+import { employeeKey, listEmployees } from "../../lib/employees";
 import { recorded, usePrimaryBook } from "../../lib/finance";
 import { useIndia } from "../../lib/india-tax";
 import {
@@ -31,13 +42,28 @@ import {
 import { claimRefusal } from "../../lib/purchase-facts";
 import { stale, workspaceKeys } from "../../lib/query";
 import { fillSupplier, receiptFacts } from "../../lib/receipt-facts";
-import { useActiveTenant } from "../../lib/ui-hooks";
+import { useTaxName } from "../../lib/standard-hooks";
+import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import {
-  ClaimLineCard,
+  ClaimLineRow,
+  ClaimLineSheet,
   lineAmount,
+  lineLacks,
   newLine,
   type ClaimLine,
+  type LineCredit,
 } from "./ClaimLineCard";
+
+type StepKey = "who" | "spent" | "details" | "check";
+
+/** The step a refusal is about, when it names one. */
+const stepOf = (words: string, reason: unknown): StepKey | null =>
+  /^Line \d/.test(words)
+    ? "spent"
+    : reason instanceof Error &&
+        /claim_reference|report_date|period_closed/i.test(reason.message)
+      ? "details"
+      : null;
 
 /** screen.expense — "Submit an expense". One register + one submit command;
  * the claim's totals arrive from the server — the screen never sums lines. */
@@ -71,40 +97,73 @@ export function ExpenseScreen(): React.JSX.Element {
   );
   const [reportDate, setReportDate] = useState(businessToday());
   const [memo, setMemo] = useState("");
-  const nextId = useRef(1);
-  const [lines, setLines] = useState<ClaimLine[]>(() => [
-    newLine(0, businessToday(), "TRAVEL"),
-  ]);
-  /** The lines whose GST has been shown as it will be sent. */
-  const [shown, setShown] = useState<Record<number, boolean>>({});
+  const nextId = useRef(0);
+  const [lines, setLines] = useState<ClaimLine[]>([]);
+  /** The line whose sheet is open. */
+  const [open, setOpen] = useState<number | null>(null);
+  /** The line just added, until something is said about it. */
+  const [untouched, setUntouched] = useState<number | null>(null);
+  /** What becomes of each line's GST, once worked out as it will be sent. */
+  const [credits, setCredits] = useState<Record<number, LineCredit>>({});
+  const [step, setStep] = useState<StepKey>("who");
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
+  const [problem, setProblem] = useState<{
+    words: string;
+    unknown: boolean;
+  } | null>(null);
+  const taxName = useTaxName();
+  const people = useQuery({
+    queryKey: employeeKey(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listEmployees({ signal }),
+  });
 
   const currency = entity.data?.functional_currency ?? "INR";
   const missing: string[] = [];
   if (!employeePartyId.trim()) missing.push("claimant");
+  if (lines.length === 0) missing.push("what was spent");
   lines.forEach((line, i) => {
-    const parts = [
-      line.description.trim() ? null : "description",
-      lineAmount(line) ? null : "amount",
-    ].filter(Boolean);
-    if (parts.length) missing.push(`line ${i + 1} ${parts.join(" and ")}`);
+    const lacks = lineLacks(line, credits[line.id], taxName);
+    if (lacks) missing.push(`line ${i + 1} ${lacks}`);
   });
-  const canSubmit =
-    !!book.data &&
-    missing.length === 0 &&
-    lines.every((line) => shown[line.id]) &&
-    !busy;
+  const linesReady =
+    lines.length > 0 &&
+    lines.every(
+      (line) =>
+        line.description.trim() && lineAmount(line) && credits[line.id]?.shown,
+    );
+  const canSubmit = !!book.data && missing.length === 0 && linesReady && !busy;
 
-  const setLine = (id: number, patch: Partial<ClaimLine>) =>
+  const setLine = (id: number, patch: Partial<ClaimLine>) => {
+    setUntouched((prev) => (prev === id ? null : prev));
     setLines((prev) =>
       prev.map((line) => (line.id === id ? { ...line, ...patch } : line)),
     );
-  const setLineShown = useCallback(
-    (id: number, now: boolean) =>
-      setShown((prev) => (prev[id] === now ? prev : { ...prev, [id]: now })),
+  };
+  const setCredit = useCallback(
+    (id: number, now: LineCredit) =>
+      setCredits((prev) =>
+        prev[id]?.shown === now.shown &&
+        prev[id].pending === now.pending &&
+        prev[id].words === now.words
+          ? prev
+          : { ...prev, [id]: now },
+      ),
     [],
   );
+  const addLine = () => {
+    const id = nextId.current++;
+    setLines((prev) => [
+      ...prev,
+      newLine(id, businessToday(), prev.length === 0 ? "TRAVEL" : undefined),
+    ]);
+    setUntouched(id);
+    setOpen(id);
+  };
+  const removeLine = (id: number) => {
+    setOpen(null);
+    setLines((prev) => prev.filter((each) => each.id !== id));
+  };
 
   // One upload for each receipt, however often it is read or sent.
   const uploads = useRef(new Map<PickedDocument, Promise<MediaObject>>());
@@ -179,7 +238,7 @@ export function ExpenseScreen(): React.JSX.Element {
   const submit = async () => {
     if (!book.data) return;
     setBusy(true);
-    setProblem("");
+    setProblem(null);
     try {
       const receipts = (await Promise.all(lines.map(receiptOf))).flat();
       const spec = {
@@ -228,111 +287,220 @@ export function ExpenseScreen(): React.JSX.Element {
     } catch (reason) {
       entry.settle(reason, "register");
       entry.settle(reason, "submit");
-      setProblem(
+      const words =
         claimRefusal(reason) ??
-          (reason instanceof Error ? reason.message : "It was not submitted."),
-      );
+        (reason instanceof Error ? reason.message : "It was not submitted.");
+      setProblem({ words, unknown: !answered(reason) });
+      const about = stepOf(words, reason);
+      if (about) setStep(about);
     } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <ScreenShell
-      route="/tools/expense"
-      title="Expenses"
-      headerAction={{
-        icon: "plus",
-        label: "Record a paid expense",
-        onPress: () => router.push("/purchases/expenses/new" as never),
-      }}
-    >
-      {!book.data ? (
-        <ErrorState title="No primary book" />
-      ) : (
-        <>
-          <CardShell icon="expenses" title="The claim">
-            <FormField label="Claimant">
-              <EmployeePicker
-                value={employeePartyId}
-                onChange={setEmployeePartyId}
-              />
-            </FormField>
-            <FormField label="Claim reference">
-              <TextField
-                accessibilityLabel="Claim reference"
-                value={claimReference}
-                onChangeText={setClaimReference}
-              />
-            </FormField>
-            <FormField label="Report date">
-              <DateField
-                label="Report date"
-                value={reportDate}
-                onChange={setReportDate}
-              />
-            </FormField>
-            <FormField label="Memo">
-              <TextField
-                accessibilityLabel="Memo"
-                value={memo}
-                placeholder="What is this claim for?"
-                onChangeText={setMemo}
-              />
-            </FormField>
-          </CardShell>
+  const headerActions: HeaderAction[] = [
+    {
+      icon: "plus",
+      label: "Record a paid expense",
+      onPress: () => router.push("/purchases/expenses/new" as never),
+    },
+  ];
+  if (!book.data)
+    return (
+      <ScreenShell title="Expenses" headerActions={headerActions}>
+        {book.isLoading ? (
+          <RecordSkeleton label="Opening the books" />
+        ) : (
+          <ErrorState title="No primary book" />
+        )}
+      </ScreenShell>
+    );
+
+  const rows = (
+    <>
+      {lines.length > 0 ? (
+        <Card style={{ paddingVertical: 8 }}>
           {lines.map((line, index) => (
-            <ClaimLineCard
+            <ClaimLineRow
               key={line.id}
               line={line}
               title={`Line ${index + 1}`}
               currency={currency}
-              claimantId={employeePartyId.trim()}
-              reportDate={reportDate}
-              disabled={busy}
-              onChange={(patch) => setLine(line.id, patch)}
-              onReceipt={() => void addReceipt(line.id)}
-              onRemove={
-                lines.length > 1
-                  ? () =>
-                      setLines((prev) =>
-                        prev.filter((each) => each.id !== line.id),
-                      )
-                  : undefined
-              }
-              onShown={setLineShown}
+              credit={credits[line.id]}
+              lacks={lineLacks(line, credits[line.id], taxName)}
+              onPress={() => setOpen(line.id)}
             />
           ))}
-          <Button
-            variant="secondary"
-            icon="plus"
-            block
-            disabled={busy}
-            onPress={() => {
-              const id = nextId.current++;
-              setLines((prev) => [...prev, newLine(id, businessToday())]);
-            }}
-          >
-            Add a line
-          </Button>
-          {problem ? <Notice tone="danger">{problem}</Notice> : null}
-          <Button
-            block
-            size="lg"
-            loading={busy}
-            disabled={!canSubmit}
-            onPress={() => void submit()}
-          >
-            Submit expense
-          </Button>
-          {!busy && missing.length > 0 ? (
-            <NText variant="caption" color={colors.warningDefault}>
-              Still needed: {missing.join("; ")}
-            </NText>
-          ) : null}
-        </>
-      )}
-      {source.sheet}
-    </ScreenShell>
+        </Card>
+      ) : null}
+      <Button
+        variant="secondary"
+        icon="plus"
+        block
+        disabled={busy}
+        onPress={addLine}
+      >
+        Add an expense
+      </Button>
+    </>
+  );
+
+  return (
+    <>
+      <Wizard
+        title="Expenses"
+        headerActions={headerActions}
+        step={step}
+        onStep={(next) => {
+          // What was refused has been read, and may be put right by now.
+          setProblem(null);
+          setStep(next as StepKey);
+        }}
+        finish={{ label: "Submit expense", onPress: () => void submit() }}
+        pending={busy}
+        error={problem?.words}
+        errorTone={problem?.unknown ? "warning" : "danger"}
+        steps={[
+          {
+            key: "who",
+            title: "Who is claiming?",
+            ready: !!employeePartyId.trim(),
+            content: (
+              <View>
+                <FormField label="Claimant">
+                  <EmployeePicker
+                    value={employeePartyId}
+                    onChange={setEmployeePartyId}
+                  />
+                </FormField>
+                <FormField label="Memo">
+                  <TextField
+                    accessibilityLabel="Memo"
+                    value={memo}
+                    placeholder="What is this claim for?"
+                    onChangeText={setMemo}
+                  />
+                </FormField>
+              </View>
+            ),
+          },
+          {
+            key: "spent",
+            title: "What was spent?",
+            ready: linesReady,
+            content: rows,
+          },
+          {
+            key: "details",
+            title: "When is it handed in?",
+            optional: true,
+            content: (
+              <View>
+                <FormField label="Report date">
+                  <DateField
+                    label="Report date"
+                    value={reportDate}
+                    onChange={setReportDate}
+                  />
+                </FormField>
+                <FormField label="Claim reference">
+                  <TextField
+                    accessibilityLabel="Claim reference"
+                    value={claimReference}
+                    onChangeText={setClaimReference}
+                  />
+                </FormField>
+              </View>
+            ),
+          },
+          {
+            key: "check",
+            title: "Is this right?",
+            ready: canSubmit,
+            content: (
+              <>
+                <WizardReview
+                  onEdit={(next) => setStep(next as StepKey)}
+                  disabled={busy}
+                  groups={[
+                    {
+                      step: "who",
+                      title: "Claimant",
+                      rows: [
+                        {
+                          label: "Name",
+                          value:
+                            people.data?.find(
+                              (each) => each.party_id === employeePartyId,
+                            )?.display_name ??
+                            (employeePartyId ? "Chosen" : null),
+                        },
+                        { label: "Memo", value: memo.trim() },
+                      ],
+                    },
+                    {
+                      step: "spent",
+                      title: "Spent",
+                      rows: lines.map((line, index) => ({
+                        label: `${index + 1}. ${line.description.trim()}`,
+                        value: [
+                          formatAmount(lineAmount(line), currency),
+                          credits[line.id]?.words,
+                        ]
+                          .filter(Boolean)
+                          .join("\n"),
+                      })),
+                    },
+                    {
+                      step: "details",
+                      title: "Handed in",
+                      rows: [
+                        {
+                          label: "Report date",
+                          value: reportDate && shortDate(reportDate),
+                        },
+                        {
+                          label: "Claim reference",
+                          value: claimReference.trim(),
+                        },
+                      ],
+                    },
+                  ]}
+                />
+                {!busy && missing.length > 0 ? (
+                  <NText variant="small" color={colors.warningDefault}>
+                    Still needed: {missing.join("; ")}
+                  </NText>
+                ) : null}
+              </>
+            ),
+          },
+        ]}
+      />
+      {lines.map((line, index) => (
+        <ClaimLineSheet
+          key={line.id}
+          open={open === line.id}
+          line={line}
+          title={`Line ${index + 1}`}
+          currency={currency}
+          claimantId={employeePartyId.trim()}
+          reportDate={reportDate}
+          disabled={busy}
+          onChange={(patch) => setLine(line.id, patch)}
+          onReceipt={() => void addReceipt(line.id)}
+          onRemove={() => removeLine(line.id)}
+          onClose={() => {
+            // Opened and put away with nothing said: there is no such line.
+            if (untouched === line.id) removeLine(line.id);
+            else setOpen(null);
+          }}
+          onCredit={setCredit}
+        >
+          {/* Where a receipt comes from is asked over the line's own sheet. */}
+          {open === line.id ? source.sheet : null}
+        </ClaimLineSheet>
+      ))}
+    </>
   );
 }

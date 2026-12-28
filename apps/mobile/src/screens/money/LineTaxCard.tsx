@@ -18,9 +18,13 @@ import {
   Beside,
 } from "@finops/ui-native";
 
+import { SearchPicker } from "../../components/search-picker";
 import type { LineTaxRow, TaxView } from "./lineTaxView";
 import { Money } from "./shared";
 import type { CreditView, TaxCharge } from "../../lib/india-tax";
+
+/** As many codes as can be read at a glance; more are searched. */
+const FEW = 7;
 
 export function LineTaxCard({
   view,
@@ -290,15 +294,30 @@ function UnresolvedChoice({
   }
   return (
     <View style={styles.choices}>
-      {row.choices.map((c) => (
-        <Choice
-          key={c.code}
-          title={c.code}
-          subtitle={c.rates || undefined}
-          selected={picked === c.code}
-          onPress={disabled ? undefined : () => onPick(c.code)}
+      {row.choices.length > FEW ? (
+        <SearchPicker
+          label={`Tax code for line ${row.ordinal}`}
+          placeholder="Choose a tax code"
+          value={picked ?? ""}
+          options={row.choices.map((c) => ({
+            value: c.code,
+            label: c.code,
+            subtitle: c.rates || undefined,
+          }))}
+          onChange={onPick}
+          disabled={disabled}
         />
-      ))}
+      ) : (
+        row.choices.map((c) => (
+          <Choice
+            key={c.code}
+            title={c.code}
+            subtitle={c.rates || undefined}
+            selected={picked === c.code}
+            onPress={disabled ? undefined : () => onPick(c.code)}
+          />
+        ))
+      )}
       <Button
         variant="secondary"
         size="sm"

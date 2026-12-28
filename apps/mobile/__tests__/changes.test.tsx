@@ -23,7 +23,7 @@ import { ClaimsScreen } from "../src/screens/expenses/ClaimsScreen";
 import { InventoryItemScreen } from "../src/screens/inventory/InventoryItemScreen";
 import { ChangeInvoiceSheet } from "../src/screens/money/ChangeInvoiceSheet";
 import { AgingReport } from "../src/screens/reports/AgingReport";
-import { RegistrationsCard } from "../src/screens/tax/RegistrationsCard";
+import { RegistrationsScreen } from "../src/screens/tax/RegistrationsScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
 
 const mockPush = jest.fn();
@@ -517,7 +517,7 @@ describe("setting up", () => {
       ],
     };
     const asked = agree();
-    mountScreen(<RegistrationsCard />);
+    mountScreen(<RegistrationsScreen />);
     fireEvent.press(await screen.findByText("Turn off"));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(asked.mock.calls[0]![0]).toBe(
@@ -526,6 +526,39 @@ describe("setting up", () => {
     expect(sent[0]).toMatchObject({
       operation: "tax.registration.disable",
       payload: { registration_id: "r1" },
+    });
+  });
+
+  it("turns one on a step at a time, and says what it will do", async () => {
+    reads["/tax/registrations"] = { can_configure: true, registrations: [] };
+    reads["/tax/packs"] = { packs: [PACK] };
+    mountScreen(<RegistrationsScreen />);
+    fireEvent.press(await screen.findByText("Add registration"));
+    expect(await screen.findByText("Where are you registered?")).toBeTruthy();
+    // Nothing is chosen for the person.
+    fireEvent.press(screen.getByText("Continue"));
+    expect(screen.queryByText("What is your GSTIN?")).toBeNull();
+
+    fireEvent.press(screen.getByText("GST · Maharashtra"));
+    fireEvent.press(screen.getByText("Continue"));
+    expect(await screen.findByText("What is your GSTIN?")).toBeTruthy();
+    fireEvent.changeText(
+      screen.getByLabelText("Registration number"),
+      " 27ABCDE1234F1Z5 ",
+    );
+    fireEvent.press(screen.getByText("Continue"));
+    expect(await screen.findByText("Turn it on?")).toBeTruthy();
+    expect(screen.getByText("27ABCDE1234F1Z5")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+    fireEvent.press(screen.getByText("Turn on"));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      operation: "tax.registration.enable",
+      payload: {
+        pack_id: "gst.in",
+        jurisdiction: "IN-MH",
+        registration_number: "27ABCDE1234F1Z5",
+      },
     });
   });
 });

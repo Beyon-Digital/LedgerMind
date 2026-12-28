@@ -138,7 +138,9 @@ describe("the way to the recovery screens", () => {
       await screen.findByPlaceholderText("e.g. 20 packing cartons"),
       "Cartons",
     );
-    fireEvent.press(screen.getByRole("button", { name: "Request" }));
+    fireEvent.press(screen.getByText("Continue"));
+    fireEvent.press(await screen.findByText("Skip"));
+    fireEvent.press(await screen.findByRole("button", { name: "Request" }));
     await waitFor(() => expect(mockPush).toHaveBeenCalled());
     expect(mockPush.mock.calls[0]![0]).toContain(
       "/recovery/unknown?op=procurement.requisition.create&key=requisition-",

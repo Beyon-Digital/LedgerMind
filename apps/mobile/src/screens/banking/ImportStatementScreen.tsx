@@ -1,5 +1,6 @@
-//! A statement file from the phone: say which column is which, see the lines the
-//! server read, then import them. Nothing is imported before that.
+//! A statement file from the phone: the account, the file, what the file does not
+//! say about itself, the lines the server read, then the import. Nothing is
+//! imported before those lines were seen.
 
 import React, { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
@@ -10,15 +11,23 @@ import {
   Button,
   CardShell,
   DataCard,
+  EmptyState,
   FormField,
   Kv,
+  ListRow,
+  NText,
   Notice,
   RecordTable,
+  haptic,
   type RecordColumn,
 } from "@finops/ui-native";
 
+import { Disclosure } from "../../components/disclosure";
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
+import { Choices, Wizard, type WizardStep } from "../../components/wizard";
+import { answered } from "../../lib/attempt-key";
 import { pickDocument, type PickedDocument } from "../../lib/documents";
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -51,7 +60,6 @@ import {
   type AmountStyle,
   type CsvColumns,
   type CsvSetup,
-  type Delimiter,
   type ImportFormat,
   type StagedImport,
   type StagedRow,
@@ -87,72 +95,81 @@ const COLUMNS: RecordColumn<StagedRow>[] = [
   },
 ];
 
-function ColumnPickers({
-  csv,
-  headers,
-  onChange,
-}: {
-  csv: CsvSetup;
-  headers: readonly string[];
-  onChange: (patch: Partial<CsvSetup>) => void;
-}): React.JSX.Element {
-  const names = headers.map((name) => ({ value: name, label: name }));
-  const column = (key: keyof CsvColumns, label: string, needed = false) => (
-    <FormField label={label}>
-      <SearchPicker
-        label={label}
-        placeholder={needed ? "Choose a column" : "None"}
-        clearLabel={needed ? undefined : "None"}
-        value={csv.columns[key]}
-        options={names}
-        onChange={(value) =>
-          onChange({ columns: { ...csv.columns, [key]: value } })
-        }
-      />
-    </FormField>
+type StepKey = "account" | "file" | "read" | "check";
+
+/** A few to see at once; more are searched. */
+const A_FEW = 7;
+
+/** Everything that can be said about how a file is read. */
+type Field =
+  | "format"
+  | "ofxVersion"
+  | "delimiter"
+  | "dateFormat"
+  | "amountStyle"
+  | keyof CsvColumns;
+
+const COLUMN_WORDS: Record<keyof CsvColumns, string> = {
+  date: "Date column",
+  amount: "Amount column",
+  debit: "Debit column",
+  credit: "Credit column",
+  description: "Description column",
+  reference: "Reference column",
+  payee: "Payee column",
+  currency: "Currency column",
+};
+const isColumn = (field: Field): field is keyof CsvColumns =>
+  field in COLUMN_WORDS;
+const amountColumns = (style: AmountStyle): Field[] =>
+  style === "SIGNED" ? ["amount"] : ["debit", "credit"];
+
+/** The fields a file of this kind has, the most telling first. */
+function fieldsOf(
+  format: ImportFormat,
+  csv: CsvSetup,
+  headers: readonly string[],
+): Field[] {
+  if (format !== "CSV")
+    return format === "OFX" || format === "QFX"
+      ? ["format", "ofxVersion"]
+      : ["format"];
+  // No column has a name until the separator is right.
+  if (headers.length === 0) return ["delimiter", "format"];
+  return [
+    "date",
+    "dateFormat",
+    "amountStyle",
+    ...amountColumns(csv.amountStyle),
+    "description",
+    "reference",
+    "payee",
+    "currency",
+    "delimiter",
+    "format",
+  ];
+}
+
+/** What the file did not say, so a person has to. */
+function unsaid(
+  format: ImportFormat,
+  csv: CsvSetup,
+  headers: readonly string[],
+): Field[] {
+  if (format !== "CSV") return [];
+  if (headers.length === 0) return ["delimiter"];
+  const { columns } = csv;
+  const amounts = amountColumns(csv.amountStyle).filter(
+    (field) => !columns[field as keyof CsvColumns],
   );
-  return (
-    <>
-      {column("date", "Date column", true)}
-      <FormField label="Dates look like">
-        <SearchPicker
-          label="Dates look like"
-          placeholder="Choose"
-          value={csv.dateFormat}
-          options={[...DATE_FORMAT_OPTIONS]}
-          onChange={(dateFormat) => onChange({ dateFormat })}
-        />
-      </FormField>
-      <FormField label="Amounts are in">
-        <SearchPicker
-          label="Amounts are in"
-          placeholder="Choose"
-          value={csv.amountStyle}
-          options={[
-            {
-              value: "SIGNED",
-              label: "One column",
-              subtitle: "Negative is money out",
-            },
-            { value: "SPLIT", label: "Debit and credit columns" },
-          ]}
-          onChange={(value) => onChange({ amountStyle: value as AmountStyle })}
-        />
-      </FormField>
-      {csv.amountStyle === "SIGNED" ? (
-        column("amount", "Amount column", true)
-      ) : (
-        <>
-          {column("debit", "Debit column", true)}
-          {column("credit", "Credit column", true)}
-        </>
-      )}
-      {column("description", "Description column")}
-      {column("reference", "Reference column")}
-      {column("payee", "Payee column")}
-      {column("currency", "Currency column")}
-    </>
-  );
+  return [
+    ...(columns.date ? [] : (["date"] as const)),
+    ...(csv.dateFormat ? [] : (["dateFormat"] as const)),
+    // Without an amount it may be that there are two columns of them.
+    ...(amounts.length > 0
+      ? (["amountStyle", ...amountColumns(csv.amountStyle)] as const)
+      : []),
+  ];
 }
 
 export function ImportStatementScreen(): React.JSX.Element {
@@ -168,6 +185,11 @@ export function ImportStatementScreen(): React.JSX.Element {
   const [format, setFormat] = useState<ImportFormat>("CSV");
   const [ofxVersion, setOfxVersion] = useState<1 | 2>(1);
   const [csv, setCsv] = useState<CsvSetup>(defaultCsvSetup);
+  /** The fields the file left open. They stay on the page once answered. */
+  const [asks, setAsks] = useState<Field[]>([]);
+  /** The person asked to see how the file is read. */
+  const [reading, setReading] = useState(false);
+  const [step, setStep] = useState<StepKey | undefined>();
   const [staged, setStaged] = useState<StagedImport | null>(null);
   const [onlySkipped, setOnlySkipped] = useState(false);
   // The server keeps a file it has seen as it first came in, so each check after
@@ -193,16 +215,27 @@ export function ImportStatementScreen(): React.JSX.Element {
       sentAs.current = null;
       check.reset();
       commit.reset();
-      setFormat(
-        formatFromHead(next.head) ?? formatFromName(next.name) ?? "CSV",
-      );
+      const known = formatFromHead(next.head) ?? formatFromName(next.name);
+      setFormat(known ?? "CSV");
       setOfxVersion(guessOfxVersion(next.head));
       const delimiter = detectDelimiter(firstLine(next.head));
-      setCsv({
+      const setup: CsvSetup = {
         ...defaultCsvSetup(),
         delimiter,
         ...readCsvSetup(next.head, delimiter),
-      });
+      };
+      setCsv(setup);
+      setReading(false);
+      setAsks([
+        ...(known ? [] : (["format"] as const)),
+        ...unsaid(
+          known ?? "CSV",
+          setup,
+          parseHeaders(firstLine(next.head), delimiter),
+        ),
+      ]);
+      // Another file starts again from the file.
+      setStep((now) => (now === "read" || now === "check" ? "file" : now));
     },
   });
   // The file picked on the Banking screen, once.
@@ -239,6 +272,13 @@ export function ImportStatementScreen(): React.JSX.Element {
       setOnlySkipped(false);
       setStaged(result);
     },
+    onError: (error) => {
+      const words = queryError(error);
+      if (/import format/.test(words)) {
+        ask(["format"]);
+        setStep("read");
+      } else if (/bank account is closed/.test(words)) setStep("account");
+    },
   });
   const commit = useMutation({
     meta: { success: "Statement imported" },
@@ -274,28 +314,160 @@ export function ImportStatementScreen(): React.JSX.Element {
   const rows = (review.data?.rows ?? []).filter(
     (row) => !onlySkipped || row.status !== "PARSED",
   );
-  const changesLeft = checks - 1 < MAX_COLUMN_CHANGES;
+  // Once checked it may be changed so many times; after that only another file.
+  const locked = staged !== null && checks - 1 >= MAX_COLUMN_CHANGES;
 
-  return (
-    <ScreenShell
-      route="/banking"
-      title="Import statement"
-      headerActions={
-        file && !commit.data
-          ? [
-              {
-                icon: "file",
-                label: "Choose another file",
-                onPress: () => load.mutate(null),
-              },
-            ]
-          : []
+  /** Keeps these on the page of questions, whatever is answered. */
+  const ask = (fields: readonly Field[]) =>
+    setAsks((now) => [...now, ...fields.filter((each) => !now.includes(each))]);
+  /** Read another way, it has to be checked again. */
+  const changed = () => {
+    check.reset();
+    commit.reset();
+    setStaged(null);
+  };
+  const setup = (next: CsvSetup) => {
+    changed();
+    setCsv(next);
+    if (file)
+      ask(
+        unsaid(
+          format,
+          next,
+          parseHeaders(firstLine(file.head), next.delimiter),
+        ),
+      );
+  };
+
+  const field = (key: Field, asked: boolean): React.JSX.Element => {
+    /** A question is answered at sight; the rest are one line each. */
+    const oneOf = <T extends string>(
+      label: string,
+      value: T,
+      options: readonly { value: T; label: string; subtitle?: string }[],
+      onChange: (value: T) => void,
+      hint?: string,
+    ) => (
+      <FormField key={key} label={label} hint={hint}>
+        {asked ? (
+          <Choices
+            options={options.map(({ subtitle, ...option }) => ({
+              ...option,
+              detail: subtitle,
+            }))}
+            value={value || null}
+            disabled={locked}
+            onChange={onChange}
+          />
+        ) : (
+          <SearchPicker
+            label={label}
+            placeholder="Choose"
+            value={value}
+            options={[...options]}
+            disabled={locked}
+            onChange={(next) => onChange(next as T)}
+          />
+        )}
+      </FormField>
+    );
+    if (isColumn(key)) {
+      const label = COLUMN_WORDS[key];
+      const needed =
+        key === "date" || amountColumns(csv.amountStyle).includes(key);
+      return (
+        <FormField key={key} label={label}>
+          <SearchPicker
+            label={label}
+            placeholder={needed ? "Choose a column" : "None"}
+            clearLabel={needed ? undefined : "None"}
+            value={csv.columns[key]}
+            options={headers.map((name) => ({ value: name, label: name }))}
+            disabled={locked}
+            onChange={(name) =>
+              setup({
+                ...csv,
+                columns: { ...csv.columns, [key]: name },
+                // Another date column may be written another way.
+                ...(key === "date" && name !== csv.columns.date && file
+                  ? {
+                      dateFormat: provenDateFormat(
+                        columnValues(file.head, csv.delimiter, name),
+                      ),
+                    }
+                  : {}),
+              })
+            }
+          />
+        </FormField>
+      );
+    }
+    switch (key) {
+      case "format":
+        return oneOf("File type", format, FORMAT_OPTIONS, (next) => {
+          changed();
+          setFormat(next);
+          ask(unsaid(next, csv, headers));
+        });
+      case "ofxVersion":
+        return oneOf(
+          "OFX version",
+          ofxVersion === 2 ? "2" : "1",
+          [
+            { value: "1", label: "OFX 1 (SGML)" },
+            { value: "2", label: "OFX 2 (XML)" },
+          ],
+          (next) => {
+            changed();
+            setOfxVersion(next === "2" ? 2 : 1);
+          },
+        );
+      case "delimiter":
+        return oneOf(
+          "Separator",
+          csv.delimiter,
+          DELIMITER_OPTIONS,
+          (delimiter) =>
+            setup({
+              ...csv,
+              delimiter,
+              ...readCsvSetup(file?.head ?? "", delimiter),
+            }),
+        );
+      case "dateFormat": {
+        const [sample] = columnValues(
+          file?.head ?? "",
+          csv.delimiter,
+          csv.columns.date,
+        );
+        return oneOf(
+          "Dates look like",
+          csv.dateFormat,
+          DATE_FORMAT_OPTIONS,
+          (dateFormat) => setup({ ...csv, dateFormat }),
+          sample ? `The first one is ${sample}` : undefined,
+        );
       }
-    >
-      {load.error ? (
-        <Notice tone="danger">{queryError(load.error)}</Notice>
-      ) : null}
-      {commit.data ? (
+      case "amountStyle":
+        return oneOf<AmountStyle>(
+          "Amounts are in",
+          csv.amountStyle,
+          [
+            {
+              value: "SIGNED",
+              label: "One column",
+              subtitle: "Negative is money out",
+            },
+            { value: "SPLIT", label: "Debit and credit columns" },
+          ],
+          (amountStyle) => setup({ ...csv, amountStyle }),
+        );
+    }
+  };
+
+  if (commit.data)
+    return (
+      <ScreenShell title="Import statement">
         <CardShell
           icon="check"
           title={
@@ -328,208 +500,276 @@ export function ImportStatementScreen(): React.JSX.Element {
             Review the lines
           </Button>
         </CardShell>
-      ) : !file ? (
-        <Button
-          block
-          icon="file"
-          loading={load.isPending}
-          onPress={() => load.mutate(null)}
-        >
-          Choose a file
+      </ScreenShell>
+    );
+
+  const account = banks.isLoading ? (
+    <RowsSkeleton label="Loading bank accounts" />
+  ) : banks.error ? (
+    <Notice
+      tone="danger"
+      action={
+        <Button variant="ghost" size="sm" onPress={() => void banks.refetch()}>
+          Try again
         </Button>
-      ) : staged ? (
-        <>
-          {hasBalances
-            ? (notes.isError
-                ? [
-                    {
-                      tone: "neutral",
-                      text: "The closing balance could not be checked.",
-                    },
-                  ]
-                : balanceNotes(notes.data ?? [], bank?.currency ?? "")
-              ).map((note) => (
-                <Notice
-                  key={note.text}
-                  tone={note.tone === "warning" ? "warning" : "info"}
-                >
-                  {note.text}
-                </Notice>
-              ))
-            : null}
-          <DataCard
-            icon="bank"
-            title={file.name}
-            loading={review.isPending}
-            error={review.error ? { message: queryError(review.error) } : null}
-            onRetry={() => void review.refetch()}
-            empty={{ title: "No lines in this file" }}
-          >
-            {(review.data?.rows.length ?? 0) > 0 && counts
-              ? [
-                  <View key="counts">
-                    <Kv label="Ready to import" value={String(counts.parsed)} />
-                    {counts.malformed > 0 ? (
-                      <Kv
-                        label="Unreadable, skipped"
-                        value={String(counts.malformed)}
-                      />
-                    ) : null}
-                    {counts.duplicate > 0 ? (
-                      <Kv
-                        label="Already imported, skipped"
-                        value={String(counts.duplicate)}
-                      />
-                    ) : null}
-                  </View>,
-                  <RecordTable
-                    key="rows"
-                    accessibilityLabel="Statement lines"
-                    columns={COLUMNS}
-                    rows={rows.slice(0, SHOWN_ROWS)}
-                    rowId={(row) => String(row.row_index)}
-                  />,
-                ]
-              : []}
-          </DataCard>
-          {skipped > 0 ? (
-            <Button
-              variant="ghost"
-              onPress={() => setOnlySkipped((only) => !only)}
+      }
+    >
+      {queryError(banks.error)}
+    </Notice>
+  ) : open.length === 0 ? (
+    <EmptyState icon="bank" title="No bank account yet" />
+  ) : open.length <= A_FEW ? (
+    <Choices
+      options={open.map((entry) => ({
+        value: entry.bank_account_id,
+        label: entry.display_name,
+        detail: entry.currency,
+        icon: "bank" as const,
+      }))}
+      value={bankId}
+      disabled={locked}
+      onChange={(next) => {
+        changed();
+        setBankId(next);
+      }}
+    />
+  ) : (
+    <SearchPicker
+      label="Bank account"
+      placeholder="Choose an account"
+      value={bankId}
+      options={open.map((entry) => ({
+        value: entry.bank_account_id,
+        label: entry.display_name,
+        subtitle: entry.currency,
+      }))}
+      disabled={locked}
+      onChange={(next) => {
+        changed();
+        setBankId(next);
+      }}
+    />
+  );
+
+  const questions = fieldsOf(format, csv, headers);
+  // Opened to look, it starts with what matters most.
+  const first: readonly Field[] = !reading
+    ? asks
+    : format === "CSV"
+      ? [
+          "date",
+          "dateFormat",
+          "amountStyle",
+          "amount",
+          "debit",
+          "credit",
+          ...asks,
+        ]
+      : questions;
+  const shown = questions.filter((key) => first.includes(key));
+  const rest = questions.filter((key) => !first.includes(key));
+  const read = (
+    <View>
+      {shown.map((key) => field(key, asks.includes(key)))}
+      {rest.length > 0 ? (
+        <Disclosure label="Everything else">
+          {rest.map((key) => field(key, false))}
+        </Disclosure>
+      ) : null}
+      {problem || locked ? (
+        <NText variant="small" color="secondary">
+          {problem ?? "To change this, choose the file again."}
+        </NText>
+      ) : null}
+    </View>
+  );
+
+  const chosen = file ? (
+    <>
+      <CardShell>
+        <ListRow
+          icon="file"
+          title={file.name}
+          subtitle={FORMAT_OPTIONS.find(({ value }) => value === format)?.label}
+        />
+        {open.length === 1 && bank ? (
+          <Kv label="Bank account" value={bank.display_name} />
+        ) : null}
+      </CardShell>
+      {asks.length === 0 && !reading ? (
+        <Button
+          variant="ghost"
+          onPress={() => {
+            setReading(true);
+            setStep("read");
+          }}
+        >
+          Change how it is read
+        </Button>
+      ) : null}
+    </>
+  ) : load.isPending ? (
+    <RowsSkeleton label="Reading the file" rows={1} />
+  ) : (
+    <NText variant="body" color="secondary">
+      CSV, OFX, QFX, MT940 or CAMT.053, up to 4 MB
+    </NText>
+  );
+
+  const found = (
+    <>
+      {hasBalances
+        ? (notes.isError
+            ? [
+                {
+                  tone: "neutral",
+                  text: "The closing balance could not be checked.",
+                },
+              ]
+            : balanceNotes(notes.data ?? [], bank?.currency ?? "")
+          ).map((note) => (
+            <Notice
+              key={note.text}
+              tone={note.tone === "warning" ? "warning" : "info"}
             >
-              {onlySkipped ? "Show every line" : "Show only skipped lines"}
-            </Button>
-          ) : null}
-          {commit.error ? (
-            <Notice tone="danger">{queryError(commit.error)}</Notice>
-          ) : null}
-          <Button
-            block
-            loading={commit.isPending}
-            disabled={!counts || counts.parsed === 0}
-            onPress={() => commit.mutate()}
-          >
-            {counts ? `Import ${lines(counts.parsed)}` : "Import"}
-          </Button>
-          {changesLeft ? (
-            <Button
-              variant="secondary"
-              block
-              disabled={commit.isPending}
-              onPress={() => {
-                commit.reset();
-                setStaged(null);
-              }}
-            >
-              {format === "CSV" ? "Change columns" : "Back"}
-            </Button>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <CardShell icon="bank" title={file.name}>
-            {banks.error ? (
-              <Notice tone="danger">{queryError(banks.error)}</Notice>
-            ) : null}
-            {open.length === 1 && bank ? (
-              <Kv label="Bank account" value={bank.display_name} />
-            ) : (
-              <FormField label="Bank account">
-                <SearchPicker
-                  label="Bank account"
-                  placeholder="Choose an account"
-                  value={bankId}
-                  options={open.map((entry) => ({
-                    value: entry.bank_account_id,
-                    label: entry.display_name,
-                    subtitle: entry.currency,
-                  }))}
-                  onChange={setBankId}
-                />
-              </FormField>
-            )}
-            <FormField label="File type">
-              <SearchPicker
-                label="File type"
-                placeholder="Choose"
-                value={format}
-                options={[...FORMAT_OPTIONS]}
-                onChange={(value) => setFormat(value as ImportFormat)}
-              />
-            </FormField>
-            {format === "OFX" || format === "QFX" ? (
-              <FormField label="OFX version">
-                <SearchPicker
-                  label="OFX version"
-                  placeholder="Choose"
-                  value={String(ofxVersion)}
-                  options={[
-                    { value: "1", label: "OFX 1 (SGML)" },
-                    { value: "2", label: "OFX 2 (XML)" },
-                  ]}
-                  onChange={(value) => setOfxVersion(value === "2" ? 2 : 1)}
-                />
-              </FormField>
-            ) : null}
-            {format === "CSV" ? (
-              <FormField label="Separator">
-                <SearchPicker
-                  label="Separator"
-                  placeholder="Choose"
-                  value={csv.delimiter}
-                  options={[...DELIMITER_OPTIONS]}
-                  onChange={(value) => {
-                    const delimiter = value as Delimiter;
-                    setCsv((now) => ({
-                      ...now,
-                      delimiter,
-                      ...readCsvSetup(file.head, delimiter),
-                    }));
-                  }}
-                />
-              </FormField>
-            ) : null}
-          </CardShell>
-          {format === "CSV" && headers.length > 0 ? (
-            <CardShell icon="filter" title="Columns">
-              <ColumnPickers
-                csv={csv}
-                headers={headers}
-                onChange={(patch) =>
-                  setCsv((now) => ({
-                    ...now,
-                    // Another date column may be written another way.
-                    ...(patch.columns && patch.columns.date !== now.columns.date
-                      ? {
-                          dateFormat: provenDateFormat(
-                            columnValues(
-                              file.head,
-                              now.delimiter,
-                              patch.columns.date,
-                            ),
-                          ),
-                        }
-                      : {}),
-                    ...patch,
-                  }))
-                }
-              />
-            </CardShell>
-          ) : null}
-          {problem ? <Notice tone="warning">{problem}</Notice> : null}
-          {check.error ? (
-            <Notice tone="danger">{queryError(check.error)}</Notice>
-          ) : null}
-          <Button
-            block
-            loading={check.isPending}
-            disabled={!bank || problem !== null}
-            onPress={() => check.mutate()}
-          >
-            Check file
-          </Button>
-        </>
-      )}
-    </ScreenShell>
+              {note.text}
+            </Notice>
+          ))
+        : null}
+      <DataCard
+        icon="bank"
+        title={file?.name ?? ""}
+        loading={review.isPending}
+        error={review.error ? { message: queryError(review.error) } : null}
+        onRetry={() => void review.refetch()}
+        empty={{ title: "No lines in this file" }}
+      >
+        {(review.data?.rows.length ?? 0) > 0 && counts
+          ? [
+              <View key="counts">
+                <Kv label="Ready to import" value={String(counts.parsed)} />
+                {counts.malformed > 0 ? (
+                  <Kv
+                    label="Unreadable, skipped"
+                    value={String(counts.malformed)}
+                  />
+                ) : null}
+                {counts.duplicate > 0 ? (
+                  <Kv
+                    label="Already imported, skipped"
+                    value={String(counts.duplicate)}
+                  />
+                ) : null}
+              </View>,
+              <RecordTable
+                key="rows"
+                accessibilityLabel="Statement lines"
+                columns={COLUMNS}
+                rows={rows.slice(0, SHOWN_ROWS)}
+                rowId={(row) => String(row.row_index)}
+              />,
+            ]
+          : []}
+      </DataCard>
+      {skipped > 0 ? (
+        <Button variant="ghost" onPress={() => setOnlySkipped((only) => !only)}>
+          {onlySkipped ? "Show every line" : "Show only skipped lines"}
+        </Button>
+      ) : null}
+    </>
+  );
+
+  const asksHow = file !== null && (asks.length > 0 || reading);
+  const steps: WizardStep[] = [
+    // With one account there is nothing to choose.
+    ...(open.length === 1
+      ? []
+      : [
+          {
+            key: "account",
+            title: "Which account is it for?",
+            content: account,
+            ready: !!bank,
+          },
+        ]),
+    {
+      key: "file",
+      title: file ? "Is this the statement?" : "Which statement?",
+      content: chosen,
+      ready: !file || !!bank,
+      next: !file ? "Choose a file" : asksHow ? "Continue" : "Check file",
+    },
+    ...(asksHow
+      ? [
+          {
+            key: "read",
+            title: "How is it written?",
+            content: read,
+            ready: !!bank && problem === null,
+            next: "Check file",
+          },
+        ]
+      : []),
+    {
+      key: "check",
+      title: "Is this what it says?",
+      content: found,
+      ready: !!staged && !!counts && counts.parsed > 0,
+    },
+  ];
+  const error = commit.error ?? check.error ?? load.error;
+
+  return (
+    <Wizard
+      title="Import statement"
+      steps={steps}
+      step={step}
+      onStep={(next) => {
+        load.reset();
+        check.reset();
+        commit.reset();
+        setStep(next as StepKey);
+      }}
+      onNext={async (from) => {
+        if (from === "file" && !file) {
+          await load.mutateAsync(null);
+          // It is shown before anything is made of it.
+          return false;
+        }
+        // Read the same way as before, it needs no second check.
+        if (staged) return true;
+        // Another file chosen from the last step still has its questions.
+        if (from === "file" && asksHow) {
+          haptic.selection();
+          check.reset();
+          setStep("read");
+          return false;
+        }
+        if (from !== "account") await check.mutateAsync();
+        return true;
+      }}
+      finish={{
+        label: counts ? `Import ${lines(counts.parsed)}` : "Import",
+        onPress: () => commit.mutate(),
+      }}
+      pending={load.isPending || commit.isPending}
+      error={error ? queryError(error) : null}
+      errorTone={
+        error && error === commit.error && !answered(error)
+          ? "warning"
+          : "danger"
+      }
+      headerActions={
+        file
+          ? [
+              {
+                icon: "file",
+                label: "Choose another file",
+                onPress: () => load.mutate(null),
+              },
+            ]
+          : []
+      }
+    />
   );
 }

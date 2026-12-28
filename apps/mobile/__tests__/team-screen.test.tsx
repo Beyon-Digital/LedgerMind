@@ -134,6 +134,25 @@ describe("Settings > Team", () => {
     expect(screen.getByText("Shown once. Single use.")).toBeTruthy();
   });
 
+  it("asks for the role in a picker and keeps the expiry quiet", async () => {
+    jest.mocked(createInviteLink).mockResolvedValue({ token: "tok-2" });
+    mountScreen(<TeamScreen />);
+    fireEvent.press(await screen.findByText("Invite someone"));
+    fireEvent.press(screen.getByLabelText("Role: Data entry"));
+    fireEvent.press((await screen.findAllByText("Finance manager")).at(-1)!);
+    fireEvent.changeText(screen.getByLabelText("Who is this for?"), " Mira ");
+    expect(screen.queryByText("7 days")).toBeNull();
+    fireEvent.press(screen.getByText("Link expires in 3 days"));
+    fireEvent.press(screen.getByText("7 days"));
+    fireEvent.press(screen.getByText("Create link"));
+    expect(await screen.findByText("Share link")).toBeTruthy();
+    expect(createInviteLink).toHaveBeenCalledWith({
+      role: "FINANCE_MANAGER",
+      ttl_hours: 168,
+      note: "Mira",
+    });
+  });
+
   it("tells anyone but an owner who can manage the team", async () => {
     jest
       .mocked(listMembers)

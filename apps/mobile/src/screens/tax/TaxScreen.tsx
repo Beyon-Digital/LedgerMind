@@ -1,184 +1,161 @@
-import React, { useState } from "react";
+//! `screen.tax`: where tax work starts. One thing to do now, this month's GST or
+//! the first registration, and a row for each of the rest.
+
+import React from "react";
+import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
+import { gstApi, indiaToday, taxV2Api } from "@finops/api-client";
 import {
   Button,
-  CardShell,
-  DataCard,
-  Kv,
+  Card,
+  IconChip,
   ListRow,
   NText,
   useTheme,
 } from "@finops/ui-native";
 
-import { stale, workspaceKeys } from "../../lib/query";
-import { useTaxName } from "../../lib/standard-hooks";
-import { queryError, useActiveTenant } from "../../lib/ui-hooks";
-import {
-  fmtDate,
-  fmtDateTime,
-  getExtensionPack,
-  listExtensionPacks,
-  pick,
-  shortId,
-  statusTone,
-  titleCase,
-} from "../../lib/workbench";
-import { GstReturnScreen } from "./GstReturnScreen";
-import { RegistrationsCard } from "./RegistrationsCard";
 import { ScreenShell } from "../../components/shell";
+import { RecordSkeleton } from "../../components/skeletons";
+import { getPreferences } from "../../lib/preferences";
+import { stale, workspaceKeys } from "../../lib/query";
+import { useActiveTenant } from "../../lib/ui-hooks";
+import { monthTitle } from "./gst-words";
 
-/** `screen.tax` — "Tax readiness": extension packs are the v2 tax
- * surface (config_rows carry tax_rate/return_form/numbering/…). Lists
- * packs; tapping one shows its config rows and activation events. */
-export function TaxScreen(): React.JSX.Element {
+function Next({
+  title,
+  detail,
+  action,
+  onPress,
+}: {
+  title: string;
+  detail: string;
+  action: string;
+  onPress: () => void;
+}): React.JSX.Element {
   const { colors } = useTheme();
-  const router = useRouter();
-  const [advanced, setAdvanced] = useState(false);
-  const tenant = useActiveTenant();
-  const taxName = useTaxName();
-  const [packKey, setPackKey] = useState<{
-    pack_id: string;
-    pack_version: string;
-  } | null>(null);
-
-  const packs = useQuery({
-    queryKey: workspaceKeys.tax(tenant),
-    staleTime: stale.taxPacks,
-    queryFn: ({ signal }) => listExtensionPacks({ signal }),
-  });
-  const pack = useQuery({
-    queryKey: [
-      ...workspaceKeys.tax(tenant),
-      "pack",
-      packKey?.pack_id,
-      packKey?.pack_version,
-    ],
-    staleTime: stale.taxPacks,
-    enabled: packKey != null,
-    queryFn: ({ signal }) =>
-      getExtensionPack(packKey!.pack_id, packKey!.pack_version, { signal }),
-  });
-  const detail = pack.data;
-
   return (
-    <ScreenShell
-      route="/tax"
-      title={taxName}
-      headerAction={
-        taxName === "GST"
-          ? {
-              icon: "clock",
-              label: "GST returns",
-              onPress: () => router.push("/tax/returns" as never),
-            }
-          : undefined
-      }
-    >
-      <GstReturnScreen />
-      <Button variant="secondary" onPress={() => setAdvanced(!advanced)}>
-        {advanced ? "Hide tax setup" : "Tax setup"}
+    <Card style={styles.next}>
+      <IconChip icon="tax" size="xl" tone="accent" />
+      <View style={styles.words}>
+        <NText
+          variant="title"
+          accessibilityRole="header"
+          color={colors.textPrimary}
+        >
+          {title}
+        </NText>
+        <NText variant="body" color={colors.textSecondary}>
+          {detail}
+        </NText>
+      </View>
+      <Button block size="lg" onPress={onPress}>
+        {action}
       </Button>
-      {advanced ? (
-        <>
-          <RegistrationsCard />
-          <DataCard
-            icon="tax"
-            title="Packs"
-            subtitle="Jurisdiction packs — tap one for rates and forms."
-            loading={packs.isLoading}
-            error={packs.error ? { message: queryError(packs.error) } : null}
-            onRetry={() => void packs.refetch()}
-            empty={{
-              title: "No packs installed",
-              body: "Tax packs are installed per entity — none are registered here yet.",
-            }}
-          >
-            {(packs.data?.items ?? []).map((p) => (
-              <ListRow
-                key={`${p.pack_id}-${p.pack_version}`}
-                icon="tax"
-                title={`${p.display_name} ${p.pack_version}`}
-                subtitle={`${titleCase(p.kind)} · ${pick(p.jurisdiction)}`}
-                status={{
-                  label: titleCase(p.state),
-                  tone: statusTone(p.state),
-                }}
-                onPress={() =>
-                  setPackKey({
-                    pack_id: p.pack_id,
-                    pack_version: p.pack_version,
-                  })
-                }
-              />
-            ))}
-          </DataCard>
-          {packKey ? (
-            <>
-              {detail ? (
-                <CardShell
-                  icon="tax"
-                  title={`${detail.display_name} ${detail.pack_version}`}
-                  subtitle={`${pick(detail.jurisdiction)} · compat ${detail.compat_min}–${detail.compat_max}`}
-                >
-                  <Kv label="State" value={titleCase(detail.state)} />
-                  <Kv label="Manifest" value={shortId(detail.manifest_hash)} />
-                  <Kv
-                    label="Reviewed"
-                    value={fmtDateTime(detail.reviewed_at)}
-                  />
-                  <Kv
-                    label="Config rows"
-                    value={String((detail.config_rows ?? []).length)}
-                  />
-                </CardShell>
-              ) : null}
-              <DataCard
-                icon="settings"
-                title="Config rows"
-                subtitle="Rates, forms, numbering, payment files, reporting maps."
-                loading={pack.isLoading}
-                error={pack.error ? { message: queryError(pack.error) } : null}
-                onRetry={() => void pack.refetch()}
-                empty={{
-                  title: "No config rows",
-                  body: "This pack has no config rows.",
-                }}
-              >
-                {(detail?.config_rows ?? []).map((r, i) => (
-                  <ListRow
-                    key={`${r.row_key}-${i}`}
-                    icon="tax"
-                    title={r.row_key}
-                    subtitle={`${titleCase(r.row_kind)} · ${pick(r.jurisdiction)} · ${fmtDate(r.effective_from)}${r.effective_to ? ` → ${fmtDate(r.effective_to)}` : ""}`}
-                  />
-                ))}
-              </DataCard>
-              <DataCard
-                icon="clock"
-                title="Activation events"
-                loading={pack.isLoading}
-                empty={{
-                  title: "No activations",
-                  body: "This pack has no activation events.",
-                }}
-              >
-                {(detail?.activations ?? []).map((a) => (
-                  <ListRow
-                    key={a.activation_id}
-                    icon="clock"
-                    title={titleCase(a.event)}
-                    subtitle={`${pick(a.scope)} · ${fmtDateTime(a.created_at)}`}
-                  />
-                ))}
-              </DataCard>
-              <NText variant="small" color={colors.textTertiary}>
-                Filing is not available.
-              </NText>
-            </>
-          ) : null}
-        </>
+    </Card>
+  );
+}
+
+export function TaxScreen(): React.JSX.Element {
+  const router = useRouter();
+  const tenant = useActiveTenant();
+  const period = indiaToday().slice(0, 7);
+  const preferences = useQuery({
+    queryKey: workspaceKeys.preferences(tenant),
+    staleTime: stale.tenants,
+    queryFn: ({ signal }) => getPreferences({ signal }),
+  });
+  const gst = preferences.data?.country === "IN";
+  const registrations = useQuery({
+    queryKey: workspaceKeys.taxRegistrations(tenant),
+    staleTime: stale.tax,
+    queryFn: ({ signal }) =>
+      taxV2Api.registrations({ include_inactive: true }, { signal }),
+  });
+  const draft = useQuery({
+    queryKey: ["lm", tenant, "gst-draft", period],
+    enabled: gst,
+    queryFn: ({ signal }) => gstApi.draft(period, { signal }),
+  });
+  const on = (registrations.data?.registrations ?? []).filter(
+    (registration) => registration.is_active,
+  );
+  // Only a list that was read can say there is no registration yet.
+  const first = registrations.data?.can_configure === true && on.length === 0;
+  const open = (path: string) => () => router.push(path as never);
+  const waiting = draft.data?.summary.needs_review ?? 0;
+
+  if (preferences.isPending || registrations.isPending)
+    return (
+      <ScreenShell route="/tax" title="Tax">
+        <RecordSkeleton label="Loading tax" />
+      </ScreenShell>
+    );
+  return (
+    <ScreenShell route="/tax" title={gst ? "GST" : "Tax"}>
+      {first ? (
+        <Next
+          title={gst ? "Add your GSTIN" : "Add your tax number"}
+          detail="So tax goes on your invoices and bills"
+          action="Add registration"
+          onPress={open("/tax/registrations?add=1")}
+        />
+      ) : gst ? (
+        <Next
+          title={monthTitle(period)}
+          detail={
+            !draft.data
+              ? "Not started"
+              : waiting > 0
+                ? `${waiting} to check`
+                : "Papers saved"
+          }
+          action={draft.data ? "Continue" : "Prepare GST"}
+          onPress={open("/tax/prepare")}
+        />
       ) : null}
+      <Card style={styles.rows}>
+        {gst && first ? (
+          <ListRow
+            icon="tax"
+            title="Prepare GST"
+            subtitle={monthTitle(period)}
+            onPress={open("/tax/prepare")}
+          />
+        ) : null}
+        {gst ? (
+          <ListRow
+            icon="calendar"
+            title="Returns"
+            subtitle="Due and filed"
+            onPress={open("/tax/returns")}
+          />
+        ) : null}
+        <ListRow
+          icon="shield"
+          title="Registrations"
+          subtitle={
+            on.length === 0
+              ? "None yet"
+              : on.length === 1
+                ? on[0]!.registration_number || on[0]!.jurisdiction
+                : `${on.length} on`
+          }
+          onPress={open("/tax/registrations")}
+        />
+        <ListRow
+          icon="book"
+          title="Tax rules"
+          subtitle="Rates and forms in use"
+          onPress={open("/tax/rules")}
+        />
+      </Card>
     </ScreenShell>
   );
 }
+
+const styles = StyleSheet.create({
+  next: { gap: 18, padding: 20 },
+  words: { gap: 2 },
+  rows: { paddingVertical: 4 },
+});

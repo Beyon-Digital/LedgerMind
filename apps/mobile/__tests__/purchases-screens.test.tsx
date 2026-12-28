@@ -47,12 +47,17 @@ jest.mock("../src/components/shell", () => {
       children,
       headerAction,
       headerActions,
+      onBack,
     }: {
       children: React.ReactNode;
       headerAction?: { label: string; onPress: () => void };
       headerActions?: { label: string; onPress: () => void }[];
+      onBack?: () => void;
     }) => (
       <View>
+        {onBack ? (
+          <Pressable accessibilityLabel="Back" onPress={onBack} />
+        ) : null}
         {[
           ...(headerActions ?? []),
           ...(headerAction ? [headerAction] : []),
@@ -172,20 +177,42 @@ const answer = (result: Record<string, unknown> = {}, over = {}) =>
 const press = (name: string) =>
   fireEvent.press(screen.getByRole("button", { name }));
 
-async function fillBill() {
-  await screen.findByLabelText("Vendor: Choose a vendor");
-  fireEvent.press(screen.getByLabelText("Vendor: Choose a vendor"));
+/** Goes on, and waits for the step with this question. */
+async function next(title: string) {
+  press("Continue");
+  await screen.findByText(title);
+}
+/** The sheet is closed without its button. */
+const swipeAway = (title: string) =>
+  fireEvent(screen.getByText(title), "accessibilityEscape");
+const back = () => fireEvent.press(screen.getByLabelText("Back"));
+
+async function chooseVendor() {
+  fireEvent.press(await screen.findByLabelText("Vendor: Choose a vendor"));
   fireEvent.press(await screen.findByText("Acme Supplies"));
+}
+
+/** Every step of a bill, up to the check at the end. */
+async function fillBill() {
+  await chooseVendor();
+  await next("What does the bill say?");
+  await screen.findByLabelText("Currency: INR");
   fireEvent.changeText(
     screen.getByLabelText("Vendor invoice number"),
     "INV-77",
   );
   fireEvent.changeText(screen.getAllByLabelText("date")[0]!, "2026-12-01");
+  await next("What is it for?");
+  press("Add line");
   fireEvent.changeText(screen.getByLabelText("Description, line 1"), "Paper");
   fireEvent.changeText(
     screen.getByLabelText("Unit price, line 1"),
     "12345678901.2345",
   );
+  press("Done");
+  await next("Anything to add?");
+  press("Skip");
+  await screen.findByText("All correct?");
 }
 
 describe("a bill entered by hand", () => {
@@ -193,11 +220,116 @@ describe("a bill entered by hand", () => {
     const command = jest.spyOn(financeV2Api, "commandWithRecovery");
     mountScreen(<BillNewScreen />);
     await screen.findByLabelText("Vendor: Choose a vendor");
-    press("Save");
+    press("Continue");
     expect(
-      screen.getByText("Choose the vendor this bill is from."),
+      await screen.findByText("Choose the vendor this bill is from."),
     ).toBeTruthy();
+    await chooseVendor();
+    await next("What does the bill say?");
+    press("Continue");
+    expect(
+      await screen.findByText("Enter the vendor's invoice number."),
+    ).toBeTruthy();
+    expect(screen.getByText("Enter the invoice date.")).toBeTruthy();
+    fireEvent.changeText(
+      screen.getByLabelText("Vendor invoice number"),
+      "INV-77",
+    );
+    fireEvent.changeText(screen.getAllByLabelText("date")[0]!, "2026-12-01");
+    await next("What is it for?");
+    press("Continue");
+    expect(await screen.findByText("Add at least one line.")).toBeTruthy();
+    press("Add line");
+    fireEvent.changeText(screen.getByLabelText("Description, line 1"), "Paper");
+    press("Done");
     expect(screen.getByText("Enter the unit price.")).toBeTruthy();
+    // Closed as it is, it is marked, and going on opens it again.
+    swipeAway("Line 1");
+    expect(screen.getByText("Not finished")).toBeTruthy();
+    expect(screen.queryByLabelText("Unit price, line 1")).toBeNull();
+    press("Continue");
+    expect(await screen.findByText("Enter the unit price.")).toBeTruthy();
+    expect(screen.getByText("What is it for?")).toBeTruthy();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("asks one question a step, and Back keeps what was typed", async () => {
+    mountScreen(<BillNewScreen />);
+    await fillBill();
+    // The check shows every answer, the amount exactly.
+    expect(
+      screen.getByLabelText(/^From\. Vendor: Acme Supplies\./),
+    ).toBeTruthy();
+    expect(
+      screen.getByLabelText(
+        /^Bill\. Vendor invoice number: INV-77\. Invoice date: 2026-12-01\. Currency: INR\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.getAllByText("₹12,34,56,78,901.2345")).toHaveLength(2);
+    back();
+    expect(screen.getByText("Anything to add?")).toBeTruthy();
+    back();
+    fireEvent.press(screen.getByText("Paper"));
+    expect(screen.getByLabelText("Unit price, line 1").props.value).toBe(
+      "12345678901.2345",
+    );
+    press("Done");
+    back();
+    expect(screen.getByDisplayValue("INV-77")).toBeTruthy();
+    back();
+    expect(screen.getByLabelText("Vendor: Acme Supplies")).toBeTruthy();
+    expect(screen.queryByLabelText("Back")).toBeNull();
+  });
+
+  it("drops a line nobody wrote on, and removes one that is not wanted", async () => {
+    mountScreen(<BillNewScreen />);
+    await chooseVendor();
+    await next("What does the bill say?");
+    fireEvent.changeText(screen.getByLabelText("Vendor invoice number"), "1");
+    fireEvent.changeText(screen.getAllByLabelText("date")[0]!, "2026-12-01");
+    await next("What is it for?");
+    press("Add line");
+    swipeAway("Line 1");
+    expect(screen.queryByText("New line")).toBeNull();
+    press("Add line");
+    fireEvent.changeText(screen.getByLabelText("Description, line 1"), "Paper");
+    swipeAway("Line 1");
+    fireEvent.press(screen.getByText("Paper"));
+    press("Remove");
+    expect(screen.queryByText("Paper")).toBeNull();
+  });
+
+  it("goes to the invoice number when another bill has it", async () => {
+    jest
+      .spyOn(financeV2Api, "commandWithRecovery")
+      .mockResolvedValueOnce(answer({ header_id: "h1" }))
+      .mockResolvedValueOnce(
+        answer({ duplicate_conflict: true, duplicate_of_bill_id: "b0" }),
+      );
+    mountScreen(<BillNewScreen />);
+    await fillBill();
+    press("Save");
+    await screen.findByText(
+      /with the reference "INV-77", but with a different/,
+    );
+    expect(screen.getByDisplayValue("INV-77")).toBeTruthy();
+    press("Open the existing bill");
+    expect(mockPush).toHaveBeenLastCalledWith("/money/bills/b0");
+  });
+
+  it("saves, approves and posts only after a confirmation", async () => {
+    const command = jest
+      .spyOn(financeV2Api, "commandWithRecovery")
+      .mockResolvedValue(answer({ header_id: "h1" }));
+    jest.mocked(Alert.alert).mockImplementation(() => undefined);
+    mountScreen(<BillNewScreen />);
+    await fillBill();
+    press("Save and approve");
+    expect(Alert.alert).toHaveBeenCalledWith(
+      "Save, approve and post this bill?",
+      undefined,
+      expect.anything(),
+    );
     expect(command).not.toHaveBeenCalled();
   });
 
@@ -252,7 +384,8 @@ describe("a bill entered by hand", () => {
   it("offers approval only to a person who may do every step", async () => {
     scope(["bill:draft"]);
     mountScreen(<BillNewScreen />);
-    await screen.findByLabelText("Vendor: Choose a vendor");
+    await fillBill();
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Save and approve" }),
     ).toBeNull();
@@ -269,7 +402,13 @@ describe("a bill entered by hand", () => {
       costing_policy: null,
     };
     mountScreen(<BillNewScreen />);
-    await screen.findByDisplayValue("Cartons");
+    await screen.findByLabelText("Vendor: Acme Supplies");
+    await next("What does the bill say?");
+    fireEvent.changeText(screen.getByLabelText("Vendor invoice number"), "1");
+    fireEvent.changeText(screen.getAllByLabelText("date")[0]!, "2026-12-01");
+    await next("What is it for?");
+    fireEvent.press(screen.getByText("Cartons"));
+    expect(screen.getByDisplayValue("Cartons")).toBeTruthy();
     expect(screen.getByDisplayValue("3")).toBeTruthy();
     expect(screen.getByDisplayValue("25.0000")).toBeTruthy();
   });
@@ -416,22 +555,80 @@ describe("a purchase order", () => {
 });
 
 describe("a new purchase order", () => {
+  /** The first step, and a blank line open in the second. */
+  const fillOrder = async () => {
+    await chooseVendor();
+    await screen.findByLabelText("Currency: INR");
+    fireEvent.changeText(screen.getByLabelText("Your reference"), "PO-7");
+    await next("What are you ordering?");
+    press("Add line");
+  };
+
+  it("asks one question a step, and Back keeps what was typed", async () => {
+    const command = jest
+      .spyOn(financeV2Api, "commandWithRecovery")
+      .mockResolvedValue(
+        answer(
+          {},
+          { state: "DENIED", error_reason: "proc_purchase_orders:PO-7" },
+        ),
+      );
+    mountScreen(<PurchaseOrderNewScreen />);
+    await screen.findByLabelText("Vendor: Choose a vendor");
+    press("Continue");
+    await screen.findByText("Choose a vendor.");
+    await fillOrder();
+    fireEvent.changeText(
+      screen.getByLabelText("Description, line 1"),
+      "Cartons",
+    );
+    fireEvent.changeText(screen.getByLabelText("Unit price, line 1"), "12.5");
+    fireEvent.press(
+      screen.getByLabelText("Account, line 1: Choose an account"),
+    );
+    fireEvent.press(await screen.findByText("Office supplies"));
+    press("More details");
+    fireEvent.changeText(
+      screen.getByLabelText("Extra you will accept, line 1"),
+      "101",
+    );
+    press("Done");
+    expect(screen.getByText("Enter a percentage from 0 to 100.")).toBeTruthy();
+    fireEvent.changeText(
+      screen.getByLabelText("Extra you will accept, line 1"),
+      "5",
+    );
+    press("Done");
+    await next("All correct?");
+    back();
+    expect(screen.getByText("Cartons")).toBeTruthy();
+    back();
+    expect(screen.getByDisplayValue("PO-7")).toBeTruthy();
+    await next("What are you ordering?");
+    await next("All correct?");
+
+    // A reference that is taken goes back to where it was typed.
+    press("Create order");
+    await screen.findByText(/An order with this reference already exists/);
+    expect(screen.getByDisplayValue("PO-7")).toBeTruthy();
+    expect(command.mock.calls[0]![1]).toMatchObject({
+      lines: [{ over_tolerance_pct: "5" }],
+    });
+  });
+
   it("needs an account, then creates the whole order", async () => {
     const command = jest
       .spyOn(financeV2Api, "commandWithRecovery")
       .mockResolvedValue(answer({ po: { po_id: "po-new" } }));
     mountScreen(<PurchaseOrderNewScreen />);
-    fireEvent.press(await screen.findByLabelText("Vendor: Choose a vendor"));
-    fireEvent.press(await screen.findByText("Acme Supplies"));
-    await screen.findByLabelText("Currency: INR");
-    fireEvent.changeText(screen.getByLabelText("Your reference"), "PO-7");
+    await fillOrder();
     fireEvent.changeText(
       screen.getByLabelText("Description, line 1"),
       "Cartons",
     );
     fireEvent.changeText(screen.getByLabelText("Quantity, line 1"), "20");
     fireEvent.changeText(screen.getByLabelText("Unit price, line 1"), "12.5");
-    press("Create order");
+    press("Done");
     expect(
       screen.getByText("Choose the account this cost belongs to."),
     ).toBeTruthy();
@@ -441,6 +638,8 @@ describe("a new purchase order", () => {
       screen.getByLabelText("Account, line 1: Choose an account"),
     );
     fireEvent.press(await screen.findByText("Office supplies"));
+    press("Done");
+    await next("All correct?");
     press("Create order");
     await waitFor(() =>
       expect(mockReplace).toHaveBeenCalledWith("/purchases/orders/po-new"),
@@ -570,13 +769,21 @@ describe("vendor credits", () => {
       await screen.findByLabelText("Bill to credit: Choose a bill"),
     );
     fireEvent.press(await screen.findByText("BILL-4 · Acme Supplies"));
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.changeText(screen.getByLabelText("Reason"), "Damaged goods");
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Add vendor credit" }).props
-          .accessibilityState?.disabled,
-      ).toBeFalsy(),
+      expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled(),
     );
+    await next("All correct?");
+    // Back keeps what was typed.
+    back();
+    expect(screen.getByText("Which bill are you crediting?")).toBeTruthy();
+    expect(screen.getByDisplayValue("Damaged goods")).toBeTruthy();
+    await next("All correct?");
+    expect(
+      screen.getByRole("button", { name: "Add vendor credit" }).props
+        .accessibilityState?.disabled,
+    ).toBeFalsy();
     press("Add vendor credit");
     await waitFor(() =>
       expect(mockReplace).toHaveBeenCalledWith("/purchases/vendor-credits"),

@@ -416,6 +416,7 @@ describe("a paid expense", () => {
     mountScreen(<QuickExpenseScreen />);
     await screen.findByLabelText("Paid from: HDFC Current");
     fireEvent.changeText(screen.getByLabelText("Amount"), "10.0000");
+    fireEvent.press(screen.getByRole("button", { name: "Continue" }));
     fireEvent.press(screen.getByLabelText("Category: Choose an account"));
     fireEvent.press(await screen.findByText("Office supplies"));
     fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
@@ -434,12 +435,18 @@ describe("a paid expense", () => {
     // With one account there is nothing to choose.
     await screen.findByLabelText("Paid from: HDFC Current");
     const save = () => screen.getByRole("button", { name: "Save expense" });
+    const next = () => screen.getByRole("button", { name: "Continue" });
     fireEvent.changeText(screen.getByLabelText("Amount"), "0.0000");
-    expect(save().props.accessibilityState?.disabled).toBe(true);
+    // Nothing was paid: there is no way on to Save.
+    expect(next().props.accessibilityState?.disabled).toBe(true);
+    fireEvent.press(next());
+    expect(screen.queryByText("Save expense")).toBeNull();
     fireEvent.changeText(
       screen.getByLabelText("Amount"),
       "12345678901234567890.1234",
     );
+    fireEvent.press(next());
+    expect(save().props.accessibilityState?.disabled).toBe(true);
     fireEvent.press(screen.getByLabelText("Category: Choose an account"));
     fireEvent.press(await screen.findByText("Office supplies"));
     fireEvent.press(save());

@@ -1,9 +1,16 @@
+//! A month's GST working papers, a question at a time: the month and the
+//! business, what was sold and bought, the match with GSTR-2B, the totals and
+//! what is shared. Each document opens as its own short wizard. These are
+//! papers for a review: nothing here is filed or posted.
+
 import React, { useEffect, useRef, useState } from "react";
-import { View } from "react-native";
+import { Alert, View } from "react-native";
+import { useRouter } from "expo-router";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import { useQuery } from "@tanstack/react-query";
 import {
+  blankGstAdvance,
   blankGstDraft,
   blankGstRecord,
   gstApi,
@@ -12,91 +19,95 @@ import {
   parseGstr2b,
   gstr2bExpectedDate,
   gstSectionsCsv,
-  requestJson,
-  suggestGstFields,
+  indiaToday,
+  type GstAdvance,
   type GstDraft,
   type GstDraftInput,
   type GstRecord,
-  formatMoney,
-  indiaToday,
 } from "@finops/api-client";
 import {
   Button,
-  CardShell,
+  Card,
+  Checkbox,
+  EmptyState,
+  ErrorState,
   FormField,
+  ListRow,
   NText,
   TextField,
-  Checkbox,
+  useTheme,
 } from "@finops/ui-native";
-import { DateField } from "../../components/date-field";
-import { pickDocument, uploadDocument } from "../../lib/documents";
-import { queryError, useActiveTenant } from "../../lib/ui-hooks";
-import { StatementReviewNative } from "./StatementReviewNative";
-import { GstTreatmentNative, GstSectionsNative } from "./GstEvidenceNative";
-import {
-  GstAdvanceAddNative,
-  GstAdvanceNative,
-  GstAdvanceSummaryNative,
-} from "./GstAdvanceNative";
+
+import { SearchPicker } from "../../components/search-picker";
+import { Sheet } from "../../components/sheet";
+import { ScreenShell } from "../../components/shell";
+import { RecordSkeleton } from "../../components/skeletons";
+import { Wizard, type WizardStep } from "../../components/wizard";
 import { answered, attemptKey } from "../../lib/attempt-key";
-const STEPS = ["Add records", "Check questions", "Review totals", "Export"];
-const STEP_ICONS = ["plus", "search", "accounting", "send"] as const;
-const KIND_ICONS = {
-  PURCHASE: "money-out",
-  SALE: "money-in",
-  PURCHASE_CREDIT: "refresh",
-  SALE_CREDIT: "refresh",
-} as const;
+import { pickDocument, uploadDocument } from "../../lib/documents";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { GstAdvanceWizard } from "./GstAdvanceWizard";
+import { GstRecordWizard, amountWords } from "./GstRecordWizard";
+import { GstTotals } from "./GstTotals";
+import { StatementReviewNative } from "./StatementReviewNative";
+import { KIND_NAMES, monthTitle, recentMonths } from "./gst-words";
+import { useGstIdentity } from "./use-gst-identity";
+
+/** The most documents and advances one month's papers hold. */
+const MOST = 100;
+const FULL = `One month holds ${MOST} documents and advances.`;
+
 export function GstReturnScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
   const [period, setPeriod] = useState(() => indiaToday().slice(0, 7));
-  const [monthLocked, setMonthLocked] = useState(false);
   return (
-    <>
-      <FormField label="Return month (YYYY-MM)">
-        <TextField
-          editable={!monthLocked}
-          accessibilityLabel="Return month"
-          value={period}
-          onChangeText={setPeriod}
-        />
-      </FormField>
-      {/^\d{4}-\d{2}$/.test(period) && (
-        <Editor
-          key={`${tenant}:${period}`}
-          tenant={tenant}
-          period={period}
-          onDirtyChange={setMonthLocked}
-        />
-      )}
-    </>
+    <Editor
+      key={`${tenant}:${period}`}
+      tenant={tenant}
+      period={period}
+      onPeriod={setPeriod}
+    />
   );
 }
+
+/** What is open over the papers. `made`: only just added, so it can go. */
+type Open =
+  | { kind: "record"; index: number; made: boolean }
+  | { kind: "advance"; index: number; made: boolean }
+  | { kind: "payments" }
+  | null;
+
 function Editor({
   tenant,
   period,
-  onDirtyChange,
+  onPeriod,
 }: {
   tenant: string;
   period: string;
-  onDirtyChange: (dirty: boolean) => void;
+  onPeriod: (period: string) => void;
 }): React.JSX.Element {
+  const { colors } = useTheme();
+  const router = useRouter();
   const query = useQuery({
     queryKey: ["lm", tenant, "gst-draft", period],
     queryFn: ({ signal }) => gstApi.draft(period, { signal }),
   });
+  const known = useGstIdentity();
   const [input, setInput] = useState<GstDraftInput>(() =>
     blankGstDraft(period),
   );
-  const entryCount = input.records.length + (input.advances?.length ?? 0);
+  const records = input.records;
+  const advances = input.advances ?? [];
+  const full = records.length + advances.length >= MOST;
   const [saved, setSaved] = useState<GstDraft | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState("month");
+  const [open, setOpen] = useState<Open>(null);
+  const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef<{ input: GstDraftInput; key: string } | null>(null);
   const live = useRef(true);
-  useEffect(() => onDirtyChange(dirty || busy), [dirty, busy, onDirtyChange]);
   useEffect(() => {
     live.current = true;
     return () => {
@@ -109,25 +120,34 @@ function Editor({
       setSaved(query.data);
     }
   }, [query.data, dirty]);
+  // A month with no papers yet starts with what the books already know. It is
+  // not an edit: nothing is lost by leaving, and a person still checks it.
+  const start = query.data === null && !dirty;
+  useEffect(() => {
+    if (!start) return;
+    setInput((old) => ({
+      ...old,
+      business_name: old.business_name || known.name,
+      gstin: old.gstin || known.gstin,
+    }));
+  }, [start, known.name, known.gstin]);
+
   function edit(patch: Partial<GstDraftInput>) {
     setInput((v) => ({ ...v, ...patch }));
     setDirty(true);
+    setError("");
     pending.current = null;
   }
-  function row(index: number, patch: Partial<GstRecord>) {
-    edit({
-      records: input.records.map((r, i) =>
-        i === index ? { ...r, ...patch, reviewed: patch.reviewed ?? false } : r,
-      ),
-    });
-  }
-  async function run(fn: () => Promise<void>) {
+  /** True when it went through; otherwise `error` says why not. */
+  async function run(fn: () => Promise<void>): Promise<boolean> {
     setBusy(true);
     setError("");
     try {
       await fn();
+      return true;
     } catch (e) {
       if (live.current) setError(queryError(e));
+      return false;
     } finally {
       if (live.current) setBusy(false);
     }
@@ -215,41 +235,63 @@ function Editor({
       UTI: "public.comma-separated-values-text",
     });
   }
-  async function importFile() {
+  async function addFile() {
     const file = await pickDocument();
     if (!file || !live.current) return;
-    if (entryCount >= 100)
-      throw new Error(
-        "This draft supports 100 invoice and advance entries in total.",
-      );
+    if (full) throw new Error(FULL);
     if (file.name.toLowerCase().endsWith(".json")) {
       const info = await FileSystem.getInfoAsync(file.uri);
       if (!info.exists || (info.size ?? 0) > 65536)
         throw new Error("Choose a JSON register under 64 KB.");
-      const records = parseGstRecords(
+      const read = parseGstRecords(
         await FileSystem.readAsStringAsync(file.uri),
       );
-      if (records.length + entryCount > 100)
-        throw new Error(
-          "This draft supports 100 invoice and advance entries in total.",
-        );
-      if (live.current) edit({ records: [...input.records, ...records] });
-    } else {
-      const object = await uploadDocument(file);
-      if (live.current)
-        edit({
-          records: [
-            ...input.records,
-            {
-              ...blankGstRecord(),
-              source_ref: `media:${object.id}`,
-              invoice_number: "",
-              notes:
-                "Check invoice number, date and amounts against the original document.",
-            },
-          ],
-        });
+      if (read.length + records.length + advances.length > MOST)
+        throw new Error(FULL);
+      if (live.current) edit({ records: [...records, ...read] });
+      return;
     }
+    const object = await uploadDocument(file);
+    if (!live.current) return;
+    edit({
+      records: [
+        ...records,
+        { ...blankGstRecord(), source_ref: `media:${object.id}` },
+      ],
+    });
+    setOpen({ kind: "record", index: records.length, made: true });
+  }
+  function addRecord() {
+    setAdding(false);
+    edit({ records: [...records, blankGstRecord()] });
+    setOpen({ kind: "record", index: records.length, made: true });
+  }
+  function addAdvance() {
+    setAdding(false);
+    edit({ advances: [...advances, blankGstAdvance()], sales_complete: false });
+    setOpen({ kind: "advance", index: advances.length, made: true });
+  }
+  const putRecords = (next: GstRecord[]) => {
+    edit({ records: next });
+    setOpen(null);
+  };
+  const putAdvances = (next: GstAdvance[]) => {
+    edit({ advances: next, sales_complete: false });
+    setOpen(null);
+  };
+
+  function leave() {
+    Alert.alert("Save these papers?", undefined, [
+      { text: "Keep editing", style: "cancel" },
+      { text: "Don’t save", style: "destructive", onPress: router.back },
+      {
+        text: "Save",
+        onPress: () =>
+          void run(save).then((done) => {
+            if (done) router.back();
+          }),
+      },
+    ]);
   }
   async function share() {
     if (!saved || dirty) return;
@@ -259,42 +301,105 @@ function Editor({
     await FileSystem.writeAsStringAsync(path, gstReviewPackage(saved));
     await Sharing.shareAsync(path, { mimeType: "application/json" });
   }
-  if (query.isPending)
-    return <NText accessibilityRole="text">Loading your GST draft…</NText>;
-  if (query.error)
+
+  if (query.isPending || query.error)
     return (
-      <CardShell icon="warning" title="We couldn’t load this month">
-        <NText>{queryError(query.error)}</NText>
-        <Button onPress={() => void query.refetch()}>Try again</Button>
-      </CardShell>
+      <ScreenShell title="Prepare GST">
+        {query.error ? (
+          <ErrorState
+            title="Couldn’t load this month"
+            body={queryError(query.error)}
+            onRetry={() => void query.refetch()}
+          />
+        ) : (
+          <RecordSkeleton label="Loading your GST papers" />
+        )}
+      </ScreenShell>
     );
-  return (
-    <View style={{ gap: 16 }}>
-      <CardShell
-        icon="tax"
-        title="Let’s prepare your GST"
-        subtitle="Monthly draft · GSTR-1 and GSTR-3B working papers"
-      >
-        <NText>
-          Add records, check the details, and review your totals. Open months
-          need the remaining records after month end.
-        </NText>
-      </CardShell>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {STEPS.map((label, i) => (
-          <Button
-            key={label}
-            icon={STEP_ICONS[i]}
-            disabled={busy}
-            variant={i === step ? "primary" : "secondary"}
-            onPress={() => setStep(i)}
-          >
-            {i + 1}. {label}
-          </Button>
-        ))}
-      </View>
-      {step === 0 && (
-        <CardShell icon="workspace" title="Your business and records">
+
+  if (open?.kind === "payments")
+    return (
+      <StatementReviewNative
+        records={records}
+        onBusyChange={setBusy}
+        onExit={() => setOpen(null)}
+      />
+    );
+  const record = open?.kind === "record" ? records[open.index] : undefined;
+  if (open?.kind === "record" && record) {
+    const without = () => records.filter((_, at) => at !== open.index);
+    return (
+      <GstRecordWizard
+        record={record}
+        period={period}
+        onSave={(next) =>
+          putRecords(records.map((r, at) => (at === open.index ? next : r)))
+        }
+        onRemove={open.made ? () => putRecords(without()) : undefined}
+        onExit={() => {
+          // One typed in and left at once was never anything.
+          const empty =
+            open.made &&
+            JSON.stringify(record) === JSON.stringify(blankGstRecord());
+          if (empty) putRecords(without());
+          else setOpen(null);
+        }}
+      />
+    );
+  }
+  const advance = open?.kind === "advance" ? advances[open.index] : undefined;
+  if (open?.kind === "advance" && advance) {
+    const without = () => advances.filter((_, at) => at !== open.index);
+    return (
+      <GstAdvanceWizard
+        advance={advance}
+        invoices={records}
+        period={period}
+        onSave={(next) =>
+          putAdvances(advances.map((a, at) => (at === open.index ? next : a)))
+        }
+        onRemove={open.made ? () => putAdvances(without()) : undefined}
+        onExit={() => (open.made ? putAdvances(without()) : setOpen(null))}
+      />
+    );
+  }
+
+  const state = (item: { reviewed: boolean; excluded: boolean }) =>
+    item.excluded
+      ? ({ label: "Left out", tone: "neutral" } as const)
+      : item.reviewed
+        ? ({ label: "Checked", tone: "success" } as const)
+        : ({ label: "To check", tone: "warning" } as const);
+  const statement = input.gstr2b;
+  const months = recentMonths(indiaToday());
+  const offline = saved?.summary.offline_export;
+
+  const steps: WizardStep[] = [
+    {
+      key: "month",
+      title: "Which month?",
+      ready: Boolean(input.business_name.trim()),
+      content: (
+        <View>
+          <FormField label="Month">
+            <SearchPicker
+              label="Month"
+              placeholder="Choose a month"
+              value={period}
+              options={(months.includes(period)
+                ? months
+                : [period, ...months]
+              ).map((month) => ({ value: month, label: monthTitle(month) }))}
+              onChange={(next) => {
+                if (next === period) return;
+                if (!dirty) return onPeriod(next);
+                void run(save).then((done) => {
+                  if (done) onPeriod(next);
+                });
+              }}
+              disabled={busy}
+            />
+          </FormField>
           <FormField label="Business name">
             <TextField
               accessibilityLabel="Business name"
@@ -309,6 +414,7 @@ function Editor({
               editable={!busy}
               value={input.gstin}
               autoCapitalize="characters"
+              autoCorrect={false}
               maxLength={15}
               onChangeText={(gstin) =>
                 edit({
@@ -318,347 +424,263 @@ function Editor({
               }
             />
           </FormField>
-          <NText>
-            Upload a bill, statement or prepared JSON register. Bank payments do
-            not establish GST credit. Use the desktop app to connect Gmail.
-          </NText>
-          <Button
-            disabled={busy || entryCount >= 100}
-            onPress={() => void run(importFile)}
-          >
-            Choose a document
-          </Button>
-          <Button
-            disabled={busy || entryCount >= 100}
-            variant="secondary"
-            onPress={() =>
-              edit({ records: [...input.records, blankGstRecord()] })
+          <Checkbox
+            disabled={busy}
+            checked={input.registration_confirmed}
+            onCheckedChange={(registration_confirmed) =>
+              edit({ registration_confirmed })
             }
-          >
-            Add manually
-          </Button>
-          <NText>{input.records.length} documents added</NText>
-          <GstAdvanceAddNative
-            advances={input.advances ?? []}
-            recordCount={input.records.length}
-            disabled={busy}
-            onChange={(advances) => edit({ advances, sales_complete: false })}
+            label="I checked this GSTIN"
           />
-        </CardShell>
-      )}
-      {step === 1 && (
+        </View>
+      ),
+    },
+    {
+      key: "records",
+      title: "What did you sell and buy?",
+      content: (
         <>
-          <NText>
-            Check every field against the original. Changing a field clears its
-            reviewed status.
-          </NText>
-          <GstAdvanceNative
-            advances={input.advances ?? []}
-            invoices={input.records}
-            period={period}
-            disabled={busy}
-            onChange={(advances) => edit({ advances, sales_complete: false })}
-            onBusyChange={setBusy}
-          />
-          {input.records.map((r, i) => (
-            <CardShell
-              icon="document"
-              key={i}
-              title={`Document ${i + 1} · ${r.reviewed ? "Reviewed" : "Needs review"}`}
-            >
-              {(
-                ["PURCHASE", "SALE", "PURCHASE_CREDIT", "SALE_CREDIT"] as const
-              ).map((kind) => (
-                <Button
-                  key={kind}
-                  icon={KIND_ICONS[kind]}
-                  disabled={busy}
-                  variant={r.kind === kind ? "primary" : "secondary"}
-                  onPress={() => row(i, { kind })}
-                >
-                  {kind.replaceAll("_", " ")}
-                </Button>
-              ))}
-              {(
-                [
-                  ["currency", "Currency code (INR, USD, …)"],
-                  ["invoice_number", "Invoice number"],
-                  ["document_date", "Invoice date"],
-                  ["counterparty", "Supplier or customer"],
-                  ["taxable_amount", "Taxable value (₹)"],
-                  ["cgst", "CGST (₹)"],
-                  ["sgst", "SGST (₹)"],
-                  ["igst", "IGST (₹)"],
-                  ["cess", "Cess (₹)"],
-                  ["source_ref", "Source reference"],
-                  ["notes", "Review notes"],
-                ] as const
-              ).map(([field, label]) => (
-                <FormField key={field} label={label}>
-                  {field === "document_date" ? (
-                    <DateField
-                      label={`${label} document ${i + 1}`}
-                      disabled={busy}
-                      required={false}
-                      value={r.document_date}
-                      onChange={(document_date) => row(i, { document_date })}
-                    />
-                  ) : (
-                    <TextField
-                      accessibilityLabel={`${label} document ${i + 1}`}
-                      editable={!busy}
-                      value={r[field]}
-                      onChangeText={(value) => row(i, { [field]: value })}
-                    />
-                  )}
-                </FormField>
-              ))}
-              <Checkbox
-                disabled={busy}
-                checked={r.reverse_charge}
-                onCheckedChange={(reverse_charge) => row(i, { reverse_charge })}
-                label="Reverse charge applies"
-              />
-              {r.source_ref.startsWith("media:") && (
+          {records.length + advances.length === 0 ? (
+            <EmptyState
+              icon="receipt"
+              title="Nothing added yet"
+              action={
                 <Button
                   variant="secondary"
+                  icon="plus"
                   disabled={busy}
-                  onPress={() =>
-                    void run(async () => {
-                      const id = r.source_ref.slice(6);
-                      const result = await requestJson<{
-                        extraction: { text: string };
-                      }>(`/api/v1/media/${encodeURIComponent(id)}/extract`, {
-                        method: "POST",
-                      });
-                      if (live.current)
-                        row(i, suggestGstFields(result.extraction.text));
-                    })
-                  }
+                  onPress={() => setAdding(true)}
                 >
-                  Suggest fields from document text · review required
+                  Add
                 </Button>
-              )}
-              <GstTreatmentNative
-                disabled={busy}
-                record={r}
-                onChange={(patch) => row(i, patch)}
-              />
-              {r.document_date && !r.document_date.startsWith(period) && (
-                <NText>
-                  This document is outside the selected month and will not count
-                  in its totals.
-                </NText>
-              )}
+              }
+            />
+          ) : (
+            <>
+              <Card style={{ paddingVertical: 4 }}>
+                {records.map((r, index) => (
+                  <ListRow
+                    key={`record-${index}`}
+                    icon={r.kind.startsWith("SALE") ? "money-in" : "money-out"}
+                    title={r.counterparty || KIND_NAMES[r.kind]}
+                    subtitle={[
+                      r.invoice_number || "No number yet",
+                      amountWords(r.taxable_amount, r.currency),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    status={state(r)}
+                    onPress={
+                      busy
+                        ? undefined
+                        : () => setOpen({ kind: "record", index, made: false })
+                    }
+                  />
+                ))}
+                {advances.map((a, index) => (
+                  <ListRow
+                    key={`advance-${index}`}
+                    icon="wallet"
+                    title={a.counterparty || "Advance"}
+                    subtitle={[
+                      "Advance",
+                      amountWords(a.gross_amount, a.currency),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    status={state(a)}
+                    onPress={
+                      busy
+                        ? undefined
+                        : () => setOpen({ kind: "advance", index, made: false })
+                    }
+                  />
+                ))}
+              </Card>
               <Button
-                disabled={busy}
                 variant="secondary"
-                onPress={() => row(i, { excluded: !r.excluded })}
+                icon="plus"
+                disabled={busy || full}
+                onPress={() => setAdding(true)}
               >
-                {r.excluded ? "Include document" : "Exclude document"}
+                Add another
               </Button>
-              <Button
-                disabled={busy}
-                variant="secondary"
-                onPress={() => row(i, { reviewed: !r.reviewed })}
-              >
-                {r.reviewed
-                  ? "Mark for review"
-                  : "I checked against the source"}
-              </Button>
-            </CardShell>
-          ))}
-          <CardShell icon="link" title="Match purchase bills with GSTR-2B">
-            <NText>
-              Draft GSTR-2B is normally generated on{" "}
-              {gstr2bExpectedDate(period)}. Recompute it after changing IMS
-              actions.
-            </NText>
-            <Button disabled={busy} onPress={() => void run(import2b)}>
-              Import GSTR-2B JSON
-            </Button>
-            {input.gstr2b && (
-              <>
-                <NText>
-                  {input.gstr2b.records.length} records imported. Compare every
-                  relevant table against the original.
+              {full ? (
+                <NText variant="small" color={colors.textSecondary}>
+                  {FULL}
                 </NText>
-                <Checkbox
-                  disabled={
-                    busy || (input.gstr2b.unsupported_tables?.length ?? 0) > 0
-                  }
-                  checked={Boolean(input.gstr2b.complete)}
-                  onCheckedChange={(complete) =>
-                    edit({ gstr2b: { ...input.gstr2b!, complete } })
-                  }
-                  label="All relevant statement records included"
-                />
-              </>
-            )}
-          </CardShell>
-          <StatementReviewNative
-            records={input.records}
-            onBusyChange={setBusy}
+              ) : null}
+            </>
+          )}
+          <View>
+            <Checkbox
+              disabled={busy}
+              checked={input.sales_complete}
+              onCheckedChange={(sales_complete) => edit({ sales_complete })}
+              label="All sales and advances are here"
+            />
+            <Checkbox
+              disabled={busy}
+              checked={input.purchases_complete}
+              onCheckedChange={(purchases_complete) =>
+                edit({ purchases_complete })
+              }
+              label="All purchases are here"
+            />
+          </View>
+        </>
+      ),
+    },
+    {
+      key: "match",
+      title: "Do your purchases match GSTR-2B?",
+      optional: true,
+      content: (
+        <>
+          <ListRow
+            icon="document"
+            title={
+              statement
+                ? `${statement.records.length} records in GSTR-2B`
+                : "No GSTR-2B yet"
+            }
+            subtitle={
+              statement
+                ? undefined
+                : `Usually ready on ${shortDate(gstr2bExpectedDate(period))}`
+            }
+            status={statement ? { label: "Added", tone: "success" } : undefined}
           />
-          <CardShell icon="search" title="Anything missing?">
-            {(
-              [
-                ["registration_confirmed", "Registration and GSTIN checked"],
-                ["sales_complete", "All sales and advances included"],
-                ["purchases_complete", "All purchases included"],
-              ] as const
-            ).map(([field, label]) => (
-              <Checkbox
-                key={field}
-                disabled={busy}
-                checked={Boolean(input[field])}
-                onCheckedChange={(checked) => edit({ [field]: checked })}
-                label={label}
+          <Button
+            variant="secondary"
+            icon="upload"
+            disabled={busy}
+            onPress={() => void run(import2b)}
+          >
+            {statement ? "Replace GSTR-2B" : "Add the GSTR-2B file"}
+          </Button>
+          {statement ? (
+            <Checkbox
+              disabled={busy || (statement.unsupported_tables?.length ?? 0) > 0}
+              checked={Boolean(statement.complete)}
+              onCheckedChange={(complete) =>
+                edit({ gstr2b: { ...statement, complete } })
+              }
+              label="Every table that matters is included"
+            />
+          ) : null}
+          <Card style={{ paddingVertical: 4 }}>
+            <ListRow
+              icon="bank"
+              title="Match bank or card payments"
+              onPress={busy ? undefined : () => setOpen({ kind: "payments" })}
+            />
+          </Card>
+        </>
+      ),
+    },
+    {
+      key: "totals",
+      title: "Do these totals look right?",
+      content:
+        saved && !dirty ? (
+          <GstTotals draft={saved} />
+        ) : (
+          <RecordSkeleton label="Working out the totals" />
+        ),
+    },
+    {
+      key: "share",
+      title: "Share with your accountant",
+      content: (
+        <>
+          <Card style={{ paddingVertical: 4 }}>
+            <ListRow
+              icon="documents"
+              title="Working papers"
+              subtitle="Everything, with open questions"
+              onPress={
+                busy || !saved || dirty ? undefined : () => void run(share)
+              }
+            />
+            <ListRow
+              icon="chart"
+              title="Tables"
+              subtitle="CSV"
+              onPress={
+                busy || !saved || dirty
+                  ? undefined
+                  : () => void run(shareSections)
+              }
+            />
+            {(offline?.files ?? []).map((file) => (
+              <ListRow
+                key={file.filename}
+                icon="file"
+                title={`${file.section.toUpperCase()} for the offline tool`}
+                subtitle="CSV"
+                onPress={
+                  busy || dirty
+                    ? undefined
+                    : () => void run(() => shareOffline(file))
+                }
               />
             ))}
-          </CardShell>
-        </>
-      )}
-      {step === 2 && (
-        <CardShell icon="accounting" title="Saved totals">
-          {dirty && <NText>Save changes to refresh these totals.</NText>}
-          {saved ? (
-            <>
-              <NText>
-                Revision {saved.version} · As of {saved.summary.as_of}
-              </NText>
-              <NText>
-                {saved.summary.needs_review} documents need review or separate
-                tax treatment.
-              </NText>
-              {saved.summary.included > 0 ? (
-                (["sales", "purchases"] as const).map((kind) => (
-                  <View key={kind}>
-                    <NText>{kind.toUpperCase()} AFTER CREDIT NOTES</NText>
-                    {Object.entries(saved.summary[kind]).map(
-                      ([field, amount]) => (
-                        <NText
-                          key={field}
-                          style={{ fontVariant: ["tabular-nums"] }}
-                        >
-                          {field.replaceAll("_", " ")}:{" "}
-                          {formatMoney(amount, "INR")}
-                        </NText>
-                      ),
-                    )}
-                  </View>
-                ))
-              ) : (
-                <NText>
-                  {(saved.summary.advance_review?.included ?? 0) > 0
-                    ? "No reviewed invoice amounts yet. Advance schedules are shown separately below."
-                    : "No reviewed amounts yet. Check your documents to see totals. This does not establish a nil return."}
+          </Card>
+          {offline?.blocked.length ? (
+            <FormField label="Left out of the offline tool files">
+              {offline.blocked.map((row, at) => (
+                <NText key={at} variant="small" color={colors.textSecondary}>
+                  {`${row.invoice_number ?? row.source_ref}: ${row.reason}`}
                 </NText>
-              )}
-              <NText>
-                Purchase tax is recorded tax. Eligible credit and net tax
-                payable need review.
-              </NText>
-              <GstAdvanceSummaryNative draft={saved} />
-              <GstSectionsNative draft={saved} />
-              {saved.summary.issues.map((issue) => (
-                <NText key={issue}>• {issue}</NText>
               ))}
-            </>
-          ) : (
-            <NText>
-              Save a draft to calculate your reviewed documents. No documents
-              does not mean a nil return.
+            </FormField>
+          ) : null}
+          {offline ? (
+            <NText variant="small" color={colors.textTertiary}>
+              {offline.instructions}
             </NText>
-          )}
-        </CardShell>
-      )}
-      {step === 3 && (
-        <CardShell icon="documents" title="Your review package">
-          <NText>
-            Share draft records, totals, sources and open questions with your
-            accountant. Supported sales also have CSV files for the official GST
-            Returns Offline Tool; validate the complete return there before
-            submission.
-          </NText>
-          <Button
-            disabled={busy || dirty || !saved}
-            onPress={() => void run(share)}
-          >
-            Share draft working papers
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={busy || dirty || !saved}
-            onPress={() => void run(shareSections)}
-          >
-            Share section schedules (CSV)
-          </Button>
-          {!dirty && saved?.summary.offline_export && (
-            <>
-              <NText>{saved.summary.offline_export.instructions}</NText>
-              {saved.summary.offline_export.blocked.map((r, i) => (
-                <NText key={i}>
-                  • {r.invoice_number ?? r.source_ref}: {r.reason}
-                </NText>
-              ))}
-              {saved.summary.offline_export.files.map((file) => (
-                <Button
-                  key={file.filename}
-                  disabled={busy}
-                  variant="secondary"
-                  onPress={() => void run(() => shareOffline(file))}
-                >
-                  Share {file.section.toUpperCase()} offline CSV
-                </Button>
-              ))}
-            </>
-          )}
-        </CardShell>
-      )}
-      {error ? <NText accessibilityRole="alert">{error}</NText> : null}
-      <NText>
-        {busy
-          ? "Working…"
-          : dirty
-            ? "Unsaved changes"
-            : saved
-              ? `Saved · revision ${saved.version}`
-              : "No saved draft yet"}
-      </NText>
-      <Button
-        disabled={busy || !input.business_name.trim()}
-        onPress={() => void run(save)}
-      >
-        Save draft
-      </Button>
-      {dirty && (
-        <Button
-          variant="secondary"
-          disabled={busy}
+          ) : null}
+        </>
+      ),
+    },
+  ];
+  return (
+    <>
+      <Wizard
+        title={monthTitle(period)}
+        steps={steps}
+        step={step}
+        onStep={(next) => {
+          setError("");
+          setStep(next);
+        }}
+        // The totals are the server's, so the papers are saved to see them.
+        onNext={(from) =>
+          from === "match" && (dirty || !saved) ? run(save) : true
+        }
+        pending={busy}
+        error={error || null}
+        finish={{ label: "Done", onPress: () => router.back() }}
+        onExit={dirty ? leave : undefined}
+      />
+      <Sheet open={adding} title="Add" onClose={() => setAdding(false)}>
+        <ListRow
+          icon="upload"
+          title="From a file"
+          subtitle="A bill, an invoice or a JSON register"
           onPress={() => {
-            setInput(
-              query.data
-                ? { ...query.data.input, expected_version: query.data.version }
-                : blankGstDraft(period),
-            );
-            setDirty(false);
-            pending.current = null;
-            setError("");
+            setAdding(false);
+            void run(addFile);
           }}
-        >
-          Discard unsaved changes
-        </Button>
-      )}
-      {step < 3 && (
-        <Button
-          disabled={busy}
-          variant="secondary"
-          onPress={() => setStep(step + 1)}
-        >
-          Continue to {STEPS[step + 1]?.toLowerCase()}
-        </Button>
-      )}
-    </View>
+        />
+        <ListRow icon="receipt" title="Type it in" onPress={addRecord} />
+        <ListRow
+          icon="wallet"
+          title="Money received before an invoice"
+          onPress={addAdvance}
+        />
+      </Sheet>
+    </>
   );
 }

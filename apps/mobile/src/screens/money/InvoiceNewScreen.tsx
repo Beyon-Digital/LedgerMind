@@ -1,31 +1,33 @@
-//! `screen.invoice-new` — collect the invoice spec (customer, due date,
-//! lines, memo) and create the DRAFT via `commercial.document.draft`
-//! (or `commercial.document.update` when editing an existing draft).
-//! Decision layout: scrollable form + pinned primary action.
+//! `screen.invoice-new` — an invoice or a quote, one question at a time:
+//! customer, terms, lines, memo, then all of it. It saves the DRAFT via
+//! `commercial.document.draft` (or `commercial.document.update` when editing an
+//! existing draft); tax and issuing come on the review screen after it.
 
 import React, { useState } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { carriedLineFields } from "@finops/api-client";
+import { carriedLineFields, formatMoney } from "@finops/api-client";
 import {
   Button,
-  DataCard,
   EmptyState,
   ErrorState,
   FormField,
-  IconButton,
-  NText,
-  Surface,
+  Kv,
+  Notice,
   TextField,
-  useTheme,
 } from "@finops/ui-native";
-import { radius } from "@finops/design-tokens";
 
-import { activeTenantId } from "../../lib/workspace";
 import { usePrimaryBook } from "../../lib/finance";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
-import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { decimalMoney, formatQty, parseDec } from "../../lib/purchase-orders";
+import { salesRefusal } from "../../lib/sales";
+import {
+  blankSalesLine,
+  salesLineAmount,
+  salesOrderTotal,
+} from "../../lib/sales-order-form";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
 import {
   DeviceDraftList,
@@ -33,8 +35,12 @@ import {
   useDeviceDrafts,
 } from "../../components/device-drafts";
 import { unreachable } from "../../lib/device-drafts";
+import { CurrencyCodePicker } from "../../components/business-pickers";
+import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
+import { RowsSkeleton } from "../../components/skeletons";
+import { Wizard, WizardReview, type WizardStep } from "../../components/wizard";
 import {
   createCustomerParty,
   documentResultId,
@@ -51,22 +57,21 @@ import {
 } from "./api";
 import {
   documentWords,
+  isIsoDate,
   validateCustomerInput,
   validateInvoiceInput,
   type InvoiceLineInput,
 } from "./model";
-import { DecisionBar, FieldPicker, LaneLoading, LaneNotice } from "./shared";
-import { useEntryKey } from "../../lib/attempt-key";
+import { FormLines, LineSheet } from "./FormLines";
+import { Refused, answered, useEntryKey } from "../../lib/attempt-key";
 
 /** Inline "new customer" — `commercial.party.create` with the customer
  * role; the new party_id is selected in the picker on success. */
 function NewCustomerSheet({
   open,
-  noun,
   onClose,
   onCreated,
 }: {
-  noun: string;
   open: boolean;
   onClose: () => void;
   onCreated: (partyId: string, name: string) => void;
@@ -75,7 +80,7 @@ function NewCustomerSheet({
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
-  const tenant = activeTenantId() ?? "default";
+  const tenant = useActiveTenant();
   const entry = useEntryKey("customer");
   const create = useMutation({
     meta: { success: "Customer added" },
@@ -122,7 +127,6 @@ function NewCustomerSheet({
     <Sheet
       open={open}
       title="New customer"
-      subtitle={`Adds a customer to this workspace — available immediately on ${noun}s.`}
       onClose={onClose}
       footer={
         <>
@@ -143,10 +147,7 @@ function NewCustomerSheet({
           autoFocus
         />
       </FormField>
-      <FormField
-        label="Billing email"
-        hint="Optional — invoices aren't emailed yet."
-      >
+      <FormField label="Billing email" hint="Optional">
         <TextField
           value={email}
           onChangeText={setEmail}
@@ -155,7 +156,7 @@ function NewCustomerSheet({
           autoCapitalize="none"
         />
       </FormField>
-      {error ? <LaneNotice tone="warning">{error}</LaneNotice> : null}
+      {error ? <Notice tone="danger">{error}</Notice> : null}
     </Sheet>
   );
 }
@@ -170,6 +171,40 @@ const blankLine = (): EditableLine => ({
   quantity: "1",
   unit_price: "",
 });
+
+/** Nothing has been written on it. */
+const isBlank = (line: EditableLine): boolean =>
+  !line.stored && !line.description.trim() && !line.unit_price.trim();
+
+/** What is wrong with one line, by the form's own rule. */
+const lineProblem = (line: EditableLine): string | null =>
+  validateInvoiceInput({
+    party_id: "-",
+    currency: "-",
+    due_date: "",
+    lines: [line],
+  });
+
+/** The line as the shared line arithmetic reads it. A saved line keeps its
+ * discount, which has no field here. */
+const priced = (line: EditableLine) => ({
+  ...blankSalesLine(0),
+  quantity: line.quantity,
+  unitPrice: line.unit_price,
+  discount: line.stored?.discount_percent ?? "",
+});
+
+const discountWords = (line: EditableLine): string | null => {
+  const percent = parseDec(line.stored?.discount_percent ?? "");
+  return percent && percent.units > 0n ? `${formatQty(percent)}% off` : null;
+};
+
+/** The step a refusal is about, where its words say so. */
+const REFUSED_AT: readonly (readonly [RegExp, string])[] = [
+  [/party|customer/i, "who"],
+  [/currency|due_date/i, "terms"],
+  [/quantity|unit_price|draft_requires_lines|catalog_item|discount/i, "lines"],
+];
 
 export function InvoiceNewScreen({
   headerId: headerIdProp,
@@ -187,7 +222,6 @@ export function InvoiceNewScreen({
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
-  const { colors } = useTheme();
 
   const draftQuery = useQuery({
     queryKey: [
@@ -236,7 +270,13 @@ export function InvoiceNewScreen({
   const [lines, setLines] = useState<EditableLine[]>([blankLine()]);
   const [hydrated, setHydrated] = useState(false);
   const [error, setError] = useState("");
+  /** The last try may have been recorded: its error is a caution. */
+  const [unsure, setUnsure] = useState(false);
+  const [step, setStep] = useState("who");
   const [customerSheet, setCustomerSheet] = useState(false);
+  /** The line in the sheet. It stays set while the sheet slides away. */
+  const [sheet, setSheet] = useState({ at: 0, open: false });
+  const [lineError, setLineError] = useState("");
   const queryClient = useQueryClient();
 
   const effectiveCurrency =
@@ -323,6 +363,7 @@ export function InvoiceNewScreen({
   const phone = useDeviceDrafts("invoice");
   const mayKeep = !editing && !quote;
   const [offline, setOffline] = useState(false);
+  const noLines = lines.length === 1 && isBlank(lines[0]!);
   const written =
     memo.trim() !== "" ||
     lines.some(
@@ -345,17 +386,33 @@ export function InvoiceNewScreen({
     if (kept) router.replace("/money/incoming" as never);
   };
 
-  const submit = async () => {
-    setError("");
-    setOffline(false);
+  const problem = () => {
+    // The one blank line a new form starts with is no line yet.
     const invalid = validateInvoiceInput({
       party_id: partyId || null,
       currency: effectiveCurrency,
       due_date: dueDate,
-      lines,
+      lines: noLines ? [] : lines,
     });
-    if (invalid) {
-      setError(invalid);
+    if (!invalid) return null;
+    // The rules run in the order of the steps.
+    const at = !partyId
+      ? "who"
+      : !effectiveCurrency.trim() ||
+          (dueDate.trim() !== "" && !isIsoDate(dueDate))
+        ? "terms"
+        : "lines";
+    return { at, invalid };
+  };
+
+  const submit = async () => {
+    setError("");
+    setUnsure(false);
+    setOffline(false);
+    const found = problem();
+    if (found) {
+      setStep(found.at);
+      setError(found.invalid);
       return;
     }
     if (!bookId) {
@@ -373,7 +430,11 @@ export function InvoiceNewScreen({
     try {
       const result = await save.mutateAsync();
       if (!receiptSucceeded(result)) {
-        setError(receiptError(result));
+        const reason = receiptError(result);
+        setStep(
+          REFUSED_AT.find(([about]) => about.test(reason))?.[1] ?? "check",
+        );
+        setError(salesRefusal(new Refused(reason), reason));
         return;
       }
       const nextHeaderId = editing
@@ -381,6 +442,7 @@ export function InvoiceNewScreen({
         : documentResultId(result);
       await phone.sent();
       if (!nextHeaderId) {
+        setUnsure(true);
         setError(
           `Draft saved but its id didn't come back — refresh the ${words.noun} list.`,
         );
@@ -396,8 +458,11 @@ export function InvoiceNewScreen({
       if (editing) router.push(review);
       else router.replace(review);
     } catch (reason) {
-      if (mayKeep && unreachable(reason)) setOffline(true);
-      else setError(queryError(reason));
+      setUnsure(!answered(reason));
+      if (mayKeep && unreachable(reason)) {
+        setOffline(true);
+        setError("This invoice may not have been saved.");
+      } else setError(queryError(reason));
     }
   };
 
@@ -411,272 +476,369 @@ export function InvoiceNewScreen({
     profileQuery.isLoading ||
     book.isLoading ||
     (editing && (draftQuery.isLoading || draftLinesQuery.isLoading));
+  const draftError = editing
+    ? (draftQuery.error ?? draftLinesQuery.error)
+    : null;
+  const title = editing ? `Edit draft ${words.noun}` : `New ${words.noun}`;
+
+  const customerOptions = customers.map((c) => ({
+    value: c.party_id ?? c.id,
+    label: c.name,
+  }));
+  // One chosen before, that the list does not have now, is still the choice.
+  if (partyId && !customerOptions.some((c) => c.value === partyId))
+    customerOptions.unshift({ value: partyId, label: "Chosen customer" });
+
+  const money = (amount: string) => formatMoney(amount, effectiveCurrency);
+  // The line being written is judged when its sheet is put away.
+  const writing = (index: number) => sheet.open && index === sheet.at;
+  const lineRows = (noLines ? [] : lines).map((line, index) => {
+    const amount = salesLineAmount(priced(line));
+    return {
+      key: index,
+      title: line.description.trim() || `Line ${index + 1}`,
+      detail: [
+        `${line.quantity.trim()} × ${money(line.unit_price)}`,
+        discountWords(line),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      amount: amount ? money(decimalMoney(amount)) : null,
+      problem: writing(index) ? undefined : (lineProblem(line) ?? undefined),
+    };
+  });
+  const subtotal = noLines ? null : salesOrderTotal(lines.map(priced));
+  const current = lines[sheet.at];
+  const change = (patch: Partial<InvoiceLineInput>) => {
+    setLineError("");
+    setLines((prev) =>
+      prev.map((l, i) => (i === sheet.at ? { ...l, ...patch } : l)),
+    );
+  };
+  const openLine = (at: number) => {
+    setError("");
+    setLineError("");
+    setSheet({ at, open: true });
+  };
+  const closeLine = () => {
+    setSheet((s) => ({ ...s, open: false }));
+    // An added line that was left blank was not wanted.
+    setLines((prev) =>
+      prev.length > 1
+        ? prev.filter((l, i) => i !== sheet.at || !isBlank(l))
+        : prev,
+    );
+  };
+
+  const keepNotice =
+    offline || (cutOff && written) ? (
+      <KeepOnPhone onKeep={() => void keep()} failed={phone.failed} />
+    ) : null;
+
+  const steps: WizardStep[] = [
+    {
+      key: "who",
+      title: "Who is it for?",
+      content: (
+        <>
+          {mayKeep ? (
+            <DeviceDraftList
+              drafts={phone.drafts}
+              describe={(kept) =>
+                kept.memo ||
+                kept.lines.find((l) => l.description)?.description ||
+                "Invoice"
+              }
+              onOpen={(kept) => {
+                phone.open(kept);
+                setPartyId(kept.values.partyId);
+                setCurrency(kept.values.currency);
+                setDueDate(kept.values.dueDate);
+                setMemo(kept.values.memo);
+                setLines(
+                  kept.values.lines.length ? kept.values.lines : [blankLine()],
+                );
+                entry.adopt(kept.values.attempt ?? null);
+                setError("");
+                setOffline(false);
+                // It opens on all of it: what is missing is asked on saving.
+                setStep("check");
+              }}
+            />
+          ) : null}
+          <View>
+            <FormField label="Customer">
+              <SearchPicker
+                label="Customer"
+                value={partyId}
+                placeholder="Choose a customer"
+                options={customerOptions}
+                onChange={(next) => {
+                  setPartyId(next);
+                  setError("");
+                }}
+              />
+            </FormField>
+            <Button
+              variant="ghost"
+              icon="plus"
+              onPress={() => setCustomerSheet(true)}
+              style={{ alignSelf: "flex-start" }}
+            >
+              New customer
+            </Button>
+          </View>
+          {cutOff && customers.length === 0 ? (
+            <Notice tone="warning">
+              Customers can’t be loaded now. You can choose one later.
+            </Notice>
+          ) : null}
+          {keepNotice}
+        </>
+      ),
+    },
+    {
+      key: "terms",
+      title: "What are the terms?",
+      content: (
+        <>
+          <View>
+            <FormField label="Due date" hint="Optional">
+              <DateField
+                label="Due date"
+                value={dueDate}
+                placeholder="Pick a due date"
+                required={false}
+                onChange={setDueDate}
+              />
+            </FormField>
+            <CurrencyCodePicker
+              value={effectiveCurrency}
+              onChange={(code) => {
+                setCurrency(code);
+                setError("");
+              }}
+            />
+          </View>
+          {keepNotice}
+        </>
+      ),
+    },
+    {
+      key: "lines",
+      title: "What are you charging for?",
+      content: (
+        <>
+          <FormLines
+            lines={lineRows.filter(
+              (row) => !writing(row.key) || !isBlank(lines[row.key]!),
+            )}
+            onOpen={openLine}
+            onAdd={() => {
+              if (!noLines) setLines((prev) => [...prev, blankLine()]);
+              openLine(noLines ? 0 : lines.length);
+            }}
+            total={
+              subtotal ? { label: "Subtotal", value: money(subtotal) } : null
+            }
+          />
+          {keepNotice}
+        </>
+      ),
+    },
+    {
+      key: "memo",
+      title: "Anything to add?",
+      optional: true,
+      content: (
+        <>
+          <FormField label="Memo" hint={`Shown on the ${words.noun}`}>
+            <TextField
+              value={memo}
+              onChangeText={setMemo}
+              placeholder="March services, PO 4471…"
+            />
+          </FormField>
+          {keepNotice}
+        </>
+      ),
+    },
+    {
+      key: "check",
+      title: "All correct?",
+      content: (
+        <>
+          {keepNotice}
+          <WizardReview
+            disabled={save.isPending}
+            onEdit={(key) => {
+              setError("");
+              setStep(key);
+            }}
+            groups={[
+              {
+                step: "who",
+                title: "Customer",
+                rows: [
+                  {
+                    label: "Name",
+                    value: customerOptions.find((c) => c.value === partyId)
+                      ?.label,
+                  },
+                ],
+              },
+              {
+                step: "terms",
+                title: "Terms",
+                rows: [
+                  { label: "Due", value: dueDate ? shortDate(dueDate) : null },
+                  { label: "Currency", value: effectiveCurrency },
+                ],
+              },
+              {
+                step: "lines",
+                title: "Lines",
+                rows: lineRows.map((row, index) => ({
+                  // Two lines may say the same.
+                  label:
+                    lineRows.length > 1
+                      ? `${index + 1}. ${row.title}`
+                      : row.title,
+                  value: row.amount ?? row.problem ?? row.detail,
+                })),
+              },
+              {
+                step: "memo",
+                title: "Memo",
+                rows: [{ label: "Memo", value: memo.trim() }],
+              },
+            ]}
+          />
+          {subtotal ? <Kv label="Subtotal" value={money(subtotal)} /> : null}
+        </>
+      ),
+    },
+  ];
 
   return (
-    <ScreenShell
-      route="/money/incoming"
-      title={editing ? `Edit draft ${words.noun}` : `New ${words.noun}`}
-      scroll={false}
-    >
-      <View style={{ flex: 1 }}>
-        <ScrollView
-          contentContainerStyle={styles.body}
-          keyboardShouldPersistTaps="handled"
-        >
+    <>
+      {loading || draftError || (!cutOff && customers.length === 0) ? (
+        <ScreenShell title={title}>
           {loading ? (
-            <LaneLoading />
-          ) : contactsQuery.isError && !cutOff ? (
+            <RowsSkeleton label="Loading" />
+          ) : draftError ? (
+            <ErrorState
+              title="Couldn’t load the draft"
+              body={queryError(draftError)}
+              onRetry={() => {
+                void draftQuery.refetch();
+                void draftLinesQuery.refetch();
+              }}
+            />
+          ) : contactsQuery.isError ? (
             <ErrorState
               title="Customers unavailable"
               body={queryError(contactsQuery.error)}
               onRetry={() => void contactsQuery.refetch()}
             />
-          ) : customers.length === 0 && !cutOff ? (
+          ) : (
             <EmptyState
               icon="customers"
               title="No customers yet"
-              body={`${quote ? "A quote" : "An invoice"} needs a customer — create the first one.`}
               action={
-                <Button
-                  variant="secondary"
-                  icon="plus"
-                  onPress={() => setCustomerSheet(true)}
-                >
+                <Button icon="plus" onPress={() => setCustomerSheet(true)}>
                   New customer
                 </Button>
               }
             />
-          ) : (
-            <>
-              {mayKeep ? (
-                <DeviceDraftList
-                  drafts={phone.drafts}
-                  describe={(draft) =>
-                    draft.memo ||
-                    draft.lines.find((l) => l.description)?.description ||
-                    "Invoice"
-                  }
-                  onOpen={(draft) => {
-                    phone.open(draft);
-                    setPartyId(draft.values.partyId);
-                    setCurrency(draft.values.currency);
-                    setDueDate(draft.values.dueDate);
-                    setMemo(draft.values.memo);
-                    setLines(draft.values.lines);
-                    entry.adopt(draft.values.attempt ?? null);
-                    setError("");
-                    setOffline(false);
-                  }}
-                />
-              ) : null}
-              {offline || (cutOff && written) ? (
-                <KeepOnPhone onKeep={() => void keep()} failed={phone.failed} />
-              ) : null}
-              <DataCard icon="customers" title="Customer & terms">
-                <FormField label="Customer">
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      gap: 10,
-                      alignItems: "center",
-                    }}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <FieldPicker
-                        value={partyId}
-                        placeholder="Choose a customer…"
-                        options={customers.map((c) => ({
-                          value: c.party_id ?? c.id,
-                          label: c.name,
-                        }))}
-                        onChange={setPartyId}
-                      />
-                    </View>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onPress={() => setCustomerSheet(true)}
-                    >
-                      New
-                    </Button>
-                  </View>
-                </FormField>
-                <FormField label="Currency">
-                  <TextField
-                    value={effectiveCurrency}
-                    onChangeText={(v) => setCurrency(v.toUpperCase())}
-                    placeholder={
-                      profileQuery.data?.functional_currency ?? "INR"
-                    }
-                    autoCapitalize="characters"
-                    maxLength={8}
-                  />
-                </FormField>
-                <FormField label="Due date" hint="Optional">
-                  <DateField
-                    value={dueDate}
-                    placeholder="Pick a due date"
-                    required={false}
-                    onChange={setDueDate}
-                  />
-                </FormField>
-                <FormField
-                  label="Memo"
-                  hint={`Shown on the ${words.noun} — optional`}
-                >
-                  <TextField
-                    value={memo}
-                    onChangeText={setMemo}
-                    placeholder="March services, PO 4471…"
-                  />
-                </FormField>
-              </DataCard>
-
-              <DataCard
-                icon="tasks"
-                title="Lines"
-                subtitle="Description, quantity and unit price — tax and totals are calculated on issue."
-              >
-                {lines.map((line, index) => (
-                  <Surface
-                    key={index}
-                    style={[
-                      styles.lineCard,
-                      { backgroundColor: colors.surfaceSecondary },
-                    ]}
-                  >
-                    <View
-                      style={{ flexDirection: "row", alignItems: "center" }}
-                    >
-                      <NText
-                        variant="smallMedium"
-                        color={colors.textSecondary}
-                        style={{ flex: 1 }}
-                      >
-                        Line {index + 1}
-                      </NText>
-                      <IconButton
-                        icon="close"
-                        accessibilityLabel={`Remove line ${index + 1}`}
-                        variant="ghost"
-                        size={32}
-                        onPress={() =>
-                          setLines((prev) => prev.filter((_, i) => i !== index))
-                        }
-                        disabled={lines.length <= 1}
-                      />
-                    </View>
-                    <FormField label="Description">
-                      <TextField
-                        value={line.description}
-                        onChangeText={(v) =>
-                          setLines((prev) =>
-                            prev.map((l, i) =>
-                              i === index ? { ...l, description: v } : l,
-                            ),
-                          )
-                        }
-                        placeholder="Design sprint, March"
-                      />
-                    </FormField>
-                    <View style={{ flexDirection: "row", gap: 10 }}>
-                      <View style={{ flex: 1 }}>
-                        <FormField label="Qty">
-                          <TextField
-                            value={line.quantity}
-                            onChangeText={(v) =>
-                              setLines((prev) =>
-                                prev.map((l, i) =>
-                                  i === index ? { ...l, quantity: v } : l,
-                                ),
-                              )
-                            }
-                            keyboardType="decimal-pad"
-                            placeholder="1"
-                          />
-                        </FormField>
-                      </View>
-                      <View style={{ flex: 2 }}>
-                        <FormField
-                          label={`Unit price (${effectiveCurrency || "—"})`}
-                        >
-                          <TextField
-                            value={line.unit_price}
-                            onChangeText={(v) =>
-                              setLines((prev) =>
-                                prev.map((l, i) =>
-                                  i === index ? { ...l, unit_price: v } : l,
-                                ),
-                              )
-                            }
-                            keyboardType="decimal-pad"
-                            placeholder="0.0000"
-                          />
-                        </FormField>
-                      </View>
-                    </View>
-                  </Surface>
-                ))}
-                <Button
-                  variant="ghost"
-                  icon="plus"
-                  size="sm"
-                  onPress={() => setLines((prev) => [...prev, blankLine()])}
-                >
-                  Add line
-                </Button>
-              </DataCard>
-
-              {error ? <LaneNotice tone="warning">{error}</LaneNotice> : null}
-            </>
           )}
-        </ScrollView>
+        </ScreenShell>
+      ) : (
+        <Wizard
+          title={title}
+          steps={steps}
+          step={step}
+          onStep={(key) => {
+            setError("");
+            setStep(key);
+          }}
+          onNext={(from) => {
+            setError("");
+            setUnsure(false);
+            const found = cutOff ? null : problem();
+            if (found?.at !== from) return true;
+            setError(found.invalid);
+            return false;
+          }}
+          finish={{ label: "Save draft", onPress: () => void submit() }}
+          pending={save.isPending}
+          error={error}
+          errorTone={unsure ? "warning" : "danger"}
+        />
+      )}
 
-        <DecisionBar
-          note={
-            quote
-              ? undefined
-              : "Saves a draft — the customer can't see it and nothing posts until you review and issue."
-          }
-        >
-          <Button
-            variant="ghost"
-            onPress={() => {
-              if (quote) {
-                router.back();
-                return;
+      <LineSheet
+        open={sheet.open}
+        title={`Line ${sheet.at + 1}`}
+        onClose={closeLine}
+        onDone={() => {
+          const wrong = current ? lineProblem(current) : null;
+          if (wrong) setLineError(wrong);
+          else closeLine();
+        }}
+        onRemove={
+          lines.length > 1
+            ? () => {
+                setSheet((s) => ({ ...s, open: false }));
+                setLines((prev) => prev.filter((_, i) => i !== sheet.at));
               }
-              router.push(
-                (editing && draft
-                  ? `/money/invoices/${draft.header_id}/review`
-                  : words.list) as never,
-              );
-            }}
-          >
-            Cancel
-          </Button>
-          <Button
-            icon="check"
-            style={{ flex: 1 }}
-            onPress={() => void submit()}
-            loading={save.isPending}
-          >
-            {editing ? "Save & review" : `Review ${words.noun}`}
-          </Button>
-        </DecisionBar>
-      </View>
+            : undefined
+        }
+      >
+        <FormField label="Description">
+          <TextField
+            value={current?.description ?? ""}
+            onChangeText={(description) => change({ description })}
+            placeholder="Design sprint, March"
+          />
+        </FormField>
+        <View style={{ flexDirection: "row", gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <FormField label="Quantity">
+              <TextField
+                value={current?.quantity ?? ""}
+                onChangeText={(quantity) => change({ quantity })}
+                keyboardType="decimal-pad"
+              />
+            </FormField>
+          </View>
+          <View style={{ flex: 2 }}>
+            <FormField
+              label={
+                effectiveCurrency
+                  ? `Unit price (${effectiveCurrency})`
+                  : "Unit price"
+              }
+            >
+              <TextField
+                value={current?.unit_price ?? ""}
+                onChangeText={(unit_price) => change({ unit_price })}
+                keyboardType="decimal-pad"
+              />
+            </FormField>
+          </View>
+        </View>
+        {lineError ? <Notice tone="danger">{lineError}</Notice> : null}
+      </LineSheet>
 
       <NewCustomerSheet
-        noun={words.noun}
         open={customerSheet}
         onClose={() => setCustomerSheet(false)}
-        onCreated={(party) => setPartyId(party)}
+        onCreated={(party) => {
+          setPartyId(party);
+          setError("");
+        }}
       />
-    </ScreenShell>
+    </>
   );
 }
-
-const styles = StyleSheet.create({
-  body: { paddingBottom: 20, gap: 14 },
-  lineCard: { borderRadius: radius.card, padding: 12, marginBottom: 10 },
-});

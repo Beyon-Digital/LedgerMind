@@ -28,9 +28,25 @@ jest.mock("expo-router", () => ({
     canGoBack: () => true,
   }),
 }));
-jest.mock("../src/components/shell", () => ({
-  ScreenShell: ({ children }: { children: React.ReactNode }) => children,
-}));
+jest.mock("../src/components/shell", () => {
+  const { Pressable } = jest.requireActual("react-native");
+  return {
+    ScreenShell: ({
+      onBack,
+      children,
+    }: {
+      onBack?: () => void;
+      children: React.ReactNode;
+    }) => (
+      <>
+        {onBack ? (
+          <Pressable accessibilityLabel="Back" onPress={onBack} />
+        ) : null}
+        {children}
+      </>
+    ),
+  };
+});
 jest.mock("../src/lib/ui-hooks", () => ({
   ...jest.requireActual("../src/lib/ui-hooks"),
   useActiveTenant: () => "t1",
@@ -281,11 +297,25 @@ describe("a claim", () => {
     jest.useRealTimers();
   });
 
-  const submitButton = () =>
-    screen.getByRole("button", { name: "Submit expense" });
+  const next = () => screen.getByRole("button", { name: "Continue" });
+  const onTo = async (question: string) => {
+    fireEvent.press(next());
+    await screen.findByText(question);
+  };
+  /** From the list of lines to the end, and sends it. */
+  const submit = async () => {
+    fireEvent.press(screen.getByText("Done"));
+    await onTo("When is it handed in?");
+    await onTo("Is this right?");
+    const button = screen.getByRole("button", { name: "Submit expense" });
+    expect(button).toBeEnabled();
+    fireEvent.press(button);
+  };
   const fill = async () => {
     mountScreen(<ExpenseScreen />);
     fireEvent.press(await screen.findByText("Choose Asha"));
+    await onTo("What was spent?");
+    fireEvent.press(screen.getByText("Add an expense"));
     fireEvent.changeText(
       screen.getByLabelText("Description, Line 1"),
       "Taxi to client",
@@ -310,12 +340,13 @@ describe("a claim", () => {
   it("goes to cost without the supplier's invoice, and is claimed once the receipt says it", async () => {
     await fill();
     await tax();
-    expect(submitButton()).toBeDisabled();
+    // The way to Submit is shut until what becomes of the GST was shown.
+    expect(next()).toBeDisabled();
     expect(
       await screen.findByText(/enter the supplier's GSTIN, invoice number/),
     ).toBeTruthy();
     // It may still be sent: the tax is then part of the cost.
-    expect(submitButton()).toBeEnabled();
+    await waitFor(() => expect(next()).toBeEnabled());
     expect(screen.queryByText("Claim it") === null).toBe(true);
     expect(previews[0]).toMatchObject({
       party_id: "emp-1",
@@ -337,8 +368,8 @@ describe("a claim", () => {
       "AT/26-27/119",
     );
     expect(screen.getAllByText("From the receipt. Check it.")).toHaveLength(2);
-    await waitFor(() => expect(submitButton()).toBeEnabled());
-    fireEvent.press(submitButton());
+    await waitFor(() => expect(next()).toBeEnabled());
+    await submit();
     await waitFor(() =>
       expect(mockReplace).toHaveBeenCalledWith("/tools/expense/c1/submitted"),
     );
@@ -382,17 +413,17 @@ describe("a claim", () => {
     fireEvent.changeText(screen.getByLabelText("Supplier’s GSTIN"), "29AAG");
     expect(screen.getByText("Check the GSTIN.")).toBeTruthy();
     expect(screen.getByText("Enter the invoice number.")).toBeTruthy();
-    expect(submitButton()).toBeDisabled();
+    expect(next()).toBeDisabled();
     fireEvent.changeText(screen.getByLabelText("Supplier’s GSTIN"), "");
-    await waitFor(() => expect(submitButton()).toBeEnabled());
+    await waitFor(() => expect(next()).toBeEnabled());
   });
 
   it("keeps the receipt when nothing can be read off it", async () => {
     text = new Response("{}", { status: 503 });
     await fill();
     await addReceipt();
-    await waitFor(() => expect(submitButton()).toBeEnabled());
-    fireEvent.press(submitButton());
+    await waitFor(() => expect(next()).toBeEnabled());
+    await submit();
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     const claim = server.sent[0]!.payload as {
       lines: Record<string, unknown>[];
@@ -408,10 +439,72 @@ describe("a claim", () => {
     server.answer = () =>
       receipt("DENIED", { error_reason: "supplier_gstin_invalid:1" });
     await fill();
-    fireEvent.press(submitButton());
+    await submit();
     expect(
       await screen.findByText("Line 1: Check the supplier’s GSTIN."),
     ).toBeTruthy();
     expect(mockReplace).not.toHaveBeenCalled();
+    // It goes back to the lines, with everything still in them.
+    expect(screen.getByText("What was spent?")).toBeTruthy();
+    fireEvent.press(screen.getByText("Taxi to client"));
+    expect(
+      screen.getByLabelText("Amount, tax included, Line 1").props.value,
+    ).toBe("1180");
+  });
+
+  it("asks who, what and when, shows it all, and keeps it on the way back", async () => {
+    mountScreen(<ExpenseScreen />);
+    await screen.findByText("Who is claiming?");
+    expect(next()).toBeDisabled();
+    fireEvent.press(screen.getByText("Choose Asha"));
+    fireEvent.changeText(screen.getByLabelText("Memo"), "Pune visit");
+    await onTo("What was spent?");
+    expect(next()).toBeDisabled();
+    // A line opened and put away with nothing said is not a line.
+    fireEvent.press(screen.getByText("Add an expense"));
+    fireEvent.press(await screen.findByText("Done"));
+    expect(screen.queryByText(/^Line 1/)).toBeNull();
+    fireEvent.press(screen.getByText("Add an expense"));
+    fireEvent.changeText(
+      await screen.findByLabelText("Description, Line 1"),
+      "Taxi",
+    );
+    fireEvent.press(screen.getByText("Done"));
+    expect(await screen.findByText(/Still needed: amount/)).toBeTruthy();
+    expect(next()).toBeDisabled();
+    fireEvent.press(screen.getByText("Taxi"));
+    fireEvent.changeText(
+      screen.getByLabelText("Amount, tax included, Line 1"),
+      "250",
+    );
+    fireEvent.press(screen.getByText("Done"));
+    await onTo("When is it handed in?");
+    fireEvent.changeText(screen.getByLabelText("Claim reference"), "EXP-9");
+    fireEvent.press(screen.getByText("Skip"));
+    await screen.findByText("Is this right?");
+    expect(screen.getByText("EXP-9")).toBeTruthy();
+    expect(screen.getByText("1. Taxi")).toBeTruthy();
+    expect(screen.getByText("₹250.00")).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("Back"));
+    expect(screen.getByLabelText("Claim reference").props.value).toBe("EXP-9");
+    fireEvent.press(screen.getByLabelText("Back"));
+    expect(screen.getByText("Taxi")).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("Back"));
+    expect(screen.getByLabelText("Memo").props.value).toBe("Pune visit");
+    expect(server.sent).toHaveLength(0);
+  });
+
+  it("sends a claim again under the same key when its answer was lost", async () => {
+    server.answer = () => new TypeError("Network request failed");
+    await fill();
+    await submit();
+    const again = () => screen.getByRole("button", { name: "Submit expense" });
+    await waitFor(() => expect(server.sent.length).toBeGreaterThan(0));
+    await waitFor(() => expect(again()).toBeEnabled());
+    const { key } = server.sent[0]!;
+    server.sent = [];
+    fireEvent.press(again());
+    await waitFor(() => expect(server.sent.length).toBeGreaterThan(0));
+    expect(server.sent[0]!.key).toBe(key);
   });
 });

@@ -1,12 +1,14 @@
 //! A form asked one question at a time. Each step has a title that asks, the
 //! few fields that answer it, and one button that goes on. The button and what
-//! went wrong stay above the keyboard; Back goes one step back.
+//! went wrong stay above the keyboard; Back goes one step back and Close leaves.
+//! An answer changed from the last step goes straight back to it.
 //!
 //! Every form that makes something with more than about five fields uses it.
 //! A change to one or two fields stays a sheet (`command-sheet.tsx`).
 
 import React, { useEffect, useRef, useState } from "react";
-import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
+import { Alert, BackHandler, ScrollView, StyleSheet, View } from "react-native";
+import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeInLeft, FadeInRight } from "react-native-reanimated";
 import { motion, radius } from "@finops/design-tokens";
@@ -55,7 +57,9 @@ export interface WizardProps {
   /** The step to show, when the screen decides it (to go to a mistake). */
   step?: string;
   onStep?: (key: string) => void;
-  /** Leaves the wizard from its first step. Default: the platform's Back. */
+  /** Leaves the wizard, from Back on its first step or from Close; it asks
+   * first when something would be lost. Default: the platform's Back, and a
+   * question before Close. */
   onExit?: () => void;
   headerActions?: HeaderAction[];
 }
@@ -75,6 +79,7 @@ export function Wizard({
 }: WizardProps): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const [own, setOwn] = useState(steps[0]!.key);
   const [leaving, setLeaving] = useState(false);
   const found = steps.findIndex(({ key }) => key === (step ?? own));
@@ -84,15 +89,25 @@ export function Wizard({
   const last = at === steps.length - 1;
   const from = useRef(at);
   const back = at < from.current;
+  // The screen, not a Back, went from the last step to this one: one answer is
+  // being changed (or put right), and then it is the last step again.
+  const stepped = useRef(false);
+  const [changing, setChanging] = useState(false);
   useEffect(() => {
+    const before = from.current;
     from.current = at;
-  }, [at]);
+    if (before === at) return;
+    if (last || stepped.current) setChanging(false);
+    else if (before === steps.length - 1) setChanging(true);
+    stepped.current = false;
+  }, [at, last, steps.length]);
 
   const busy = pending || leaving;
   const go = (to: number) => {
     const key = steps[to]?.key;
     if (key === undefined) return;
     haptic.selection();
+    stepped.current = true;
     setOwn(key);
     onStep?.(key);
   };
@@ -110,7 +125,24 @@ export function Wizard({
         setLeaving(false);
       }
     }
-    go(at + 1);
+    if (!changing) return go(at + 1);
+    // An answer can bring a step that was not there, which is still to answer.
+    const open = steps.findIndex(
+      ({ ready }, index) => index > at && ready === false,
+    );
+    go(open < 0 ? steps.length - 1 : open);
+  };
+  const close = () => {
+    if (busy) return;
+    if (onExit) return onExit();
+    Alert.alert("Leave without saving?", undefined, [
+      { text: "Keep editing", style: "cancel" },
+      {
+        text: "Leave",
+        style: "destructive",
+        onPress: () => router.back(),
+      },
+    ]);
   };
 
   const goBack =
@@ -140,7 +172,12 @@ export function Wizard({
       onBack={goBack ?? undefined}
       // The keyboard covers the safe area, not the button's own space.
       bottomInset={under - 10}
-      headerActions={headerActions}
+      headerActions={[
+        ...(headerActions ?? []),
+        ...(at > 0
+          ? [{ icon: "close" as const, label: "Close", onPress: close }]
+          : []),
+      ]}
     >
       <Progress
         value={at + 1}
@@ -180,12 +217,12 @@ export function Wizard({
       >
         {error ? <Notice tone={errorTone}>{error}</Notice> : null}
         <View style={styles.actions}>
-          {current.optional && !last ? (
+          {current.optional && !last && !changing ? (
             <Button
               variant="ghost"
               size="lg"
               disabled={busy}
-              onPress={() => go(at + 1)}
+              onPress={() => void forward()}
             >
               Skip
             </Button>
@@ -198,7 +235,8 @@ export function Wizard({
               disabled={busy || current.ready === false}
               onPress={() => void forward()}
             >
-              {current.next ?? (last ? finish.label : "Continue")}
+              {current.next ??
+                (last ? finish.label : changing ? "Done" : "Continue")}
             </Button>
           </View>
         </View>
@@ -292,19 +330,15 @@ export function WizardReview({
               <NText variant="label" color={colors.textSecondary}>
                 {title}
               </NText>
-              <NIcon
-                name="chevron"
-                size={16}
-                color={colors.accentDefault}
-              />
+              <NIcon name="chevron" size={16} color={colors.accentDefault} />
             </View>
             {said.length === 0 ? (
               <NText variant="body" color={colors.textTertiary}>
                 Not filled in
               </NText>
             ) : (
-              said.map(({ label, value }) => (
-                <View key={label} style={styles.line}>
+              said.map(({ label, value }, row) => (
+                <View key={row} style={styles.line}>
                   <NText
                     variant="small"
                     color={colors.textTertiary}

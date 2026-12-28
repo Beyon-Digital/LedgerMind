@@ -204,6 +204,7 @@ describe("an expense with no connection", () => {
     record.mockRejectedValueOnce(lost);
     const first = mountScreen(<QuickExpenseScreen />);
     fireEvent.changeText(screen.getByLabelText("Amount"), "250");
+    fireEvent.press(screen.getByText("Continue"));
     fireEvent.changeText(screen.getByLabelText("Memo"), "Taxi");
     fireEvent.press(screen.getByLabelText(/^Category/));
     fireEvent.press(screen.getByText("Travel"));
@@ -223,6 +224,9 @@ describe("an expense with no connection", () => {
     expect(screen.getByLabelText("Amount").props.value).toBe("250");
     expect(record).toHaveBeenCalledTimes(1);
 
+    fireEvent.press(screen.getByText("Continue"));
+    expect(screen.getByLabelText("Memo").props.value).toBe("Taxi");
+    expect(record).toHaveBeenCalledTimes(1);
     fireEvent.press(screen.getByText("Save expense"));
     await waitFor(() => expect(record).toHaveBeenCalledTimes(2));
     // The first try may have been recorded: the same key finds it again.
@@ -235,6 +239,7 @@ describe("an expense with no connection", () => {
     record.mockRejectedValueOnce(new CommandRefused("PERIOD_CLOSED"));
     mountScreen(<QuickExpenseScreen />);
     fireEvent.changeText(screen.getByLabelText("Amount"), "250");
+    fireEvent.press(screen.getByText("Continue"));
     fireEvent.press(screen.getByLabelText(/^Category/));
     fireEvent.press(screen.getByText("Travel"));
     fireEvent.press(screen.getByText("Save expense"));
@@ -259,6 +264,15 @@ describe("an invoice with no connection", () => {
   it("can be written down without the customers, kept, and opened later", async () => {
     jest.mocked(listCommercialContacts).mockRejectedValue(lost);
     const first = mountScreen(<InvoiceNewScreen />);
+    // Every step can be left empty: it is only being written down.
+    for (const question of [
+      "Who is it for?",
+      "What are the terms?",
+      "What are you charging for?",
+    ]) {
+      await screen.findByText(question);
+      fireEvent.press(await screen.findByText("Continue"));
+    }
     const memo = await screen.findByPlaceholderText("March services, PO 4471…");
     expect(screen.queryByText("Keep on this phone") === null).toBe(true);
     fireEvent.changeText(memo, "January retainer");
@@ -273,6 +287,9 @@ describe("an invoice with no connection", () => {
 
     mountScreen(<InvoiceNewScreen />);
     fireEvent.press(await screen.findByText("January retainer"));
+    fireEvent.press(
+      await screen.findByLabelText("Memo. Memo: January retainer. Change"),
+    );
     expect(
       screen.getByPlaceholderText("March services, PO 4471…").props.value,
     ).toBe("January retainer");

@@ -232,6 +232,7 @@ describe("a paid expense", () => {
   const fill = async () => {
     mountScreen(<QuickExpenseScreen />);
     fireEvent.changeText(await screen.findByLabelText("Amount"), "1180");
+    fireEvent.press(screen.getByRole("button", { name: "Continue" }));
     await choose("Category", "Travel");
     await choose("Vendor", "Acme Supplies");
     await choose("GST", "GST18");
@@ -310,6 +311,7 @@ describe("a paid expense", () => {
       );
     mountScreen(<QuickExpenseScreen />);
     fireEvent.changeText(await screen.findByLabelText("Amount"), "1180");
+    fireEvent.press(screen.getByRole("button", { name: "Continue" }));
     await choose("GST", "GST18");
     expect(screen.getByText("Choose a vendor")).toBeTruthy();
     expect(previews).toHaveLength(0);
@@ -339,6 +341,14 @@ describe("a paid expense", () => {
     // The form takes them once: the next bill starts empty.
     stopQueries();
     mountScreen(<BillNewScreen />);
+    // The vendor is known, so the first question is what the bill says.
+    fireEvent.changeText(
+      await screen.findByLabelText("Vendor invoice number"),
+      "V-1",
+    );
+    await choose("Currency", "INR");
+    fireEvent.press(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.press(await screen.findByText("Tyres & tubes"));
     expect(await screen.findByDisplayValue("Tyres & tubes")).toBeTruthy();
     expect(heldBill()).toBeNull();
   });

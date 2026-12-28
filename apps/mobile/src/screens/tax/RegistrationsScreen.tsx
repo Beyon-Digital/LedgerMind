@@ -1,5 +1,5 @@
-//! Tax registrations: which rule packs are on in this workspace, turning one on
-//! or off, and moving one to its newer version.
+//! Tax registrations: which are on in this workspace, turning one on or off, and
+//! moving one to newer rules.
 
 import React, { useState } from "react";
 import { View } from "react-native";
@@ -7,15 +7,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { taxV2Api, type TaxRegistration } from "@finops/api-client";
 import {
   Button,
-  DataCard,
-  FormField,
+  Card,
+  EmptyState,
+  ErrorState,
   ListRow,
   Notice,
-  TextField,
 } from "@finops/ui-native";
 
-import { CommandSheet } from "../../components/command-sheet";
-import { SearchPicker } from "../../components/search-picker";
+import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
 import { getPreferences } from "../../lib/preferences";
 import { invalidateTaxWrites, stale, workspaceKeys } from "../../lib/query";
 import {
@@ -25,11 +25,17 @@ import {
 } from "../../lib/setup-commands";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { confirmFirst, useSalesCommand } from "../sales/parts";
+import { RegistrationWizard } from "./RegistrationWizard";
 
 const nameOf = (r: TaxRegistration) =>
   `${r.display_name ?? r.pack_id} · ${r.jurisdiction}`;
 
-export function RegistrationsCard(): React.JSX.Element {
+export function RegistrationsScreen({
+  adding = false,
+}: {
+  /** Opened to add one. */
+  adding?: boolean;
+}): React.JSX.Element {
   const client = useQueryClient();
   const tenant = useActiveTenant();
   const registrations = useQuery({
@@ -48,7 +54,7 @@ export function RegistrationsCard(): React.JSX.Element {
     staleTime: stale.tenants,
     queryFn: ({ signal }) => getPreferences({ signal }),
   });
-  const [enabling, setEnabling] = useState(false);
+  const [enabling, setEnabling] = useState(adding);
   const [picked, setPicked] = useState("");
   const [number, setNumber] = useState("");
   const [change, setChange] = useState<TaxChange | null>(null);
@@ -98,29 +104,63 @@ export function RegistrationsCard(): React.JSX.Element {
       );
   };
 
+  const stop = () => {
+    if (command.pending) return;
+    command.clear();
+    setEnabling(false);
+  };
+  if (enabling && (options.length > 0 || command.error))
+    return (
+      <RegistrationWizard
+        options={options}
+        picked={picked}
+        onPick={setPicked}
+        number={number}
+        onNumber={setNumber}
+        command={command}
+        onExit={stop}
+      />
+    );
+
   return (
-    <>
-      <DataCard
-        icon="shield"
-        title="Registrations"
-        loading={registrations.isLoading}
-        error={
-          registrations.error
-            ? { message: queryError(registrations.error) }
-            : null
-        }
-        onRetry={() => void registrations.refetch()}
-        empty={{ title: "No tax registrations yet" }}
-        footer={
-          mayChange && options.length > 0 ? (
-            <Button variant="secondary" onPress={() => setEnabling(true)}>
-              Turn on a registration
-            </Button>
-          ) : undefined
-        }
-      >
-        {list.map((registration) => (
-          <View key={registration.id}>
+    <ScreenShell
+      route="/tax/registrations"
+      title="Registrations"
+      headerAction={
+        mayChange && options.length > 0
+          ? {
+              icon: "plus",
+              label: "Add a registration",
+              onPress: () => setEnabling(true),
+            }
+          : undefined
+      }
+    >
+      {registrations.isLoading ||
+      // Opened to add one: what can be added is still on its way.
+      (enabling && (packs.isLoading || preferences.isLoading)) ? (
+        <RowsSkeleton label="Loading registrations" />
+      ) : registrations.error ? (
+        <ErrorState
+          title="Couldn’t load the registrations"
+          body={queryError(registrations.error)}
+          onRetry={() => void registrations.refetch()}
+        />
+      ) : list.length === 0 ? (
+        <EmptyState
+          icon="shield"
+          title="No registrations yet"
+          action={
+            mayChange && options.length > 0 ? (
+              <Button onPress={() => setEnabling(true)}>
+                Add registration
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        list.map((registration) => (
+          <Card key={registration.id}>
             <ListRow
               title={nameOf(registration)}
               subtitle={[
@@ -136,7 +176,7 @@ export function RegistrationsCard(): React.JSX.Element {
               }
             />
             {mayChange && registration.is_active ? (
-              <View style={{ flexDirection: "row", gap: 10 }}>
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
                 {registration.update_available ? (
                   <Button
                     size="sm"
@@ -157,46 +197,14 @@ export function RegistrationsCard(): React.JSX.Element {
                 </Button>
               </View>
             ) : null}
-          </View>
-        ))}
-      </DataCard>
-      {command.error && !enabling ? (
+          </Card>
+        ))
+      )}
+      {command.error ? (
         <Notice tone={command.unknown ? "warning" : "danger"}>
           {command.error}
         </Notice>
       ) : null}
-      <CommandSheet
-        open={enabling}
-        title="Turn on a registration"
-        confirm="Turn on"
-        ready={chosen !== undefined}
-        command={command}
-        onClose={() => setEnabling(false)}
-      >
-        {(locked) => (
-          <>
-            <SearchPicker
-              label="Registration"
-              placeholder="Choose one"
-              value={picked}
-              options={options.map(({ value, label }) => ({ value, label }))}
-              onChange={setPicked}
-            />
-            <FormField
-              label={chosen?.pack.registration_label ?? "Registration number"}
-            >
-              <TextField
-                accessibilityLabel="Registration number"
-                autoCapitalize="characters"
-                editable={!locked}
-                placeholder="Optional"
-                value={number}
-                onChangeText={setNumber}
-              />
-            </FormField>
-          </>
-        )}
-      </CommandSheet>
-    </>
+    </ScreenShell>
   );
 }

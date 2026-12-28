@@ -422,6 +422,19 @@ it("picks a candidate for an unresolved line, saves it as one line-set update an
   );
 });
 
+it("searches the codes when there are too many to read at a glance", async () => {
+  const many = Array.from({ length: 8 }, (_, n) => ({
+    ...GST18,
+    code: `CODE${n + 1}`,
+  }));
+  mount(LINES, preview([taxLine(), { ...unresolvedLine(), candidates: many }]));
+  const second = await screen.findByLabelText("Tax for line 2");
+  expect(within(second).queryByText("CODE8")).toBeNull();
+  fireEvent.press(within(second).getByText("Choose a tax code"));
+  fireEvent.press(await screen.findByText("CODE8"));
+  expect(within(second).getByText("Use CODE8 for line 2")).toBeTruthy();
+});
+
 it("sends the full line set with the picked code, each line's own fields kept", async () => {
   const actual = jest.requireActual<typeof moneyApi>(
     "../src/screens/money/api",

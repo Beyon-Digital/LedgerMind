@@ -122,6 +122,12 @@ const page = (items: unknown[]) => ({ items, next_cursor: null });
 const query = (name: string) =>
   asked.filter((u) => u.pathname.endsWith(name)).at(-1)?.searchParams;
 
+/** Answers the step shown and waits for the next question. */
+async function onTo(question: string): Promise<void> {
+  fireEvent.press(await screen.findByRole("button", { name: "Continue" }));
+  await screen.findByText(question);
+}
+
 /** Answer the platform dialog with its action button. */
 function agree(): void {
   const buttons = jest.mocked(Alert.alert).mock.calls.at(-1)?.[2] as
@@ -304,14 +310,20 @@ describe("a quote", () => {
     };
     mountScreen(<QuoteNewRoute />);
 
-    fireEvent.press(await screen.findByText("Choose a customer…"));
+    fireEvent.press(await screen.findByText("Choose a customer"));
     fireEvent.press(await screen.findByText("Zed Traders"));
+    await onTo("What are the terms?");
+    await onTo("What are you charging for?");
+    fireEvent.press(screen.getByRole("button", { name: "Add line" }));
     fireEvent.changeText(
-      screen.getByPlaceholderText("Design sprint, March"),
+      await screen.findByPlaceholderText("Design sprint, March"),
       "Audit",
     );
-    fireEvent.changeText(screen.getByPlaceholderText("0.0000"), "10");
-    fireEvent.press(screen.getByRole("button", { name: "Review quote" }));
+    fireEvent.changeText(screen.getByLabelText("Unit price (INR)"), "10");
+    fireEvent.press(screen.getByRole("button", { name: "Done" }));
+    await onTo("Anything to add?");
+    await onTo("All correct?");
+    fireEvent.press(screen.getByRole("button", { name: "Save draft" }));
 
     await waitFor(() =>
       expect(mockReplace).toHaveBeenCalledWith("/sales/quotes/q-new"),
@@ -454,14 +466,19 @@ describe("a sales order form", () => {
     };
     mountScreen(<SalesOrderFormScreen />);
 
-    fireEvent.press(
-      await screen.findByRole("button", { name: "Create order" }),
-    );
-    expect(screen.getByText("Choose a customer.")).toBeTruthy();
+    fireEvent.press(await screen.findByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Choose a customer.")).toBeTruthy();
+    expect(screen.getByText("Who is it for?")).toBeTruthy();
     expect(sent).toHaveLength(0);
 
     fireEvent.press(screen.getByLabelText("Customer: Choose a customer"));
     fireEvent.press(await screen.findByText("Zed Traders"));
+    await onTo("When is it for?");
+    await onTo("What are they buying?");
+    fireEvent.press(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Add at least one line.")).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Add line" }));
+    await screen.findByLabelText("Description, line 1");
     fireEvent.changeText(screen.getByLabelText("Description, line 1"), "Audit");
     fireEvent.changeText(screen.getByLabelText("Quantity, line 1"), "3");
     fireEvent.changeText(
@@ -469,10 +486,15 @@ describe("a sales order form", () => {
       "12345678901.2345",
     );
     fireEvent.changeText(screen.getByLabelText("Discount, line 1"), "10");
-    // Line total and order total, rounded as the server rounds.
+    // The line's row, its sheet and the order total, rounded as the server
+    // rounds.
     await waitFor(() =>
-      expect(screen.getAllByText("₹33,33,33,33,033.3331")).toHaveLength(2),
+      expect(screen.getAllByText("₹33,33,33,33,033.3331")).toHaveLength(3),
     );
+    fireEvent.press(screen.getByRole("button", { name: "Done" }));
+    await onTo("Where does it ship from?");
+    await onTo("Anything to add?");
+    await onTo("All correct?");
     fireEvent.press(screen.getByRole("button", { name: "Create order" }));
 
     await waitFor(() =>
@@ -505,7 +527,15 @@ describe("a sales order form", () => {
       lines: [orderLine()],
     };
     mountScreen(<SalesOrderFormScreen />);
+    await screen.findByText("Who is it for?");
+    await onTo("When is it for?");
+    await onTo("What are they buying?");
+    fireEvent.press(screen.getByRole("button", { name: /Widget/ }));
     fireEvent.changeText(await screen.findByLabelText("Quantity, line 1"), "7");
+    fireEvent.press(screen.getByRole("button", { name: "Done" }));
+    await onTo("Where does it ship from?");
+    await onTo("Anything to add?");
+    await onTo("All correct?");
     fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(sent[0]?.operation).toBe("sales.order.update"));
     expect(sent[0]?.payload).toMatchObject({

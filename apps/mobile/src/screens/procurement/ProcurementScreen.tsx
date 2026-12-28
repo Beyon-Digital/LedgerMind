@@ -1,29 +1,23 @@
 import { useRouter } from "expo-router";
 import React, { useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
-  Button,
   CardShell,
   DataCard,
-  FormField,
   Kv,
   ListRow,
   NText,
   StatusTabs,
-  TextField,
   useTheme,
 } from "@finops/ui-native";
 import { formatAmount, formatMoney } from "@finops/api-client";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { useCan } from "../../lib/items";
-import { orderRefusal } from "../../lib/purchase-orders";
-import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
-import { recoveryRoute } from "../../lib/settings";
+import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
-  createRequisition,
   fmtDate,
   fmtDateTime,
   getRequisition,
@@ -33,190 +27,12 @@ import {
   statusTone,
   titleCase,
 } from "../../lib/workbench";
-import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
-import { Sheet } from "../../components/sheet";
 import { OrdersList } from "../purchases/OrdersList";
-import { useEntryKey } from "../../lib/attempt-key";
-import { recorded } from "../../lib/finance";
-
-const isUuid = (v: string) =>
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
-    v.trim(),
-  );
-
-function RequestSheet({
-  open,
-  bookId,
-  onClose,
-  onSubmitted,
-}: {
-  open: boolean;
-  bookId: string;
-  onClose: () => void;
-  onSubmitted: (requisitionId: string | null) => void;
-}): React.JSX.Element {
-  const { colors } = useTheme();
-  const router = useRouter();
-  const tenant = useActiveTenant();
-  const queryClient = useQueryClient();
-  const entry = useEntryKey("requisition");
-  const [currency, setCurrency] = useState("INR");
-  const [description, setDescription] = useState("");
-  const [quantity, setQuantity] = useState("1");
-  const [unitPrice, setUnitPrice] = useState("");
-  const [neededBy, setNeededBy] = useState("");
-  const [justification, setJustification] = useState("");
-  const [error, setError] = useState("");
-
-  const submit = useMutation({
-    mutationFn: async () => {
-      return recorded(
-        await createRequisition(
-          {
-            book_id: bookId,
-            currency: currency.trim(),
-            needed_by: neededBy.trim() || null,
-            justification: justification.trim() || null,
-            lines: [
-              {
-                line_kind: "GOODS",
-                description: description.trim(),
-                quantity: quantity.trim(),
-                estimated_unit_price: unitPrice.trim() || "0.0000",
-              },
-            ],
-          },
-          entry.key(),
-          // The command claim binds the book through the `x-book-id` header.
-          { headers: { "x-book-id": bookId } },
-        ),
-      );
-    },
-    onSuccess: (result) => {
-      entry.settle();
-      const receipt = result.receipt;
-      const ids = [
-        ((receipt?.business_ids ?? {}) as Record<string, unknown>)
-          .requisition_id,
-        ((receipt?.result ?? {}) as Record<string, unknown>).requisition_id,
-        ...(result.effects ?? []).map((e) => e.target),
-      ];
-      const requisitionId = ids.find(
-        (v): v is string => typeof v === "string" && isUuid(v),
-      );
-      onSubmitted(requisitionId ?? null);
-      onClose();
-      setDescription("");
-      setJustification("");
-      void invalidateLedgerWrites(queryClient, tenant);
-    },
-    onError: (e) => {
-      setError(orderRefusal(e, "The request was not sent."));
-      const recovery = recoveryRoute(e, {
-        operation: "procurement.requisition.create",
-        idempotencyKey: entry.held() ?? "",
-        back: "/procurement",
-      });
-      entry.settle(e);
-      if (recovery) {
-        // The sheet is a modal: it would stay over the recovery screen.
-        onClose();
-        router.push(recovery as never);
-      }
-    },
-  });
-  const valid =
-    currency.trim().length === 3 && description.trim() && quantity.trim();
-
-  return (
-    <Sheet
-      open={open}
-      title="Request a purchase"
-      subtitle="Creates a draft requisition — approval flows handle the rest."
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onPress={onClose}>
-            Cancel
-          </Button>
-          <Button
-            disabled={!valid}
-            loading={submit.isPending}
-            onPress={() => submit.mutate()}
-          >
-            Request
-          </Button>
-        </>
-      }
-    >
-      <FormField label="Currency">
-        <TextField
-          value={currency}
-          onChangeText={setCurrency}
-          placeholder="INR"
-          autoFocus
-        />
-      </FormField>
-      <FormField label="What do you need?">
-        <TextField
-          value={description}
-          onChangeText={setDescription}
-          placeholder="e.g. 20 packing cartons"
-        />
-      </FormField>
-      <View style={styles.row}>
-        <View style={{ flex: 1 }}>
-          <FormField label="Quantity">
-            <TextField
-              value={quantity}
-              onChangeText={setQuantity}
-              placeholder="1"
-              keyboardType="decimal-pad"
-            />
-          </FormField>
-        </View>
-        <View style={{ flex: 1 }}>
-          <FormField label="Est. unit price">
-            <TextField
-              value={unitPrice}
-              onChangeText={setUnitPrice}
-              placeholder="0.0000"
-              keyboardType="decimal-pad"
-            />
-          </FormField>
-        </View>
-      </View>
-      <FormField label="Needed by">
-        <DateField
-          value={neededBy}
-          onChange={setNeededBy}
-          placeholder="Optional — pick a date"
-          required={false}
-        />
-      </FormField>
-      <FormField label="Justification">
-        <TextField
-          value={justification}
-          onChangeText={setJustification}
-          placeholder="Why this purchase"
-        />
-      </FormField>
-      {error ? (
-        <NText
-          variant="small"
-          color={colors.dangerDefault}
-          style={{ marginTop: 8 }}
-        >
-          {error}
-        </NText>
-      ) : null}
-    </Sheet>
-  );
-}
+import { RequestWizard, useRequest } from "./RequestWizard";
 
 /** Purchase orders and the purchase requests that come before them: the orders
- * list (`procurement/list_pos`), and a create sheet plus the requisition list
+ * list (`procurement/list_pos`), and a request wizard plus the requisition list
  * (`procurement/list_requisitions`) feeding the inspector. */
 export function ProcurementScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -242,6 +58,23 @@ export function ProcurementScreen(): React.JSX.Element {
     queryFn: ({ signal }) => getRequisition(inspecting as string, { signal }),
   });
   const d = detail.data;
+  const request = useRequest({
+    bookId,
+    onClose: () => setFormOpen(false),
+    onSubmitted: (id) => {
+      setSubmitted(
+        id ? `Requisition ${shortId(id)} submitted.` : "Request submitted.",
+      );
+      if (id) setInspecting(id);
+      void requisitions.refetch();
+    },
+  });
+
+  if (formOpen && bookId != null) {
+    return (
+      <RequestWizard request={request} onExit={() => setFormOpen(false)} />
+    );
+  }
 
   return (
     <ScreenShell
@@ -417,26 +250,11 @@ export function ProcurementScreen(): React.JSX.Element {
           ) : null}
         </ScrollView>
       ) : null}
-      <RequestSheet
-        open={formOpen && bookId != null}
-        bookId={bookId ?? ""}
-        onClose={() => setFormOpen(false)}
-        onSubmitted={(id) => {
-          setSubmitted(
-            id
-              ? `Requisition ${shortId(id)} submitted — the receipt is the authority.`
-              : "Submitted — the command receipt is the authority.",
-          );
-          if (id) setInspecting(id);
-          void requisitions.refetch();
-        }}
-      />
     </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: "row", gap: 8 },
   tabs: { paddingHorizontal: 16, paddingBottom: 8 },
   requests: { padding: 16, gap: 14 },
 });

@@ -162,6 +162,34 @@ afterEach(() => {
   server.stop();
 });
 
+/** Answers the step shown and waits for the next question. */
+async function onTo(question: string): Promise<void> {
+  fireEvent.press(await screen.findByText("Continue"));
+  await screen.findByText(question);
+}
+
+async function fillInvoice(memo: string): Promise<void> {
+  fireEvent.press(await screen.findByText("Choose a customer"));
+  fireEvent.press(await screen.findByText("Northstar"));
+  await onTo("What are the terms?");
+  fireEvent.press(screen.getByText("Choose a currency"));
+  fireEvent.press(await screen.findByText("INR · Indian rupee"));
+  await onTo("What are you charging for?");
+  fireEvent.press(screen.getByText("Add line"));
+  fireEvent.changeText(
+    await screen.findByPlaceholderText("Design sprint, March"),
+    "Consulting",
+  );
+  fireEvent.changeText(screen.getByLabelText("Unit price (INR)"), "100.0000");
+  fireEvent.press(screen.getByText("Done"));
+  await onTo("Anything to add?");
+  fireEvent.changeText(
+    screen.getByPlaceholderText("March services, PO 4471…"),
+    memo,
+  );
+  await onTo("All correct?");
+}
+
 /** One entry of each kind: `fill` types it, `save` sends it. */
 const forms: {
   name: string;
@@ -183,12 +211,18 @@ const forms: {
         screen.getByPlaceholderText("Client deposit"),
         "Petty cash",
       );
-      const accounts = screen.getAllByPlaceholderText("1000");
-      fireEvent.changeText(accounts.at(-2)!, "5100");
-      fireEvent.changeText(accounts.at(-1)!, "1000");
-      const amounts = screen.getAllByPlaceholderText("0.0000");
-      fireEvent.changeText(amounts[0]!, "50.0000");
-      fireEvent.changeText(amounts[3]!, "50.0000");
+      fireEvent.press(screen.getByText("Continue"));
+      for (const account of ["Travel", "Cash"]) {
+        fireEvent.press(await screen.findByText("Add line"));
+        fireEvent.press(await screen.findByLabelText(/^Account: Choose/));
+        fireEvent.press((await screen.findAllByText(account)).at(-1)!);
+        // The second line comes with the side and the amount that balance.
+        if (account === "Travel")
+          fireEvent.changeText(screen.getByPlaceholderText("0.00"), "50.0000");
+        fireEvent.press(screen.getByText("Add"));
+      }
+      fireEvent.press(screen.getByText("Continue"));
+      await screen.findByText("All correct?");
     },
     save: "Post entry",
   },
@@ -213,13 +247,14 @@ const forms: {
     screen: () => <QuickExpenseScreen />,
     fill: async () => {
       fireEvent.changeText(screen.getByLabelText("Amount"), "250");
-      fireEvent.press(screen.getByLabelText(/^Category/));
-      fireEvent.press(await screen.findByText("Travel"));
       await waitFor(() =>
         expect(screen.getByLabelText(/^Paid from/)).toHaveTextContent(
           /Current/,
         ),
       );
+      await onTo("What was ₹250.00 for?");
+      fireEvent.press(screen.getByLabelText(/^Category/));
+      fireEvent.press(await screen.findByText("Travel"));
     },
     save: "Save expense",
   },
@@ -228,12 +263,13 @@ const forms: {
     operation: "payments.receipt.record",
     screen: () => <ReceiptScreen />,
     fill: async () => {
-      fireEvent.press(await screen.findByText("Choose an invoice…"));
       fireEvent.press(await screen.findByText(/^INV-1/));
-      fireEvent.changeText(screen.getByPlaceholderText("0.0000"), "40.0000");
+      await onTo("What did you receive?");
+      fireEvent.changeText(screen.getByLabelText("Amount (INR)"), "40.0000");
       fireEvent.changeText(screen.getByPlaceholderText("REC-040"), "Cash");
-      fireEvent.press(await screen.findByText(/^Choose .*account/));
+      fireEvent.press(screen.getByText("Choose an account"));
       fireEvent.press(await screen.findByText(/Cash$/));
+      await onTo("All correct?");
     },
     save: "Receive payment",
   },
@@ -241,17 +277,8 @@ const forms: {
     name: "invoice",
     operation: "commercial.document.draft",
     screen: () => <InvoiceNewScreen />,
-    fill: async () => {
-      fireEvent.press(await screen.findByText("Choose a customer…"));
-      fireEvent.press(await screen.findByText("Northstar"));
-      fireEvent.changeText(screen.getByPlaceholderText("INR"), "INR");
-      fireEvent.changeText(
-        screen.getByPlaceholderText("Design sprint, March"),
-        "Consulting",
-      );
-      fireEvent.changeText(screen.getByPlaceholderText("0.0000"), "100.0000");
-    },
-    save: "Review invoice",
+    fill: () => fillInvoice(""),
+    save: "Save draft",
   },
 ];
 
@@ -290,11 +317,7 @@ describe("a kept invoice", () => {
     const invoice = forms.at(-1)!;
     lose = 2;
     const first = mountScreen(<InvoiceNewScreen />);
-    await invoice.fill();
-    fireEvent.changeText(
-      screen.getByPlaceholderText("March services, PO 4471…"),
-      "Retainer",
-    );
+    await fillInvoice("Retainer");
     fireEvent.press(screen.getByText(invoice.save));
     fireEvent.press(await screen.findByText("Keep on this phone"));
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
@@ -302,18 +325,15 @@ describe("a kept invoice", () => {
 
     const again = mountScreen(<InvoiceNewScreen />);
     fireEvent.press(await screen.findByText("Retainer"));
-    fireEvent.press(screen.getByText(invoice.save));
+    // It opens on all of it, ready to send.
+    fireEvent.press(await screen.findByText(invoice.save));
     await waitFor(() => expect(server.sent).toHaveLength(3));
     await act(async () => undefined);
     expect(count("commercial.document.draft")).toBe(1);
     again.unmount();
 
     const next = mountScreen(<InvoiceNewScreen />);
-    await invoice.fill();
-    fireEvent.changeText(
-      screen.getByPlaceholderText("March services, PO 4471…"),
-      "Retainer",
-    );
+    await fillInvoice("Retainer");
     fireEvent.press(screen.getByText(invoice.save));
     await waitFor(() => expect(count("commercial.document.draft")).toBe(2));
     next.unmount();

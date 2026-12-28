@@ -1,7 +1,9 @@
 //! A credit note is raised against the invoice it corrects, for all of it: pick
-//! the invoice, say why, and the server mirrors the invoice's own lines.
+//! the invoice, say why, and the server mirrors the invoice's own lines. Two
+//! steps: what is credited is asked again by the dialog before it is issued.
 
 import React, { useState } from "react";
+import { View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { formatMoney } from "@finops/api-client";
@@ -11,20 +13,21 @@ import {
   EmptyState,
   ErrorState,
   FormField,
-  Notice,
+  Kv,
   TextField,
 } from "@finops/ui-native";
 
 import { DateField } from "../../components/date-field";
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
+import { Wizard, type WizardStep } from "../../components/wizard";
 import { usePrimaryBook } from "../../lib/finance";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { creditInvoice, listCreditableInvoices } from "../../lib/sales";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader } from "../money/api";
 import { documentRef, todayIsoDate } from "../money/model";
-import { LaneLoading } from "../money/shared";
 import { confirmFirst, useSalesCommand } from "./parts";
 
 const REASON_MAX = 255;
@@ -39,7 +42,10 @@ export function CreditNoteNewScreen(): React.JSX.Element {
   const [invoiceId, setInvoiceId] = useState(params.invoice ?? "");
   const [reason, setReason] = useState("");
   const [date, setDate] = useState(() => todayIsoDate());
-  const [touched, setTouched] = useState(false);
+  /** What is missing, once it was asked for. */
+  const [missing, setMissing] = useState<string | null>(null);
+  // Opened from an invoice, it is known which one.
+  const [step, setStep] = useState(params.invoice ? "why" : "invoice");
   const [issued, setIssued] = useState<{
     headerId: string;
     number: string;
@@ -83,9 +89,18 @@ export function CreditNoteNewScreen(): React.JSX.Element {
 
   const target = header.data;
   const submit = () => {
-    setTouched(true);
     credit.clear();
-    if (!target || reasonError) return;
+    setMissing(null);
+    if (!invoiceId) {
+      setStep("invoice");
+      setMissing("Choose an invoice.");
+      return;
+    }
+    if (!target) return;
+    if (reasonError) {
+      setMissing(reasonError);
+      return;
+    }
     confirmFirst(
       `Issue a credit note for invoice ${documentRef(target)}? This can’t be undone.`,
       "Issue credit note",
@@ -138,71 +153,115 @@ export function CreditNoteNewScreen(): React.JSX.Element {
     });
   }
 
-  return (
-    <ScreenShell title="New credit note">
-      {loadError ? (
-        <ErrorState
-          title="Couldn’t load invoices"
-          body={queryError(loadError)}
-          onRetry={() => {
-            void book.refetch();
-            void invoices.refetch();
-          }}
-        />
-      ) : invoices.isPending ? (
-        <LaneLoading />
-      ) : options.length === 0 && !invoiceId ? (
-        <EmptyState icon="document" title="No issued invoices" />
-      ) : (
+  if (loadError || invoices.isPending || (options.length === 0 && !invoiceId)) {
+    return (
+      <ScreenShell title="New credit note">
+        {loadError ? (
+          <ErrorState
+            title="Couldn’t load invoices"
+            body={queryError(loadError)}
+            onRetry={() => {
+              void book.refetch();
+              void invoices.refetch();
+            }}
+          />
+        ) : invoices.isPending ? (
+          <RowsSkeleton label="Loading invoices" />
+        ) : (
+          <EmptyState icon="document" title="No issued invoices" />
+        )}
+      </ScreenShell>
+    );
+  }
+
+  const unread = header.isError ? (
+    <ErrorState
+      title="Couldn’t load that invoice"
+      body={queryError(header.error)}
+      onRetry={() => void header.refetch()}
+    />
+  ) : null;
+  const chosen = options.find((o) => o.value === invoiceId);
+  const steps: WizardStep[] = [
+    {
+      key: "invoice",
+      title: "Which invoice are you crediting?",
+      content: (
         <>
-          <FormField label="Invoice to credit">
+          <FormField label="Invoice">
             <SearchPicker
-              label="Invoice to credit"
+              label="Invoice"
               value={invoiceId}
               placeholder="Choose an invoice"
               options={options}
               onChange={(next) => {
                 setInvoiceId(next);
+                setMissing(null);
                 credit.clear();
               }}
             />
           </FormField>
-          {header.isError ? (
-            <ErrorState
-              title="Couldn’t load that invoice"
-              body={queryError(header.error)}
-              onRetry={() => void header.refetch()}
-            />
-          ) : null}
-          <FormField label="Reason">
-            <TextField
-              value={reason}
-              onChangeText={setReason}
-              accessibilityLabel="Reason"
-              invalid={touched && !!reasonError}
-              multiline
-            />
-          </FormField>
-          {touched && reasonError ? (
-            <Notice tone="warning">{reasonError}</Notice>
-          ) : null}
-          <FormField label="Accounting date">
-            <DateField value={date} onChange={setDate} />
-          </FormField>
-          {touched && !invoiceId ? (
-            <Notice tone="warning">Choose an invoice.</Notice>
-          ) : null}
-          {credit.error ? <Notice tone="warning">{credit.error}</Notice> : null}
-          <Button
-            block
-            loading={credit.pending}
-            disabled={invoiceId !== "" && !target}
-            onPress={submit}
-          >
-            Issue credit note
-          </Button>
+          {unread}
         </>
-      )}
-    </ScreenShell>
+      ),
+    },
+    {
+      key: "why",
+      title: "Why are you crediting it?",
+      ready: invoiceId === "" || target !== undefined,
+      content: (
+        <>
+          {chosen ? (
+            <View>
+              <Kv label="Invoice" value={chosen.label} />
+              <Kv label="Amount credited" value={chosen.subtitle} />
+            </View>
+          ) : null}
+          {unread}
+          <View>
+            <FormField label="Reason">
+              <TextField
+                value={reason}
+                onChangeText={(next) => {
+                  setReason(next);
+                  setMissing(null);
+                }}
+                accessibilityLabel="Reason"
+                invalid={missing !== null && !!reasonError}
+                multiline
+              />
+            </FormField>
+            <FormField label="Accounting date">
+              <DateField
+                label="Accounting date"
+                value={date}
+                onChange={setDate}
+              />
+            </FormField>
+          </View>
+        </>
+      ),
+    },
+  ];
+
+  return (
+    <Wizard
+      title="New credit note"
+      steps={steps}
+      step={step}
+      onStep={(key) => {
+        setMissing(null);
+        setStep(key);
+      }}
+      onNext={() => {
+        if (invoiceId) return true;
+        setMissing("Choose an invoice.");
+        return false;
+      }}
+      finish={{ label: "Issue credit note", onPress: submit }}
+      pending={credit.pending}
+      error={missing ?? credit.error}
+      errorTone={!missing && credit.unknown ? "warning" : "danger"}
+    />
   );
 }

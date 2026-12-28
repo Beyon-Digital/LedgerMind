@@ -6,6 +6,8 @@ import React from "react";
 import { Combobox, FormField, type ComboboxOption } from "@finops/ui-native";
 import { COUNTRIES, CURRENCIES } from "@finops/api-client";
 
+import { SearchPicker } from "./search-picker";
+
 const MONTHS = [
   "January",
   "February",
@@ -111,5 +113,42 @@ export function YearStartPicker({
       value={String(value)}
       onChange={(next) => onChange(Number(next))}
     />
+  );
+}
+
+/** Every other currency in use, so a bill in any of them can be entered. */
+const OTHER_CODES =
+  "AFN ALL AMD ANG AOA ARS AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB FJD FKP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG";
+/** The list itself, for a field that also has an answer of its own. */
+export const everyCurrency = [
+  ...CURRENCIES.map(({ code, name }) => ({
+    value: code,
+    label: `${code} · ${name}`,
+  })),
+  ...OTHER_CODES.split(" ").map((code) => ({ value: code, label: code })),
+];
+
+/** The currency of one document, which can be any there is. */
+export function CurrencyCodePicker({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (code: string) => void;
+}): React.JSX.Element {
+  const known =
+    !value || everyCurrency.some((option) => option.value === value);
+  return (
+    <FormField label="Currency">
+      <SearchPicker
+        label="Currency"
+        placeholder="Choose a currency"
+        value={value}
+        options={
+          known ? everyCurrency : [...everyCurrency, { value, label: value }]
+        }
+        onChange={onChange}
+      />
+    </FormField>
   );
 }

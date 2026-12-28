@@ -1,4 +1,5 @@
 import React from "react";
+import { Alert } from "react-native";
 import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { NText } from "@finops/ui-native";
 
@@ -10,16 +11,25 @@ import {
 } from "../src/components/wizard";
 import { mountScreen, stopQueries } from "../test-support/mount";
 
+const mockBack = jest.fn();
 jest.mock("expo-router", () => {
   const { View } = jest.requireActual("react-native");
   return {
-    useRouter: () => ({ replace: jest.fn(), canGoBack: () => true }),
+    useRouter: () => ({ back: mockBack, canGoBack: () => true }),
     Stack: {
       Screen: ({
         options,
       }: {
-        options: { headerLeft?: () => React.ReactNode };
-      }) => <View testID="header">{options.headerLeft?.()}</View>,
+        options: {
+          headerLeft?: () => React.ReactNode;
+          headerRight?: () => React.ReactNode;
+        };
+      }) => (
+        <View testID="header">
+          {options.headerLeft?.()}
+          {options.headerRight?.()}
+        </View>
+      ),
     },
   };
 });
@@ -101,6 +111,53 @@ it("holds everything while something is being sent", () => {
 it("goes to the first step when the one shown has gone", () => {
   mount({ step: "missing" });
   at(1);
+});
+
+/** A screen that decides the step, as one with a review does. */
+function Reviewed({ steps: own }: { steps: WizardProps["steps"] }) {
+  const [step, setStep] = React.useState("check");
+  return (
+    <>
+      <NText onPress={() => setStep("who")}>change who</NText>
+      <Wizard
+        title="New bill"
+        steps={own}
+        step={step}
+        onStep={setStep}
+        finish={{ label: "Save bill", onPress: jest.fn() }}
+      />
+    </>
+  );
+}
+
+it("goes straight back to the review after one answer is changed", () => {
+  mountScreen(<Reviewed steps={steps} />);
+  fireEvent.press(screen.getByText("change who"));
+  at(1);
+  fireEvent.press(screen.getByText("Done"));
+  at(3);
+  // Back from the review is one step, and then on is one step too.
+  fireEvent.press(screen.getByLabelText("Back"));
+  at(2);
+  expect(screen.getByText("Continue")).toBeTruthy();
+});
+
+it("stops on the way at a step the change left unanswered", () => {
+  mountScreen(
+    <Reviewed steps={[steps[0]!, { ...steps[1]!, ready: false }, steps[2]!]} />,
+  );
+  fireEvent.press(screen.getByText("change who"));
+  fireEvent.press(screen.getByText("Done"));
+  at(2);
+});
+
+it("closes from a later step, after asking", () => {
+  const asks = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  mount({ step: "note" });
+  fireEvent.press(screen.getByLabelText("Close"));
+  expect(mockBack).not.toHaveBeenCalled();
+  asks.mock.calls[0]![2]!.find((b) => b.text === "Leave")!.onPress!();
+  expect(mockBack).toHaveBeenCalledTimes(1);
 });
 
 it("shows every answer and goes back to the one pressed", () => {
