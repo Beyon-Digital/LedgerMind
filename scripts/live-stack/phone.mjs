@@ -43,10 +43,23 @@ export function route(url, key) {
     : null;
 }
 
-export function relay(key) {
+/** One line for each request, so a phone that shows nothing can be told apart
+ * from a phone that never got here. The key and any query stay out of it. */
+function note(log, req, res, to) {
+  const started = Date.now();
+  const what = to ? `${req.method} ${to.path.split("?")[0]}` : "refused: no key, or not this Wi-Fi";
+  res.on("close", () =>
+    log(
+      `${new Date().toISOString()} ${what} ${res.writableFinished ? res.statusCode : "dropped"} ${Date.now() - started}ms`,
+    ),
+  );
+}
+
+export function relay(key, log = () => undefined) {
   return http.createServer((req, res) => {
     const from = req.socket.remoteAddress ?? "";
     const to = PRIVATE.test(from) || OWN_NETWORK_V6.test(from) ? route(req.url, key) : null;
+    note(log, req, res, to);
     if (!to) return res.writeHead(404).end();
     const onward = http.request(
       {

@@ -1,9 +1,11 @@
-import React from "react";
+import React, { useSyncExternalStore } from "react";
 import { useRouter } from "expo-router";
 import { NativeTabs } from "expo-router/unstable-native-tabs";
 import { useTheme } from "@finops/ui-native";
 
+import { NoWorkspace } from "../../../components/no-workspace";
 import { useInboxState } from "../../../lib/inbox-hooks";
+import { activeWorkspace, onWorkspaceChange } from "../../../lib/workspace";
 import { countLabel, inboxTabName } from "../../../screens/tasks/unseen";
 
 /* Our own glyphs, rendered by `scripts/generate-tab-icons.mjs`. */
@@ -39,7 +41,7 @@ const TAB_ICONS = {
  * person last looked, as a native badge with the count in its accessible name.
  * "+" is never selected: the native bar holds the current tab (`disabled`) and
  * the press opens the "+ New" sheet. */
-export default function TabsLayout(): React.JSX.Element {
+function Tabs(): React.JSX.Element {
   const { colors } = useTheme();
   const unseen = useInboxState().data?.unseen_count ?? 0;
   const router = useRouter();
@@ -91,4 +93,15 @@ export default function TabsLayout(): React.JSX.Element {
       </NativeTabs.Trigger>
     </NativeTabs>
   );
+}
+
+/** Every tab shows a workspace. Someone with none yet makes or joins one here,
+ * and the pages that open over the tabs (Join, a firm's clients) still do. */
+export default function TabsLayout(): React.JSX.Element {
+  const workspace = useSyncExternalStore(
+    onWorkspaceChange,
+    activeWorkspace,
+    activeWorkspace,
+  );
+  return workspace === null ? <NoWorkspace /> : <Tabs />;
 }

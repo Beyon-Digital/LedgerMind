@@ -138,6 +138,10 @@ EXPO_PUBLIC_API_BASE_URL=http://localhost:18441 EXPO_PUBLIC_AUTH_ISSUER_URL=http
 The stack's own ports stay on this Mac. A relay lets a phone on the same Wi-Fi in,
 and answers only to a long random key that the build puts in the app. Install that
 build on your own phone only: whoever has it can sign in as anybody in the stack.
+The relay prints one line for each request (never the key). When the app says
+"Couldn’t open your workspace" and no line appears, the phone cannot reach this Mac:
+check it is on the same Wi-Fi, and that Settings, Apps, LedgerMind has Local Network
+on.
 
 ```bash
 node scripts/live-stack/live.mjs phone

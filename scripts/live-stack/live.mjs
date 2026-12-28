@@ -235,7 +235,7 @@ function web() {
 
 /** Let a real phone on this Wi-Fi in, until Ctrl-C. */
 function phone() {
-  relay(phoneKey(LIVE)).listen(PHONE_PORT, () =>
+  relay(phoneKey(LIVE), console.log).listen(PHONE_PORT, () =>
     console.log(`A phone built with "phone-build" can reach this stack on port ${PHONE_PORT}.`),
   );
 }

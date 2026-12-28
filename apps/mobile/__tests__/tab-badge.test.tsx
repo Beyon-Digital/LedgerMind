@@ -8,6 +8,7 @@ import {
   isUnseen,
   inboxTabName,
 } from "../src/screens/tasks/unseen";
+import { selectWorkspace } from "../src/lib/workspace";
 import { mountScreen, stopQueries } from "../test-support/mount";
 import { hoursFromNow, needItem } from "../test-support/surface-fixtures";
 
@@ -63,6 +64,8 @@ jest.mock("expo-router/unstable-native-tabs", () => {
   return { NativeTabs };
 });
 
+// Without a workspace there are no tabs (no-workspace.test.tsx).
+beforeEach(() => selectWorkspace("fixture-tenant"));
 afterEach(() => {
   stopQueries();
   jest.restoreAllMocks();

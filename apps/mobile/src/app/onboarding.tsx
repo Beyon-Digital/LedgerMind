@@ -12,6 +12,7 @@ import {
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Choice,
@@ -26,6 +27,7 @@ import {
 import { financeV2Api } from "@finops/api-client";
 
 import { onAuthChange, readAccessToken } from "../lib/auth";
+import { forgetWorkspaceList } from "../lib/query";
 import { selectWorkspace } from "../lib/workspace";
 import { LogoMark } from "../components/shell";
 import { decide } from "../lib/attempt-key";
@@ -60,6 +62,7 @@ type Phase = "form" | "provisioning" | "offline" | "failed";
 export default function OnboardingScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
+  const client = useQueryClient();
   const insets = useSafeAreaInsets();
   const token = useSyncExternalStore(
     onAuthChange,
@@ -96,6 +99,7 @@ export default function OnboardingScreen(): React.JSX.Element {
         if (op.state === "ACTIVE") {
           // The session's token context doesn't follow provisioning — bind
           // the active workspace to the new tenant before landing on welcome.
+          forgetWorkspaceList(client);
           if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
           router.replace("/welcome" as never);
           return;
@@ -121,7 +125,7 @@ export default function OnboardingScreen(): React.JSX.Element {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [operationId, phase, router]);
+  }, [operationId, phase, router, client]);
 
   const submit = async () => {
     if (!name.trim() || submitting) return;
@@ -145,6 +149,7 @@ export default function OnboardingScreen(): React.JSX.Element {
       );
       setOperationId(op.id);
       if (op.state === "ACTIVE") {
+        forgetWorkspaceList(client);
         if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
         router.replace("/welcome" as never);
       } else if (op.state === "FAILED") {
