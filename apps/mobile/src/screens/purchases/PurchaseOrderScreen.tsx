@@ -61,12 +61,11 @@ import { useEntryKey } from "../../lib/attempt-key";
 
 interface Part<T> {
   data?: T[];
-  isPending: boolean;
   error: unknown;
   refetch: () => unknown;
 }
 
-/** One section's rows, with its own loading, error and empty rows. */
+/** One section's rows, with its own error and empty rows. */
 function Rows<T>({
   title,
   part,
@@ -80,9 +79,7 @@ function Rows<T>({
 }): React.JSX.Element {
   return (
     <NativeSection title={title}>
-      {part.isPending ? (
-        <NativeRow title="Loading…" />
-      ) : part.error ? (
+      {part.error ? (
         <NativeRow
           title={queryError(part.error)}
           value="Try again"
@@ -184,10 +181,15 @@ export function PurchaseOrderScreen(): React.JSX.Element {
   };
 
   const po = order.data;
-  if (order.isPending || order.error || !po) {
+  // The parts are native rows, which cannot draw a skeleton: they arrive with
+  // the page.
+  const arriving = [order, lines, receipts, matches, events].some(
+    (part) => part.isPending,
+  );
+  if (arriving || order.error || !po) {
     return (
       <ScreenShell title="Purchase order">
-        {order.isPending ? (
+        {arriving && !order.error ? (
           <Loading />
         ) : order.error ? (
           <ErrorState

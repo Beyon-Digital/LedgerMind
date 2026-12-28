@@ -23,7 +23,6 @@ import {
   EmptyState,
   NIcon,
   NText,
-  Spinner,
   haptic,
   useTheme,
   type ApprovalDecision,
@@ -63,6 +62,7 @@ import { uploadDocument } from "../../lib/documents";
 import { useDocumentSource } from "../../components/document-source";
 import { queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { ChatSkeleton } from "../../components/skeletons";
 import { chooseChat, useChatChoice } from "../../lib/chat-choice";
 import { messageText, streamedText } from "./stream-text";
 import {
@@ -651,7 +651,9 @@ export function CopilotScreen(): React.JSX.Element {
             body="Ask about your ledger, documents, and reports — every write waits for your approval."
           />
         ) : null}
-        {selectedId && conversation.isLoading ? <Spinner /> : null}
+        {selectedId && conversation.isLoading ? (
+          <ChatSkeleton label="Loading the conversation" />
+        ) : null}
         {selectedId && conversation.error ? (
           <EmptyState
             icon="warning"

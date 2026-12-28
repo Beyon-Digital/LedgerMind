@@ -1,8 +1,8 @@
-# The menu: every section, and finding a page by its name.
+# More: every section, and finding a page by its name.
 appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
 ---
 - runFlow: common/sign-in.yaml
-- tapOn: "Menu"
+- tapOn: "More"
 - assertVisible: "Switch workspace"
 - assertVisible: "Sales"
 - tapOn: "Find a page"

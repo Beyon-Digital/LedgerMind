@@ -1,7 +1,8 @@
 //! screen.payment-prepare (native) — "Prepare a payment" (decision, preparer
-//! role). Vendor → bills → how, and to which account or by what → the account it
-//! leaves. A bank file needs a payee whose details are stored; a person paying it
-//! themselves needs none, and says how.
+//! role), one question a step: vendor, bills, how (to which account, or by
+//! what), the account it leaves and the day, then all of it to check. A bank
+//! file needs a payee whose details are stored; a person paying it themselves
+//! needs none, and says how.
 //! Submits `payments.prepare` (book-scoped via x-book-id) then hands off to
 //! the approver's queue — a preparer can never approve their own payment.
 
@@ -9,26 +10,27 @@ import React, { useState } from "react";
 import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiError, formatAmount } from "@finops/api-client";
 import {
   Button,
-  CardShell,
   Choice,
   EmptyState,
   FormField,
   Kv,
   NText,
   Notice,
-  RowSkeleton,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
-import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { listBeneficiaries, type Beneficiary } from "../../lib/contacts";
 import {
+  PAID_BY_WORDS,
   WAY_WORDS,
   WIRE_WAY,
+  referenceLabel,
   stepRefusal,
   type PayWay,
 } from "../../lib/payment-words";
@@ -44,8 +46,11 @@ import {
   type OpenItem,
 } from "../../lib/payments";
 import { DateField } from "../../components/date-field";
+import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
-import { useEntryKey } from "../../lib/attempt-key";
+import { RecordSkeleton, RowsSkeleton } from "../../components/skeletons";
+import { Choices, Wizard, WizardReview } from "../../components/wizard";
+import { answered, useEntryKey } from "../../lib/attempt-key";
 import {
   HandFields,
   NO_HAND,
@@ -55,6 +60,54 @@ import {
 } from "../paying/HandFields";
 
 const MONEY_RE = /^-?\d+(\.\d{1,4})?$/;
+
+type StepKey = "who" | "what" | "how" | "from" | "check";
+
+/** The step a refusal is about, when it names one. */
+function stepOf(error: unknown): StepKey | null {
+  const text = `${error instanceof ApiError ? (error.code ?? "") : ""} ${
+    error instanceof Error ? error.message : ""
+  }`;
+  if (/item_open_amount|item_not_open|currency_mismatch/.test(text))
+    return "what";
+  if (/paid_by|cheque_number|paid_reference|beneficiary|payee_/.test(text))
+    return "how";
+  if (/period_closed/i.test(text)) return "from";
+  return null;
+}
+
+/** A few to see at once; more are searched. */
+const A_FEW = 7;
+
+/** One of a list that may be short or long. */
+function OneOf({
+  label,
+  placeholder,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  options: { value: string; label: string; detail?: string }[];
+  value: string;
+  onChange: (value: string) => void;
+}): React.JSX.Element {
+  return options.length <= A_FEW ? (
+    <Choices options={options} value={value} onChange={onChange} />
+  ) : (
+    <SearchPicker
+      label={label}
+      placeholder={placeholder}
+      value={value}
+      options={options.map(({ detail, ...option }) => ({
+        ...option,
+        subtitle: detail,
+      }))}
+      onChange={onChange}
+    />
+  );
+}
 
 /** The bills ticked, and an amount once one is typed: all that is open until
  * then. */
@@ -108,22 +161,19 @@ export function PreparePaymentScreen(): React.JSX.Element {
   const [picked, setPicked] = useState<Picked>(
     params.open_item ? { [params.open_item]: { picked: true } } : {},
   );
-  // From a bill the vendor is known: the others wait until asked for.
-  const [anyVendor, setAnyVendor] = useState(!params.party);
+  // From a bill the vendor is known: that question is only gone back to.
+  const [step, setStep] = useState<StepKey>(params.party ? "what" : "who");
   const [chosenFunding, setFundingAccountId] = useState("");
   const [valueDate, setValueDate] = useState(() => today());
   const [chosenWay, setWay] = useState<PayWay | null>(null);
   const [hand, setHand] = useState<Hand>(NO_HAND);
-  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const contacts = useQuery({
     queryKey: [...workspaceKeys.contacts(tenant), "VENDOR"],
     queryFn: ({ signal }) => listContacts("VENDOR", { signal }),
     staleTime: stale.accounts,
   });
-  const everyVendor = (contacts.data?.items ?? []).filter((c) => c.party_id);
-  const known = everyVendor.filter((c) => c.party_id === partyId);
-  const vendors = anyVendor || known.length === 0 ? everyVendor : known;
+  const vendors = (contacts.data?.items ?? []).filter((c) => c.party_id);
 
   const openItems = useQuery({
     queryKey: [
@@ -232,7 +282,6 @@ export function PreparePaymentScreen(): React.JSX.Element {
       ),
     onSuccess: (out) => {
       entry.settle();
-      setSubmitError(null);
       void qc.invalidateQueries({ queryKey: workspaceKeys.payments(tenant) });
       void qc.invalidateQueries({
         queryKey: [...workspaceKeys.tenant(tenant), "approvals"],
@@ -248,217 +297,300 @@ export function PreparePaymentScreen(): React.JSX.Element {
     },
     onError: (e) => {
       entry.settle(e);
-      setSubmitError(stepRefusal(e));
+      const about = stepOf(e);
+      if (about) setStep(about);
     },
   });
 
-  const content = (() => {
-    if (book.isLoading) return <RowSkeleton />;
-    if (!bookId)
-      return (
-        <CardShell>
-          <EmptyState icon="book" title="No active book" />
-        </CardShell>
-      );
+  if (!bookId)
     return (
-      <View style={{ gap: 14 }}>
-        {submitError ? (
-          <Notice tone="danger" title="Not prepared">
-            {submitError}
-          </Notice>
-        ) : null}
+      <ScreenShell title="Prepare a payment">
+        {book.isLoading ? (
+          <RecordSkeleton label="Opening the books" />
+        ) : (
+          <EmptyState icon="book" title="No active book" />
+        )}
+      </ScreenShell>
+    );
 
-        <CardShell icon="vendors" title="Vendor">
-          {contacts.isLoading ? <RowSkeleton /> : null}
-          {contacts.error ? (
-            <NText variant="small" color={colors.dangerDefault}>
-              {contacts.error.message}
-            </NText>
-          ) : null}
-          {vendors.map((v) => (
+  const failed = (error: Error | null) =>
+    error ? <Notice tone="danger">{queryError(error)}</Notice> : null;
+
+  const who = contacts.isLoading ? (
+    <RowsSkeleton label="Loading vendors" />
+  ) : contacts.error ? (
+    failed(contacts.error)
+  ) : vendors.length === 0 ? (
+    <EmptyState icon="vendors" title="No vendors yet" />
+  ) : (
+    <OneOf
+      label="Vendor"
+      placeholder="Choose a vendor"
+      options={vendors.map((v) => ({ value: v.party_id!, label: v.name }))}
+      value={partyId ?? ""}
+      onChange={(next) => {
+        if (next === partyId) return;
+        setPartyId(next);
+        setPicked({});
+        setWay(null);
+      }}
+    />
+  );
+
+  const what = openItems.isLoading ? (
+    <RowsSkeleton label="Loading bills" />
+  ) : openItems.error ? (
+    failed(openItems.error)
+  ) : items.length === 0 ? (
+    <EmptyState icon="receipt" title="Nothing open" />
+  ) : (
+    <View style={{ gap: 10 }}>
+      {items.map((item) => {
+        const sel = picked[item.open_item_id];
+        const on = sel?.picked ?? false;
+        const amount = amountOf(item, picked);
+        return (
+          <View key={item.open_item_id} style={{ gap: 10 }}>
             <Choice
-              key={v.party_id!}
-              initials={v.name.slice(0, 2)}
-              title={v.name}
-              selected={partyId === v.party_id}
-              onPress={() => {
-                if (v.party_id === partyId) return;
-                setPartyId(v.party_id!);
-                setPicked({});
-                setWay(null);
-              }}
-              style={{ marginTop: 6 }}
+              icon="receipt"
+              title={item.document_number}
+              subtitle={[
+                formatAmount(item.open_amount, item.currency),
+                item.due_date ? `Due ${shortDate(item.due_date)}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              selected={on}
+              onPress={() =>
+                setPicked((p) => ({
+                  ...p,
+                  [item.open_item_id]: { ...sel, picked: !on },
+                }))
+              }
             />
-          ))}
-          {!contacts.isLoading && !contacts.error && vendors.length === 0 ? (
-            <EmptyState icon="vendors" title="No vendors yet" />
+            {on ? (
+              <FormField label={`Amount to pay (${item.currency})`}>
+                <TextField
+                  accessibilityLabel={`Amount for ${item.document_number ?? "this bill"}`}
+                  inputMode="decimal"
+                  placeholder="0.0000"
+                  value={amount}
+                  invalid={!MONEY_RE.test(amount.trim())}
+                  onChangeText={(v) =>
+                    setPicked((p) => ({
+                      ...p,
+                      [item.open_item_id]: { amount: v, picked: true },
+                    }))
+                  }
+                />
+              </FormField>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+
+  const how =
+    fileFits && payees.isLoading ? (
+      <RowsSkeleton label="Checking the bank details" rows={2} />
+    ) : (
+      <>
+        <View style={{ gap: 10 }}>
+          {fileFits ? (
+            <Choice
+              icon="documents"
+              title={WAY_WORDS.file.title}
+              subtitle={problem ?? WAY_WORDS.file.next}
+              disabled={!payee}
+              selected={way === "file"}
+              onPress={() => setWay("file")}
+            />
           ) : null}
-          {vendors.length < everyVendor.length ? (
+          {fileFits && canAdd ? (
             <Button
               variant="ghost"
               size="sm"
-              style={{ marginTop: 6 }}
-              onPress={() => setAnyVendor(true)}
+              icon="plus"
+              onPress={() => router.push(`/contacts/${partyId}` as never)}
             >
-              Another vendor
+              Add bank details
             </Button>
           ) : null}
-        </CardShell>
-
-        {partyId ? (
-          <CardShell icon="receipt" title="Bills to pay">
-            {openItems.isLoading ? <RowSkeleton /> : null}
-            {openItems.error ? (
-              <NText variant="small" color={colors.dangerDefault}>
-                {openItems.error.message}
+          <Choice
+            icon="wallet"
+            title={WAY_WORDS.self.title}
+            subtitle={WAY_WORDS.self.next}
+            selected={way === "self"}
+            onPress={() => setWay("self")}
+          />
+        </View>
+        {way === "self" ? (
+          <View>
+            <HandFields value={hand} onChange={setHand} />
+            {lacks ? (
+              <NText variant="small" color={colors.textSecondary}>
+                Still needed: {lacks}
               </NText>
             ) : null}
-            {!openItems.isLoading && !openItems.error && items.length === 0 ? (
-              <EmptyState icon="receipt" title="Nothing open" />
-            ) : null}
-            {items.map((item) => {
-              const sel = picked[item.open_item_id];
-              const on = sel?.picked ?? false;
-              return (
-                <View key={item.open_item_id} style={{ marginTop: 8, gap: 6 }}>
-                  <Choice
-                    icon="receipt"
-                    title={item.document_number}
-                    subtitle={
-                      item.due_date
-                        ? `Due ${shortDate(item.due_date)}`
-                        : undefined
-                    }
-                    selected={on}
-                    onPress={() =>
-                      setPicked((p) => ({
-                        ...p,
-                        [item.open_item_id]: {
-                          ...sel,
-                          picked: !on,
-                        },
-                      }))
-                    }
-                  />
-                  {on ? (
-                    <TextField
-                      accessibilityLabel={`Amount for ${item.document_number ?? "this bill"}`}
-                      inputMode="decimal"
-                      placeholder="0.0000"
-                      value={amountOf(item, picked)}
-                      onChangeText={(v) =>
-                        setPicked((p) => ({
-                          ...p,
-                          [item.open_item_id]: { amount: v, picked: true },
-                        }))
-                      }
-                    />
-                  ) : null}
-                </View>
-              );
-            })}
-          </CardShell>
+          </View>
+        ) : way === "file" && payee ? (
+          <Kv
+            label="Pay to"
+            value={`${payee.label} · ${payee.account_display}`}
+          />
         ) : null}
-
-        {partyId && pickedItems.length > 0 ? (
-          <CardShell icon="payments" title="How it’s paid">
-            {fileFits ? (
-              <Choice
-                icon="documents"
-                title={WAY_WORDS.file.title}
-                subtitle={problem ?? WAY_WORDS.file.next}
-                disabled={!payee}
-                selected={way === "file"}
-                onPress={() => setWay("file")}
-                style={{ marginTop: 6 }}
-              />
-            ) : null}
-            {fileFits && canAdd ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="plus"
-                onPress={() => router.push(`/contacts/${partyId}` as never)}
-              >
-                Add bank details
-              </Button>
-            ) : null}
-            <Choice
-              icon="wallet"
-              title={WAY_WORDS.self.title}
-              subtitle={WAY_WORDS.self.next}
-              selected={way === "self"}
-              onPress={() => setWay("self")}
-              style={{ marginTop: 6 }}
-            />
-            <View style={{ marginTop: 14 }}>
-              {way === "self" ? (
-                <HandFields value={hand} onChange={setHand} />
-              ) : way === "file" && payee ? (
-                <Kv
-                  label="Pay to"
-                  value={`${payee.label} · ${payee.account_display}`}
-                />
-              ) : null}
-            </View>
-          </CardShell>
-        ) : null}
-
-        {partyId ? (
-          <CardShell icon="bank" title="Pay from">
-            <FormField label="Account">
-              <View style={{ gap: 6 }}>
-                {funding.map((a) => (
-                  <Choice
-                    key={a.cash_account_id}
-                    icon="bank"
-                    title={a.cash_key}
-                    subtitle={a.currency}
-                    selected={fundingAccountId === a.account_id}
-                    onPress={() => setFundingAccountId(a.account_id)}
-                  />
-                ))}
-              </View>
-            </FormField>
-            {funding.length === 0 && !cashAccounts.isLoading ? (
-              <NText variant="small" color={colors.textTertiary}>
-                No account to pay from yet.
-              </NText>
-            ) : null}
-            <FormField label="Pay date">
-              <DateField
-                value={valueDate}
-                placeholder="Pick a date"
-                onChange={setValueDate}
-              />
-            </FormField>
-          </CardShell>
-        ) : null}
-
-        {partyId ? (
-          <Button
-            block
-            size="lg"
-            disabled={!canSubmit || submit.isPending}
-            loading={submit.isPending}
-            onPress={() => submit.mutate()}
-          >
-            Prepare payment
-          </Button>
-        ) : null}
-        {partyId && pickedItems.length > 0 && lacks ? (
-          <NText variant="caption" color={colors.warningDefault}>
-            Still needed: {lacks}
-          </NText>
-        ) : null}
-      </View>
+      </>
     );
-  })();
+
+  const account = funding.find((a) => a.account_id === fundingAccountId);
+  const from = (
+    <>
+      {cashAccounts.isLoading ? (
+        <RowsSkeleton label="Loading accounts" rows={2} />
+      ) : cashAccounts.error ? (
+        failed(cashAccounts.error)
+      ) : funding.length === 0 ? (
+        <EmptyState icon="bank" title="No account to pay from yet" />
+      ) : funding.length === 1 ? (
+        <Kv label="Account" value={funding[0]!.cash_key} />
+      ) : (
+        <OneOf
+          label="Account"
+          placeholder="Choose an account"
+          options={funding.map((a) => ({
+            value: a.account_id,
+            label: a.cash_key,
+            detail: a.currency,
+          }))}
+          value={fundingAccountId}
+          onChange={setFundingAccountId}
+        />
+      )}
+      <FormField label="Pay date">
+        <DateField
+          value={valueDate}
+          placeholder="Pick a date"
+          onChange={setValueDate}
+        />
+      </FormField>
+    </>
+  );
 
   return (
-    <ScreenShell route="/payments" title="Prepare a payment">
-      {content}
-    </ScreenShell>
+    <Wizard
+      title="Prepare a payment"
+      step={step}
+      onStep={(next) => {
+        // What was refused has been read, and may be put right by now.
+        submit.reset();
+        setStep(next as StepKey);
+      }}
+      finish={{ label: "Prepare payment", onPress: () => submit.mutate() }}
+      pending={submit.isPending}
+      error={submit.error ? stepRefusal(submit.error) : null}
+      errorTone={answered(submit.error) ? "danger" : "warning"}
+      steps={[
+        {
+          key: "who",
+          title: "Who are you paying?",
+          content: who,
+          ready: !!partyId,
+        },
+        {
+          key: "what",
+          title: "Which bills?",
+          content: what,
+          ready: targets.length > 0 && targets.length === pickedItems.length,
+        },
+        {
+          key: "how",
+          title: "How will it be paid?",
+          content: how,
+          ready: way !== null && lacks === null,
+        },
+        {
+          key: "from",
+          title:
+            funding.length === 1
+              ? "When will it be paid?"
+              : "From which account, and when?",
+          content: from,
+          ready: !!fundingAccountId && !!valueDate,
+        },
+        {
+          key: "check",
+          title: "Is this right?",
+          ready: canSubmit,
+          content: (
+            <WizardReview
+              onEdit={(next) => setStep(next as StepKey)}
+              disabled={submit.isPending}
+              groups={[
+                {
+                  step: "who",
+                  title: "Vendor",
+                  rows: [
+                    {
+                      label: "Name",
+                      value:
+                        vendors.find((v) => v.party_id === partyId)?.name ??
+                        // One the list does not reach: its bill brought it.
+                        (partyId ? "The vendor of these bills" : null),
+                    },
+                  ],
+                },
+                {
+                  step: "what",
+                  title: "Bills",
+                  rows: pickedItems.map((item) => ({
+                    label: item.document_number,
+                    value: formatAmount(amountOf(item, picked), item.currency),
+                  })),
+                },
+                {
+                  step: "how",
+                  title: "How it’s paid",
+                  rows:
+                    way === "file"
+                      ? [
+                          { label: "Paid", value: WAY_WORDS.file.fact },
+                          {
+                            label: "Pay to",
+                            value:
+                              payee &&
+                              `${payee.label} · ${payee.account_display}`,
+                          },
+                        ]
+                      : [
+                          {
+                            label: "Paid by",
+                            value:
+                              hand.paidBy && PAID_BY_WORDS[hand.paidBy].label,
+                          },
+                          {
+                            label: referenceLabel(hand.paidBy),
+                            value: handReference(hand),
+                          },
+                        ],
+                },
+                {
+                  step: "from",
+                  title: "Pay from",
+                  rows: [
+                    { label: "Account", value: account?.cash_key },
+                    {
+                      label: "Pay date",
+                      value: valueDate && shortDate(valueDate),
+                    },
+                  ],
+                },
+              ]}
+            />
+          ),
+        },
+      ]}
+    />
   );
 }
 

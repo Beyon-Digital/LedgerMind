@@ -9,6 +9,8 @@ import { SearchPicker } from "../../components/search-picker";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { CURRENCIES } from "../../lib/purchases";
 import { workspaceKeys } from "../../lib/query";
+import { placeFor } from "../../lib/bank-place";
+import { usePrimaryBook } from "../../lib/finance";
 import { openBankAccount } from "../../lib/setup-commands";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { useSalesCommand } from "../sales/parts";
@@ -23,6 +25,7 @@ export function OpenAccountSheet({
   const client = useQueryClient();
   const tenant = useActiveTenant();
   const base = useBaseCurrency();
+  const book = usePrimaryBook();
   const [name, setName] = useState("");
   const [bank, setBank] = useState("");
   const [digits, setDigits] = useState("");
@@ -30,16 +33,20 @@ export function OpenAccountSheet({
   const currency = picked || base || "";
   const command = useSalesCommand({
     prefix: "bank-account",
-    run: (key) =>
-      openBankAccount(
+    run: async (key) => {
+      if (!book.data)
+        throw new Error("Your books are still loading. Try again.");
+      return openBankAccount(
         {
           display_name: name,
           institution: bank,
           currency,
           last_digits: digits,
+          ledger_account_id: await placeFor({ name, currency }, book.data),
         },
         key,
-      ),
+      );
+    },
     fallback: "The account was not added.",
     success: "Bank account added",
     onDone: () => {

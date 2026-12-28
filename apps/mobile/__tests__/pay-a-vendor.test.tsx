@@ -38,9 +38,25 @@ jest.mock("expo-router", () => ({
   }),
   useLocalSearchParams: () => mockParams,
 }));
-jest.mock("../src/components/shell", () => ({
-  ScreenShell: ({ children }: { children: React.ReactNode }) => children,
-}));
+jest.mock("../src/components/shell", () => {
+  const { Pressable } = jest.requireActual("react-native");
+  return {
+    ScreenShell: ({
+      onBack,
+      children,
+    }: {
+      onBack?: () => void;
+      children: React.ReactNode;
+    }) => (
+      <>
+        {onBack ? (
+          <Pressable accessibilityLabel="Back" onPress={onBack} />
+        ) : null}
+        {children}
+      </>
+    ),
+  };
+});
 jest.mock("../src/components/command-sheet", () => ({
   ...jest.requireActual("../src/components/command-sheet"),
   today: () => "2026-12-25",
@@ -252,10 +268,25 @@ const press = async (name: string) =>
   fireEvent.press(await screen.findByRole("button", { name }));
 const THIS = { intent: "in-1" };
 
+const next = () => screen.getByRole("button", { name: "Continue" });
+const onTo = async (question: RegExp | string) => {
+  await waitFor(() => expect(next()).toBeEnabled());
+  fireEvent.press(next());
+  await screen.findByText(question);
+};
+/** From how it is paid to the end, and prepares it. */
+const prepare = async () => {
+  await onTo("When will it be paid?");
+  await onTo("Is this right?");
+  await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
+  await press("Prepare payment");
+};
 const pickBill = async () => {
   show(PreparePaymentScreen);
   fireEvent.press(await screen.findByText("Acme Supplies"));
+  await onTo("Which bills?");
   fireEvent.press(await screen.findByText("VB-1"));
+  await onTo("How will it be paid?");
   await screen.findByText(
     mockCurrency === "INR" ? "Main · ****9911" : "Paid by",
   );
@@ -270,8 +301,7 @@ describe("paying with a bank file", () => {
     expect(isChosen("Pay with a bank file")).toBe(true);
     expect(isChosen("I’ll pay it myself")).toBe(false);
     plain();
-    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
-    await press("Prepare payment");
+    await prepare();
     await waitFor(() =>
       expect(mockReplace).toHaveBeenCalledWith("/payments/approve?intent=in-1"),
     );
@@ -338,14 +368,14 @@ describe("paying it myself", () => {
     // It goes to no account, and nobody has said how yet.
     expect(screen.queryByText("Main · ****9911") === null).toBe(true);
     expect(screen.getByText("Still needed: how it’s paid")).toBeTruthy();
-    expect(button("Prepare payment")).toBeDisabled();
+    expect(next()).toBeDisabled();
     fireEvent.press(screen.getByText("Cheque"));
     expect(screen.getByText("Still needed: cheque number")).toBeTruthy();
-    expect(button("Prepare payment")).toBeDisabled();
+    expect(next()).toBeDisabled();
     fireEvent.changeText(screen.getByLabelText("Cheque number"), " 000412 ");
-    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
+    await waitFor(() => expect(next()).toBeEnabled());
     plain();
-    await press("Prepare payment");
+    await prepare();
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(server.sent[0]!.payload).toMatchObject({
       connector: "SANDBOX",
@@ -419,8 +449,7 @@ describe("paying it myself", () => {
     fireEvent.changeText(screen.getByLabelText("Cheque number"), "000412");
     fireEvent.press(screen.getByText("UPI"));
     expect(screen.getByLabelText("UPI reference").props.value).toBe("");
-    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
-    await press("Prepare payment");
+    await prepare();
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(server.sent[0]!.payload).toMatchObject({
       paid_by: "UPI",
@@ -447,8 +476,7 @@ describe("paying it myself", () => {
     await pickBill();
     fireEvent.press(screen.getByText("I’ll pay it myself"));
     fireEvent.press(screen.getByText("Cash"));
-    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
-    await press("Prepare payment");
+    await prepare();
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(refreshed().join()).toContain('"approvals"]');
     stale.mockClear();
@@ -506,6 +534,52 @@ describe("paying it myself", () => {
   });
 });
 
+describe("the steps", () => {
+  it("show every answer at the end, and keep them on the way back", async () => {
+    await pickBill();
+    fireEvent.press(screen.getByLabelText("Back"));
+    fireEvent.changeText(screen.getByLabelText("Amount for VB-1"), "nine");
+    expect(next()).toBeDisabled();
+    fireEvent.changeText(screen.getByLabelText("Amount for VB-1"), "500.5");
+    await onTo("How will it be paid?");
+    fireEvent.press(screen.getByText("I’ll pay it myself"));
+    fireEvent.press(screen.getByText("Cheque"));
+    fireEvent.changeText(screen.getByLabelText("Cheque number"), "000412");
+    await onTo("When will it be paid?");
+    // With one account there is nothing to choose.
+    expect(screen.getByText("Current account")).toBeTruthy();
+    await onTo("Is this right?");
+    for (const answer of ["Acme Supplies", "VB-1", "₹500.50", "000412"])
+      expect(screen.getByText(answer)).toBeTruthy();
+    plain();
+    fireEvent.press(screen.getByLabelText(/^How it’s paid\./));
+    expect(screen.getByLabelText("Cheque number").props.value).toBe("000412");
+    fireEvent.press(screen.getByLabelText("Back"));
+    expect(screen.getByLabelText("Amount for VB-1").props.value).toBe("500.5");
+    expect(server.sent).toHaveLength(0);
+  });
+
+  it("go back to what was refused, with what was typed", async () => {
+    server.answer = () =>
+      receipt("DENIED", { error_reason: "cheque_number_required" });
+    await pickBill();
+    fireEvent.press(screen.getByText("I’ll pay it myself"));
+    fireEvent.press(screen.getByText("Cheque"));
+    fireEvent.changeText(screen.getByLabelText("Cheque number"), "000412");
+    await prepare();
+    expect(
+      await screen.findByText(HAND_REFUSALS.cheque_number_required),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Cheque number").props.value).toBe("000412");
+    const { key } = server.sent[0]!;
+    // It was answered, so this is a new attempt.
+    await press("Done");
+    await press("Prepare payment");
+    await waitFor(() => expect(server.sent).toHaveLength(2));
+    expect(server.sent[1]!.key).not.toBe(key);
+  });
+});
+
 describe("a vendor with no bank details", () => {
   const payees = (...items: Record<string, unknown>[]) => {
     server.reads["commercial/list_beneficiaries"] = {
@@ -544,7 +618,11 @@ describe("a vendor with no bank details", () => {
   };
   const fromBill = async () => {
     show(PreparePaymentScreen, { party: "v1", open_item: "oi-1" });
-    await screen.findByText("How it’s paid");
+    // The vendor is known. The whole amount is there.
+    expect((await screen.findByLabelText("Amount for VB-1")).props.value).toBe(
+      "96000.0000",
+    );
+    await onTo("How will it be paid?");
     await screen.findByText("Paid by");
   };
 
@@ -565,17 +643,13 @@ describe("a vendor with no bank details", () => {
     );
 
     await fromBill();
-    // The whole amount is there, and the reason a file cannot pay it.
-    expect(screen.getByLabelText("Amount for VB-1").props.value).toBe(
-      "96000.0000",
-    );
+    // The reason a file cannot pay it.
     expect(isChosen("I’ll pay it myself")).toBe(true);
     expect(screen.getByText("No bank details")).toBeTruthy();
     fireEvent.press(screen.getByText("Pay with a bank file"));
     expect(isChosen("I’ll pay it myself")).toBe(true);
     fireEvent.press(screen.getByText("Cash"));
-    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
-    await press("Prepare payment");
+    await prepare();
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(server.sent[0]!.payload).toMatchObject({
       connector: "SANDBOX",
@@ -611,11 +685,11 @@ describe("a vendor with no bank details", () => {
   it("is paid with a file once the details are added", async () => {
     payees({ details_stored: false }, { details_stored: true });
     show(PreparePaymentScreen, { party: "v1", open_item: "oi-1" });
+    await onTo("How will it be paid?");
     // The approver sees this account too.
     expect(await screen.findByText("Account 2 · ****0002")).toBeTruthy();
     expect(isChosen("Pay with a bank file")).toBe(true);
-    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
-    await press("Prepare payment");
+    await prepare();
     await waitFor(() =>
       expect(server.sent[0]?.payload.beneficiary_id).toBe("ben-2"),
     );

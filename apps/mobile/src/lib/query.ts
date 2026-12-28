@@ -283,6 +283,14 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
   });
 }
 
+/** A workspace was just made: the list read before it no longer counts. Call
+ * before selecting it, or the old list would take the choice away again. */
+export function forgetWorkspaceList(client: QueryClient): void {
+  const queryKey = workspaceKeys.tenants();
+  client.removeQueries({ queryKey, type: "inactive" });
+  void client.invalidateQueries({ queryKey });
+}
+
 /** Entries a journal/account write can actually affect — never a global storm. */
 export async function invalidateLedgerWrites(
   client: QueryClient,

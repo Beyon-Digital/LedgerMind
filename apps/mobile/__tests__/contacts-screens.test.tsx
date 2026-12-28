@@ -203,7 +203,7 @@ describe("a contact record", () => {
     expect(mockPush).toHaveBeenLastCalledWith("/money/invoices/h1");
 
     fireEvent.press(screen.getByText("Details"));
-    expect(screen.getByText("ap@zed.test")).toBeTruthy();
+    expect(await screen.findByText("ap@zed.test")).toBeTruthy();
     expect(screen.getByText("No addresses yet.")).toBeTruthy();
     await screen.findByText("No bank details yet.");
   });
@@ -212,7 +212,7 @@ describe("a contact record", () => {
     const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
     mountScreen(<ContactRecordScreen />);
     fireEvent.press(await screen.findByText("Details"));
-    fireEvent.press(screen.getByText("ap@zed.test"));
+    fireEvent.press(await screen.findByText("ap@zed.test"));
     fireEvent.press(screen.getByText("Remove"));
     expect(command).not.toHaveBeenCalled();
     alert.mock.calls[0]![2]![1]!.onPress!();
@@ -231,6 +231,7 @@ describe("a contact record", () => {
     });
     mountScreen(<ContactRecordScreen />);
     fireEvent.press(await screen.findByText("Edit details"));
+    fireEvent.press(screen.getByText("More"));
     fireEvent.changeText(screen.getByLabelText("Credit limit"), "5000.50");
     fireEvent.press(screen.getByText("Save"));
     await screen.findByText(
@@ -239,5 +240,77 @@ describe("a contact record", () => {
     expect(command.mock.calls[0]![1]).toMatchObject({
       credit_limit: "5000.50",
     });
+  });
+
+  it("adds an address with a state from the list, the rare fields under More", async () => {
+    mountScreen(<ContactRecordScreen />);
+    fireEvent.press(await screen.findByText("Details"));
+    fireEvent.press(await screen.findByText("Add address"));
+    expect(screen.queryByLabelText("Address line 2")).toBeNull();
+    fireEvent.changeText(screen.getByLabelText("Street address"), "1 MG Road");
+    fireEvent.press(screen.getByLabelText("State: Choose a state"));
+    fireEvent.press(await screen.findByText("Maharashtra"));
+    fireEvent.press(screen.getByText("More"));
+    expect(screen.getByLabelText("Country: India")).toBeTruthy();
+    fireEvent.press(screen.getAllByText("Add address").at(-1)!);
+    await waitFor(() => expect(command).toHaveBeenCalled());
+    expect(command.mock.calls[0]![1]).toMatchObject({
+      addresses: [
+        {
+          address_kind: "BILLING",
+          line1: "1 MG Road",
+          line2: null,
+          city: null,
+          region: "Maharashtra",
+          postal_code: null,
+          country_code: "IN",
+          is_primary: false,
+        },
+      ],
+    });
+  });
+
+  it("sends a bank account number once and shows only its masked form after", async () => {
+    command.mockImplementation(async (operation: string) => ({
+      receipt:
+        operation === "commercial.bank_detail.store"
+          ? {
+              state: "SUCCEEDED",
+              result: { secret_ref: "s1", account_display: "•••• 6789" },
+            }
+          : { state: "DENIED", error_reason: "no" },
+    }));
+    mountScreen(<ContactRecordScreen />);
+    fireEvent.press(await screen.findByText("Details"));
+    fireEvent.press(await screen.findByText("Add bank details"));
+    fireEvent.press(screen.getByText("Save payee"));
+    expect(screen.getByText("Enter the account number.")).toBeTruthy();
+    expect(command).not.toHaveBeenCalled();
+    fireEvent.changeText(
+      screen.getByLabelText("Account number"),
+      "1234 5678-9",
+    );
+    fireEvent.press(screen.getByText("Save payee"));
+    await screen.findByText(/the payee was not recorded/);
+    expect(command.mock.calls[0]!.slice(0, 2)).toEqual([
+      "commercial.bank_detail.store",
+      { account_number: "123456789" },
+    ]);
+    expect(command.mock.calls[1]!.slice(0, 2)).toEqual([
+      "commercial.beneficiary.register",
+      {
+        party_id: "p1",
+        label: "Main account",
+        currency: "INR",
+        secret_ref: "s1",
+        account_display: "•••• 6789",
+      },
+    ]);
+    expect(screen.queryByLabelText("Account number")).toBeNull();
+    expect(screen.getByText("•••• 6789")).toBeTruthy();
+    // Trying again records the payee, and does not send the number again.
+    fireEvent.press(screen.getByText("Save payee"));
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(3));
+    expect(command.mock.calls[2]![0]).toBe("commercial.beneficiary.register");
   });
 });

@@ -182,6 +182,8 @@ export interface CsvSetup {
   amountStyle: AmountStyle;
   /** Header names; an empty string means "no such column". */
   columns: CsvColumns;
+  /** The column that names each line for good, so it is imported once. */
+  lineName?: string;
 }
 
 export const EMPTY_COLUMNS: CsvColumns = {
@@ -394,6 +396,7 @@ export function buildCsvMapping(
   if (c.reference) columns.reference = c.reference;
   if (c.payee) columns.payee = c.payee;
   if (c.currency) columns.currency = c.currency;
+  if (setup.lineName) columns.provider_ref = setup.lineName;
   const mapping: JsonRecord = {
     encoding: "utf-8",
     delimiter: setup.delimiter,

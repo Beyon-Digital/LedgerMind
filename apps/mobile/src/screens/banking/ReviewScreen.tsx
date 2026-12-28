@@ -1,347 +1,159 @@
-//! Banking, To review (requirements 4.2, 4.3): every line awaiting review across
-//! statement sessions. A line whose payment is already in the books is matched
-//! to that entry; a suggested match is confirmed with the reconciliation
-//! commands; any other line is categorized to an account.
+//! Sorting bank payments. First what they are already linked to, one tap each:
+//! an invoice, a bill, an entry in the books, a rule. Then everybody else,
+//! grouped by whom the money went to or came from, so one answer sorts all of
+//! a person's or a shop's payments, and is remembered for the next statement.
 
-import React, { useRef, useState } from "react";
-import { View } from "react-native";
+import React, { useMemo, useRef, useState } from "react";
+import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  useInfiniteQuery,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { formatAmount } from "@finops/api-client";
+  formatAmount,
+  type OpenDocument,
+  type PaymentLink,
+} from "@finops/api-client";
 import {
   Button,
   Card,
   EmptyState,
   ErrorState,
   FilterChips,
-  IconChip,
+  ListRow,
   MoneyText,
-  Notice,
+  NIcon,
   NText,
-  RowSkeleton,
+  Progress,
   useTheme,
-  PaginationLoadMore,
-  Beside,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
-import { answered, attemptKey, useEntryKey } from "../../lib/attempt-key";
-import { confirmPayment } from "../../lib/payment-confirm";
+import { RowsSkeleton } from "../../components/skeletons";
 import { usePrimaryBook } from "../../lib/finance";
-import {
-  NOTHING_SAID,
-  creditOutcome,
-  purchaseRefusal,
-  useCreditPreview,
-  type Bought,
-} from "../../lib/purchase-facts";
-import { fetchMatch, matchNeedsDecision } from "../../lib/payments";
+import { useCan } from "../../lib/items";
+import { useChart } from "../../lib/pickers";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import {
-  acceptRule,
-  confirmSuggestedMatch,
-  matchRecordedEntry,
-  oneStepRefusal,
-  reviewQueue,
-  ruleOutcomes,
+  documentName,
+  everyLine,
+  likelyAnswer,
+  linkLine,
+  openDocuments,
+  quickAnswers,
+  sortLines,
+  type PayeeGroup,
+} from "../../lib/sorting";
+import {
   paymentOf,
   ruleOf,
+  ruleOutcomes,
   type ReviewLine,
-  type RuleOutcome,
 } from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { CategorizeSheet, lineTitle } from "./CategorizeSheet";
+import { GroupSheet } from "./GroupSheet";
+import { LineCard } from "./LineCard";
 import { RefusalNotice } from "./RefusalNotice";
-import { BANK_LINE_SORTS, type BankLineSort } from "@finops/api-client";
-import { OrderPicker } from "../../components/order-picker";
-import { BANK_LINE_ORDERS, useListOrder } from "../../lib/list-order";
 
-function LineCard({
+/** Sections longer than this open in parts. */
+const SHOWN = 12;
+
+export const paymentsWord = (n: number) =>
+  n === 1 ? "1 payment" : `${n} payments`;
+
+export const span = (group: PayeeGroup) =>
+  group.from === group.to
+    ? shortDate(group.from)
+    : `${shortDate(group.from)} to ${shortDate(group.to)}`;
+
+const WHY: Record<PaymentLink["because"], string> = {
+  number: "Its number is in the payment",
+  name: "Same name and amount",
+  amount: "Same amount",
+};
+
+/** The payment on one side, the invoice or bill on the other. */
+function LinkCard({
   line,
-  bookId,
-  ruled,
-  reading,
-  onCategorize,
+  link,
+  bank,
+  onNo,
 }: {
   line: ReviewLine;
-  bookId: string | null;
-  /** Where this line's rule sends it. */
-  ruled: RuleOutcome | undefined;
-  /** Still reading the rules, so what this one says is not known yet. */
-  reading: boolean;
-  onCategorize: () => void;
+  link: PaymentLink;
+  bank: { fundingAccountId: string | null; bookId: string } | null;
+  onNo: () => void;
 }): React.JSX.Element {
   const { colors } = useTheme();
-  const router = useRouter();
   const tenant = useActiveTenant();
   const client = useQueryClient();
-  const key = useRef<string | null>(null);
-  const out = line.direction === "OUT";
-  const title = lineTitle(line);
-  const suggestion = line.suggestion;
-  const recorded = line.recorded_entry ?? null;
-  const matchKey = useRef<string | null>(null);
-  const name = `${title}, ${formatAmount(line.amount, line.currency)}`;
-
-  const confirm = useMutation({
-    meta: { success: "Match confirmed" },
-    mutationFn: async () => {
-      if (!suggestion || !bookId) throw new Error("No book to post to.");
-      const match = await fetchMatch(suggestion.match_id);
-      if (!match || !matchNeedsDecision(match.state))
-        throw new Error("This match was already decided.");
-      key.current ??= attemptKey("recon.match");
-      await confirmSuggestedMatch(
-        {
-          match_id: suggestion.match_id,
-          state: match.state,
-          row_version: match.row_version,
-        },
-        bookId,
-        key.current,
-      );
+  const keys = useRef(new Map<string, string>());
+  const { document } = link;
+  const link_ = useMutation({
+    meta: { success: "Linked" },
+    mutationFn: () => {
+      if (!bank) throw new Error("Your books are still loading. Try again.");
+      return linkLine(line, document, bank, keys.current);
     },
-    onSuccess: () =>
+    onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
         invalidateLedgerWrites(client, tenant),
       ]),
-    onError: (error) => {
-      if (answered(error)) key.current = null;
-    },
   });
-
-  const match = useMutation({
-    meta: { success: "Matched" },
-    mutationFn: async () => {
-      if (!recorded || !bookId) throw new Error("No book to match in.");
-      matchKey.current ??= attemptKey("banking.line.categorize");
-      await matchRecordedEntry(
-        {
-          bank_line_id: line.bank_line_id,
-          book_id: bookId,
-          match_journal_id: recorded.journal_id,
-        },
-        matchKey.current,
-      );
-    },
-    onSuccess: () =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
-        invalidateLedgerWrites(client, tenant),
-      ]),
-    onError: (error) => {
-      if (answered(error)) matchKey.current = null;
-      if (oneStepRefusal(error) === "unmatchable")
-        void client.invalidateQueries({
-          queryKey: workspaceKeys.banking(tenant),
-        });
-    },
-  });
-  const payment = paymentOf(line);
-  const paymentEntry = useEntryKey("payment-run-confirm");
-  const pay = useMutation({
-    meta: { success: "Payment recorded" },
-    mutationFn: async () => {
-      if (!payment || !bookId) throw new Error("No book to record in.");
-      await confirmPayment(
-        {
-          bank_line_id: line.bank_line_id,
-          book_id: bookId,
-          payment_run_line_id: payment.payment_run_line_id,
-        },
-        paymentEntry.key(),
-      );
-    },
-    onSuccess: () => {
-      paymentEntry.settle();
-      return Promise.all([
-        client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
-        invalidateLedgerWrites(client, tenant),
-      ]);
-    },
-    onError: (error) => paymentEntry.settle(error),
-  });
-  const rule = ruleOf(line);
-  // What the rule says was bought decides whether its GST is claimed.
-  const bought: Bought =
-    rule && out && ruled?.tax_code
-      ? {
-          taxCode: ruled.tax_code,
-          itemId: ruled.catalog_item_id ?? "",
-          code: ruled.hsn_sac ?? "",
-          answer: null,
-        }
-      : NOTHING_SAID;
-  const credit = useCreditPreview(
-    { kind: "line", bankLineId: line.bank_line_id },
-    bought,
-    ruled?.party_id ?? "",
+  const side = (title: string, detail: string, amount: string) => (
+    <View style={styles.side}>
+      <View style={styles.sideWords}>
+        <NText variant="strong" color={colors.textPrimary} numberOfLines={1}>
+          {title}
+        </NText>
+        <NText variant="small" color={colors.textTertiary} numberOfLines={1}>
+          {detail}
+        </NText>
+      </View>
+      <MoneyText variant="strong" amount={amount} color={colors.textPrimary} />
+    </View>
   );
-  const outcome = credit.data
-    ? creditOutcome(credit.data, bought, "GST")
-    : null;
-  const ruleKey = useRef<string | null>(null);
-  const accept = useMutation({
-    meta: { success: "Posted" },
-    mutationFn: async () => {
-      if (!bookId) throw new Error("No book to post to.");
-      ruleKey.current ??= attemptKey("banking.rule.apply");
-      await acceptRule(line, bookId, ruleKey.current);
-    },
-    onSuccess: () =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
-        invalidateLedgerWrites(client, tenant),
-      ]),
-    onError: (error) => {
-      if (answered(error)) ruleKey.current = null;
-    },
-  });
-  const busy =
-    confirm.isPending || match.isPending || accept.isPending || pay.isPending;
-
   return (
     <Card>
       <View style={{ gap: 10 }}>
-        <View
-          style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
-        >
-          <IconChip icon={out ? "money-out" : "money-in"} />
-          <Beside
-            end={
-              <>
-                <MoneyText
-                  variant="strong"
-                  amount={formatAmount(line.amount, line.currency)}
-                />
-                <NText variant="small" color={colors.textSecondary}>
-                  {out ? "Money out" : "Money in"}
-                </NText>
-              </>
-            }
-          >
-            <NText variant="strong" color={colors.textPrimary}>
-              {title}
-            </NText>
-            <NText variant="small" color={colors.textTertiary}>
-              {`${shortDate(line.booking_date)} · ${line.bank_account_name}`}
-            </NText>
-          </Beside>
+        {side(
+          lineTitle(line),
+          `${line.direction === "IN" ? "Money in" : "Money out"} · ${shortDate(line.booking_date)}`,
+          formatAmount(line.amount, line.currency),
+        )}
+        <View style={styles.tie}>
+          <NIcon name="link" size={16} color={colors.accentDefault} />
+          <NText variant="small" color={colors.textSecondary}>
+            {WHY[link.because]}
+          </NText>
         </View>
-        {recorded ? (
-          <NText variant="label" color={colors.textSecondary}>
-            {`Already in the books: ${recorded.label} · ${shortDate(recorded.accounting_date)}`}
-          </NText>
-        ) : null}
-        {suggestion ? (
-          <NText variant="label" color={colors.textSecondary}>
-            {`Suggested match: ${suggestion.label}`}
-          </NText>
-        ) : null}
-        {payment ? (
-          <NText variant="label" color={colors.textSecondary}>
-            {`Your payment to ${payment.party_name} · ${shortDate(payment.pay_date)}`}
-          </NText>
-        ) : null}
-        {pay.error ? <RefusalNotice error={pay.error} /> : null}
-        {rule ? (
-          <NText variant="label" color={colors.textSecondary}>
-            {`Rule: ${[rule.name, ruled?.account_name].filter(Boolean).join(" · ")}`}
-          </NText>
-        ) : null}
-        {outcome ? (
-          <NText
-            variant="small"
-            color={
-              outcome.undecided ? colors.warningDefault : colors.textSecondary
-            }
-          >
-            {`${outcome.tax.label} ${formatAmount(outcome.tax.amount, line.currency)}. ${outcome.undecided ? "Added to the cost: the rule doesn’t say enough about what was bought." : outcome.why}`}
-          </NText>
-        ) : credit.error ? (
-          <NText variant="small" color={colors.warningDefault}>
-            {purchaseRefusal(credit.error) ?? "Couldn’t work out its GST."}
-          </NText>
-        ) : null}
-        {accept.error ? <RefusalNotice error={accept.error} /> : null}
-        {confirm.error ? (
-          <Notice tone="danger">{queryError(confirm.error)}</Notice>
-        ) : null}
-        {match.error ? <RefusalNotice error={match.error} /> : null}
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {payment ? (
+        {side(
+          documentName(document),
+          document.party_name || "No name",
+          formatAmount(document.open_amount, document.currency),
+        )}
+        {link_.error ? <RefusalNotice error={link_.error} /> : null}
+        <View style={styles.answers}>
+          <View style={{ flex: 1 }}>
             <Button
-              icon="check"
-              loading={pay.isPending}
-              disabled={busy || !bookId}
-              accessibilityLabel={`Record payment to ${payment.party_name}: ${name}`}
-              onPress={() => pay.mutate()}
+              block
+              loading={link_.isPending}
+              disabled={link_.isPending}
+              accessibilityLabel={`Link ${lineTitle(line)} to ${documentName(document)}`}
+              onPress={() => link_.mutate()}
             >
-              Record payment
+              Yes, link them
             </Button>
-          ) : null}
-          {recorded ? (
-            <Button
-              icon="check"
-              loading={match.isPending}
-              disabled={busy || !bookId}
-              accessibilityLabel={`Match: ${name}`}
-              onPress={() => match.mutate()}
-            >
-              Match
-            </Button>
-          ) : null}
-          {suggestion ? (
-            <Button
-              variant={recorded ? "secondary" : "primary"}
-              icon="check"
-              loading={confirm.isPending}
-              disabled={busy || !bookId}
-              accessibilityLabel={`Confirm match: ${name}`}
-              onPress={() => confirm.mutate()}
-            >
-              Confirm
-            </Button>
-          ) : null}
-          {rule ? (
-            <Button
-              icon="check"
-              loading={accept.isPending}
-              disabled={busy || !bookId || reading || credit.pending}
-              accessibilityLabel={`Accept ${rule.name}: ${name}`}
-              onPress={() => accept.mutate()}
-            >
-              Accept
-            </Button>
-          ) : null}
+          </View>
           <Button
-            variant="secondary"
-            disabled={busy || !bookId}
-            accessibilityLabel={`${recorded || payment ? "Not the same payment" : "Categorize"}: ${name}`}
-            onPress={onCategorize}
+            variant="ghost"
+            disabled={link_.isPending}
+            accessibilityLabel={`${lineTitle(line)} is not ${documentName(document)}`}
+            onPress={onNo}
           >
-            {recorded || payment ? "Not the same payment" : "Categorize"}
+            No
           </Button>
-          {line.open_session_id ? (
-            <Button
-              variant="ghost"
-              accessibilityLabel={`Set aside or exclude: ${name}`}
-              onPress={() =>
-                router.push(
-                  `/banking/match?session=${line.open_session_id}&line=${line.bank_line_id}` as never,
-                )
-              }
-            >
-              More
-            </Button>
-          ) : null}
         </View>
       </View>
     </Card>
@@ -349,46 +161,53 @@ function LineCard({
 }
 
 export function ReviewScreen(): React.JSX.Element {
+  const { colors } = useTheme();
   const router = useRouter();
   const params = useLocalSearchParams<{ bank_account_id?: string }>();
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
+  const can = useCan();
   const accounts = useBankSummaries();
+  const chart = useChart();
   const [accountId, setAccountId] = useState(params.bank_account_id ?? "");
-  const [categorizing, setCategorizing] = useState<ReviewLine | null>(null);
-  const ordering = useListOrder<BankLineSort>(
-    BANK_LINE_SORTS,
-    BANK_LINE_ORDERS,
-  );
-  const queue = useInfiniteQuery({
+  const [opened, setOpened] = useState<PayeeGroup | null>(null);
+  const [single, setSingle] = useState<ReviewLine | null>(null);
+  const [refused, setRefused] = useState<ReadonlySet<string>>(new Set());
+  const [shown, setShown] = useState(SHOWN);
+  /** How many there were when the page opened, for how far along this is. */
+  const begun = useRef(0);
+
+  const queue = useQuery({
     queryKey: [
       ...workspaceKeys.banking(tenant),
       "review-queue",
+      "all",
       bookId,
       accountId,
-      ordering.params,
     ],
     staleTime: stale.overview,
     enabled: book.data !== undefined,
-    queryFn: ({ pageParam, signal }) =>
-      reviewQueue(
-        {
-          bankAccountId: accountId || null,
-          ...ordering.params,
-          cursor: pageParam || null,
-        },
-        bookId,
-        { signal },
-      ),
-    initialPageParam: "",
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    queryFn: ({ signal }) => everyLine(accountId || null, bookId, { signal }),
+    // Sorting refreshes it: the list stays while the next one arrives.
+    placeholderData: (previous) => previous,
   });
-  const lines = queue.data?.pages.flatMap((page) => page.items) ?? [];
+  const documents = useQuery({
+    queryKey: [...workspaceKeys.banking(tenant), "open-documents", bookId],
+    staleTime: stale.overview,
+    enabled: book.data !== undefined,
+    // Without them there are no links to offer, and the rest still works.
+    retry: false,
+    queryFn: ({ signal }) => openDocuments(bookId, { signal }),
+  });
+  const lines = useMemo(() => queue.data?.lines ?? [], [queue.data]);
+  const sorted = useMemo(
+    () => sortLines(lines, documents.data ?? [], refused),
+    [lines, documents.data, refused],
+  );
+  begun.current = Math.max(begun.current, lines.length);
   const summaries = accounts.data ?? [];
-  // A suggestion names its account by id; the rules know its name.
   const rules = useQuery({
-    // Read again when a rule changed since.
     queryKey: [
       ...workspaceKeys.banking(tenant),
       "rule-outcomes",
@@ -405,82 +224,208 @@ export function ReviewScreen(): React.JSX.Element {
     enabled: lines.some((line) => ruleOf(line) !== null),
     queryFn: ({ signal }) => ruleOutcomes({ signal }),
   });
+  const fundingOf = (line: ReviewLine) =>
+    summaries.find((a) => a.bank_account_id === line.bank_account_id)
+      ?.funding_account_id ?? null;
+  const answers = {
+    IN: quickAnswers("IN", chart.data ?? []),
+    OUT: quickAnswers("OUT", chart.data ?? []),
+  };
+  const matched = sorted.explained.length + sorted.linked.length;
+  const done = begun.current - lines.length;
 
-  return (
-    <ScreenShell
-      route="/banking/review"
-      title="To review"
-      headerAction={{
-        icon: "link",
-        label: "Reconcile",
-        onPress: () => router.push("/banking/session" as never),
-      }}
+  const heading = (title: string) => (
+    <NText
+      variant="heading"
+      accessibilityRole="header"
+      color={colors.textPrimary}
+      style={styles.heading}
     >
+      {title}
+    </NText>
+  );
+  return (
+    <ScreenShell route="/banking/review" title="Sort payments">
       {summaries.length > 1 ? (
         <FilterChips
           value={accountId}
-          onChange={setAccountId}
+          onChange={(next) => {
+            begun.current = 0;
+            setAccountId(next);
+          }}
           options={[
             { value: "", label: "All accounts", icon: "bank" },
             ...summaries.map((a) => ({
               value: a.bank_account_id,
               label: a.display_name,
               icon: "bank" as const,
-              details: [`${a.to_review_count} to review`],
+              details: [paymentsWord(a.to_review_count)],
             })),
           ]}
         />
       ) : null}
-      {queue.isError ? (
+      {queue.isError && !queue.data ? (
         <ErrorState
-          title="Couldn’t load the lines to review"
+          title="Couldn’t load your payments"
           body={queryError(queue.error)}
           onRetry={() => void queue.refetch()}
         />
-      ) : queue.isLoading || book.isLoading ? (
-        <View accessibilityLabel="Loading lines to review">
-          <RowSkeleton />
-          <RowSkeleton />
-        </View>
+      ) : queue.isPending || book.isLoading ? (
+        <RowsSkeleton label="Loading your payments" rows={6} />
       ) : lines.length === 0 ? (
-        <EmptyState icon="check" title="Nothing to review" />
+        <EmptyState
+          icon="check"
+          title={done > 0 ? "All sorted" : "Nothing to sort"}
+          action={
+            <Button
+              variant="secondary"
+              icon="upload"
+              onPress={() => router.push("/banking/import" as never)}
+            >
+              Add a bank statement
+            </Button>
+          }
+        />
       ) : (
         <>
-          {lines.length > 1 ? <OrderPicker ordering={ordering} /> : null}
-          {lines.map((line) => (
-            <LineCard
-              key={line.bank_line_id}
-              line={line}
-              bookId={bookId}
-              ruled={rules.data?.[ruleOf(line)?.rule_id ?? ""]}
-              reading={rules.isFetching && !rules.data}
-              onCategorize={() => setCategorizing(line)}
-            />
-          ))}
-          <PaginationLoadMore
-            hasMore={queue.hasNextPage}
-            pending={queue.isFetchingNextPage}
-            onLoadMore={() => void queue.fetchNextPage()}
-            label="Show more"
-          />
+          <View style={{ gap: 8 }}>
+            <NText variant="body" color={colors.textSecondary}>
+              {`${paymentsWord(lines.length)}${queue.data?.more ? " and more" : ""} left to sort`}
+            </NText>
+            {done > 0 ? (
+              <Progress
+                value={done}
+                max={begun.current}
+                accessibilityLabel="Payments sorted"
+                valueText={`${done} of ${begun.current} sorted`}
+              />
+            ) : null}
+          </View>
+          {matched > 0 ? (
+            <>
+              {heading(
+                matched === 1 ? "Found a match" : `${matched} matches found`,
+              )}
+              {sorted.linked.map(({ line, link }) => {
+                const funding = fundingOf(line);
+                return (
+                  <LinkCard
+                    key={line.bank_line_id}
+                    line={line}
+                    link={link}
+                    bank={bookId ? { fundingAccountId: funding, bookId } : null}
+                    onNo={() =>
+                      setRefused((old) => new Set(old).add(line.bank_line_id))
+                    }
+                  />
+                );
+              })}
+              {sorted.explained.map((line) => (
+                <LineCard
+                  key={line.bank_line_id}
+                  line={line}
+                  bookId={bookId}
+                  ruled={rules.data?.[ruleOf(line)?.rule_id ?? ""]}
+                  reading={rules.isFetching && !rules.data}
+                  onCategorize={() => setSingle(line)}
+                />
+              ))}
+            </>
+          ) : null}
+          {sorted.groups.length > 0 ? (
+            <>
+              {heading("What were these for?")}
+              <Card style={{ paddingVertical: 4 }}>
+                {sorted.groups.slice(0, shown).map((group) => (
+                  <GroupRow
+                    key={group.key}
+                    group={group}
+                    likely={
+                      likelyAnswer(group.name, answers[group.direction])
+                        ?.label ?? null
+                    }
+                    onPress={() => setOpened(group)}
+                  />
+                ))}
+              </Card>
+              {sorted.groups.length > shown ? (
+                <Button
+                  variant="secondary"
+                  onPress={() => setShown((n) => n + SHOWN * 2)}
+                >
+                  {`Show ${Math.min(SHOWN * 2, sorted.groups.length - shown)} more`}
+                </Button>
+              ) : null}
+            </>
+          ) : null}
         </>
       )}
-      {categorizing && bookId ? (
-        <CategorizeSheet
-          key={categorizing.bank_line_id}
-          line={categorizing}
-          separate={
-            !!categorizing.recorded_entry || paymentOf(categorizing) !== null
-          }
+      {opened && bookId ? (
+        <GroupSheet
+          key={opened.key}
+          group={opened}
           bookId={bookId}
-          fundingAccountId={
-            summaries.find(
-              (a) => a.bank_account_id === categorizing.bank_account_id,
-            )?.funding_account_id ?? null
-          }
-          onClose={() => setCategorizing(null)}
+          fundingAccountId={fundingOf(opened.lines[0]!)}
+          accounts={chart.data ?? []}
+          accountsLoading={chart.isLoading}
+          answers={answers[opened.direction]}
+          documents={(documents.data ?? []).filter(
+            (document: OpenDocument) =>
+              document.currency === opened.currency &&
+              (document.side === "RECEIVABLE") === (opened.direction === "IN"),
+          )}
+          mayRemember={can("banking.rule.upsert") && can("banking.rule.apply")}
+          onSingle={(line) => {
+            setOpened(null);
+            setSingle(line);
+          }}
+          onClose={() => setOpened(null)}
+        />
+      ) : null}
+      {single && bookId ? (
+        <CategorizeSheet
+          key={single.bank_line_id}
+          line={single}
+          separate={!!single.recorded_entry || paymentOf(single) !== null}
+          bookId={bookId}
+          fundingAccountId={fundingOf(single)}
+          onClose={() => setSingle(null)}
         />
       ) : null}
     </ScreenShell>
   );
 }
+
+function GroupRow({
+  group,
+  likely,
+  onPress,
+}: {
+  group: PayeeGroup;
+  likely: string | null;
+  onPress: () => void;
+}): React.JSX.Element {
+  const many = group.lines.length > 1;
+  return (
+    <ListRow
+      icon={group.direction === "IN" ? "money-in" : "money-out"}
+      title={group.name}
+      subtitle={[
+        many ? paymentsWord(group.lines.length) : shortDate(group.from),
+        likely ? `${likely}?` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+      amount={`${group.direction === "IN" ? "+" : "−"}${formatAmount(group.total, group.currency)}`}
+      onPress={onPress}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  heading: { marginTop: 8 },
+  side: { flexDirection: "row", alignItems: "center", gap: 12 },
+  sideWords: { flex: 1, minWidth: 0 },
+  tie: { flexDirection: "row", alignItems: "center", gap: 8 },
+  answers: { flexDirection: "row", alignItems: "center", gap: 8 },
+});

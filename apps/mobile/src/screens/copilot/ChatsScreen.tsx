@@ -8,11 +8,11 @@ import {
   Card,
   EmptyState,
   ListRow,
-  Spinner,
   PaginationLoadMore,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
 import { chooseChat } from "../../lib/chat-choice";
 import { useCopilotConversations } from "../../lib/copilot-hooks";
 import { queryError, shortDate } from "../../lib/ui-hooks";
@@ -39,7 +39,9 @@ export function ChatsScreen(): React.JSX.Element {
         onPress: () => router.back(),
       }}
     >
-      {conversations.isLoading ? <Spinner /> : null}
+      {conversations.isLoading ? (
+        <RowsSkeleton label="Loading your chats" rows={6} />
+      ) : null}
       {conversations.error ? (
         <EmptyState
           icon="refresh"

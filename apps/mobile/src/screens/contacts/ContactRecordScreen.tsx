@@ -290,6 +290,9 @@ function Details({
   const change = (editor: Editor) =>
     editable ? () => edit(editor) : undefined;
 
+  // The sections are native rows, which cannot draw a skeleton: the bank
+  // details arrive with the page.
+  if (wantsBank && banks.isPending) return <Loading />;
   return (
     <>
       {banks.error ? (
@@ -366,7 +369,6 @@ function Details({
           </NativeSection>
           {wantsBank ? (
             <NativeSection title="Bank details">
-              {banks.isPending ? <NativeRow title="Loading" /> : null}
               {banks.data?.length === 0 ? (
                 <NativeRow title="No bank details yet." />
               ) : null}

@@ -28,7 +28,7 @@ is `workspaces.json` in the data directory. Opening another restarts the app.
 
 A new workspace on this computer asks for the business's name, country, currency and
 the month its financial year starts; the country fills in the rest
-(`apps/web/src/app/country-defaults.ts`). The first start asks before anything is
+(`packages/api-client/src/country-defaults.ts`). The first start asks before anything is
 opened, or takes a backup or a server instead. The shell hands the answers to the
 runtime as `LEDGERMIND_WORKSPACE_{NAME,COUNTRY,CURRENCY,YEAR_START}`, which reads them
 once, when it opens the books. A workspace from before this is opened as it is.

@@ -18,6 +18,15 @@ type Props = Record<string, any>;
 const Pass = ({ children }: Props) => <View>{children}</View>;
 
 export const Host = Pass;
+export const Group = Pass;
+export const HStack = Pass;
+export const VStack = Pass;
+export const NavigationStack = Pass;
+export const Image = () => null;
+export const Toolbar = Object.assign((props: Props) => Pass(props), {
+  Content: Pass,
+});
+export const ToolbarItem = Pass;
 export const Column = Pass;
 export const Row = Pass;
 export const RNHostView = Pass;
@@ -30,9 +39,23 @@ export const Text = ({ children, testID }: Props) => (
   <RNText testID={testID}>{children}</RNText>
 );
 
-export const List = ({ children, testID }: Props) => (
-  <ScrollView testID={testID}>{children}</ScrollView>
-);
+/** The title and the search field a list asks for with modifiers. */
+export const List = ({ children, testID, modifiers = [] }: Props) => {
+  const title = modifiers.find((m: Props) => m.title)?.title;
+  const search = modifiers.find((m: Props) => m.prompt);
+  return (
+    <ScrollView testID={testID}>
+      {title ? <RNText accessibilityRole="header">{title}</RNText> : null}
+      {search ? (
+        <RNTextInput
+          accessibilityLabel={search.prompt}
+          onChangeText={search.onChange}
+        />
+      ) : null}
+      {children}
+    </ScrollView>
+  );
+};
 
 const words = (node: React.ReactNode, testID?: string) =>
   typeof node === "string" ? <RNText testID={testID}>{node}</RNText> : node;
@@ -121,8 +144,20 @@ export const Picker = Object.assign(
   { Item: PickerItem },
 );
 
-export const BottomSheet = ({ isPresented, children }: Props) =>
-  isPresented ? <View>{children}</View> : null;
+/** The accessibility escape stands for dragging the sheet away. */
+export const BottomSheet = ({
+  isPresented,
+  children,
+  onIsPresentedChange,
+}: Props) =>
+  isPresented ? (
+    <View onAccessibilityEscape={() => onIsPresentedChange?.(false)}>
+      {children}
+    </View>
+  ) : null;
+
+export const useNativeState = <T,>(initial: T) =>
+  React.useRef({ value: initial }).current;
 
 export const TextInput = ({
   defaultValue,
@@ -162,3 +197,16 @@ export const fixedSize = () => ({});
 export const scrollContentBackground = () => ({});
 export const refreshable = () => ({});
 export const tint = () => ({});
+export const navigationTitle = (title: string) => ({ title });
+export const searchable = (_text: unknown, options: Props) => options;
+export const accessibilityAddTraits = () => ({});
+export const contentShape = () => ({});
+export const disabled = () => ({});
+export const font = () => ({});
+export const foregroundStyle = () => ({});
+export const listRowBackground = () => ({});
+export const navigationBarTitleDisplayMode = () => ({});
+export const presentationBackground = () => ({});
+export const presentationDetents = () => ({});
+export const presentationDragIndicator = () => ({});
+export const shapes = { rectangle: () => ({}) };

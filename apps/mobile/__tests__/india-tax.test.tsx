@@ -237,8 +237,18 @@ describe("a bill whose GST would become cost", () => {
       await screen.findByLabelText("Vendor invoice number"),
       "V-9",
     );
+    const press = (name: string) =>
+      fireEvent.press(screen.getByRole("button", { name }));
+    await screen.findByLabelText("Currency: INR");
+    press("Continue");
+    fireEvent.press(await screen.findByText("Thing 1"));
     fireEvent.changeText(screen.getByLabelText("Unit price, line 1"), "1000");
-    fireEvent.press(screen.getByRole("button", { name: "Save" }));
+    press("Done");
+    press("Continue");
+    await screen.findByText("Anything to add?");
+    press("Skip");
+    await screen.findByText("All correct?");
+    press("Save");
   };
 
   it("is not saved before the person has seen it", async () => {

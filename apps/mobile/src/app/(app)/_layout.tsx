@@ -15,7 +15,7 @@ import { rememberFirmLink, takeFirmLink } from "../../lib/firm";
 import { rememberInvite, takeInvite } from "../../lib/settings";
 
 /** iOS opens a page over a sheet as a sheet of its own (a link that arrives
- * while New is up), so every page has its header on from the start too. */
+ * while Add is up), so every page has its header on from the start too. */
 export const PAGE = { headerShown: true, title: "" } as const;
 
 /** The header is on from the start: an iOS modal that switches its header on
@@ -29,7 +29,7 @@ export const TODAY_SHEET = {
 export const NEW_SHEET = {
   presentation: "modal",
   headerShown: true,
-  title: "New",
+  title: "Add",
 } as const;
 
 export const CHATS_SHEET = {

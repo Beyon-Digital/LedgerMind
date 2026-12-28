@@ -9,57 +9,41 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useNavigation, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
-  Choice,
-  Illustration,
+  FormField,
+  IconButton,
   Notice,
   NText,
   Segmented,
-  Spinner,
   TextField,
   useTheme,
 } from "@finops/ui-native";
-import { financeV2Api } from "@finops/api-client";
+import { countryDefaults, financeV2Api } from "@finops/api-client";
 
 import { onAuthChange, readAccessToken } from "../lib/auth";
+import { forgetWorkspaceList } from "../lib/query";
 import { selectWorkspace } from "../lib/workspace";
-import { LogoMark } from "../components/shell";
+import {
+  CountryPicker,
+  CurrencyPicker,
+  YearStartPicker,
+} from "../components/business-pickers";
+import { HomeSkeleton } from "../components/skeletons";
 import { decide } from "../lib/attempt-key";
-
-const MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-] as const;
-
-const CURRENCIES = ["INR", "USD", "EUR", "GBP", "AED", "SGD"] as const;
-const COUNTRIES: ReadonlyArray<[string, string]> = [
-  ["IN", "India"],
-  ["US", "United States"],
-  ["GB", "United Kingdom"],
-  ["AU", "Australia"],
-  ["AE", "United Arab Emirates"],
-  ["SG", "Singapore"],
-];
 
 type Phase = "form" | "provisioning" | "offline" | "failed";
 
 export default function OnboardingScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
+  // Not the router's own answer: on the first draw it is still the page before.
+  const hasBack = useNavigation().canGoBack();
+  const client = useQueryClient();
   const insets = useSafeAreaInsets();
   const token = useSyncExternalStore(
     onAuthChange,
@@ -69,8 +53,13 @@ export default function OnboardingScreen(): React.JSX.Element {
 
   const [name, setName] = useState("");
   const [country, setCountry] = useState("IN");
-  const [currency, setCurrency] = useState("INR");
-  const [fiscalMonth, setFiscalMonth] = useState(1);
+  // Null until the person picks one: the country decides, and a picked value
+  // stays when the country changes afterwards.
+  const [pickedCurrency, setPickedCurrency] = useState<string | null>(null);
+  const [pickedMonth, setPickedMonth] = useState<number | null>(null);
+  const defaults = countryDefaults(country);
+  const currency = pickedCurrency ?? defaults.currency;
+  const fiscalMonth = pickedMonth ?? defaults.yearStartMonth;
   const [businessType, setBusinessType] = useState<"service" | "retail">(
     "service",
   );
@@ -96,6 +85,7 @@ export default function OnboardingScreen(): React.JSX.Element {
         if (op.state === "ACTIVE") {
           // The session's token context doesn't follow provisioning — bind
           // the active workspace to the new tenant before landing on welcome.
+          forgetWorkspaceList(client);
           if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
           router.replace("/welcome" as never);
           return;
@@ -121,7 +111,7 @@ export default function OnboardingScreen(): React.JSX.Element {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [operationId, phase, router]);
+  }, [operationId, phase, router, client]);
 
   const submit = async () => {
     if (!name.trim() || submitting) return;
@@ -145,8 +135,11 @@ export default function OnboardingScreen(): React.JSX.Element {
       );
       setOperationId(op.id);
       if (op.state === "ACTIVE") {
+        forgetWorkspaceList(client);
         if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
+        // Still "submitting": the form must not flash by on the way out.
         router.replace("/welcome" as never);
+        return;
       } else if (op.state === "FAILED") {
         setPhase("failed");
         setError(
@@ -156,15 +149,23 @@ export default function OnboardingScreen(): React.JSX.Element {
       } else {
         setPhase("provisioning");
       }
+      setSubmitting(false);
     } catch (e) {
       setPhase("failed");
       setError(
         e instanceof Error ? e.message : "Workspace could not be created.",
       );
-    } finally {
       setSubmitting(false);
     }
   };
+
+  if (submitting || phase === "provisioning")
+    return (
+      <HomeSkeleton
+        label="Setting up your workspace"
+        title="Setting up your workspace"
+      />
+    );
 
   return (
     <KeyboardAvoidingView
@@ -184,31 +185,21 @@ export default function OnboardingScreen(): React.JSX.Element {
         contentContainerStyle={{ flexGrow: 1 }}
       >
         <View style={styles.header}>
-          <LogoMark size={30} />
-          <View style={{ alignItems: "center", marginVertical: 12 }}>
-            <Illustration name="welcome" width={160} />
-          </View>
+          {hasBack ? (
+            <IconButton
+              icon="back"
+              variant="ghost"
+              accessibilityLabel="Back"
+              onPress={() => router.back()}
+              style={styles.back}
+            />
+          ) : null}
           <NText
-            variant="caption"
-            color={colors.textTertiary}
-            style={{ marginTop: 10 }}
-          >
-            Set up your business
-          </NText>
-          <NText
+            accessibilityRole="header"
             variant="title"
             color={colors.textPrimary}
-            style={{ marginTop: 6 }}
           >
-            Tell us about the business.
-          </NText>
-          <NText
-            variant="body"
-            color={colors.textSecondary}
-            style={{ marginTop: 6 }}
-          >
-            We&apos;ll create a clean chart of accounts and keep these choices
-            editable as you grow.
+            Set up your business
           </NText>
         </View>
         {phase === "offline" ? (
@@ -227,89 +218,23 @@ export default function OnboardingScreen(): React.JSX.Element {
               Check setup progress
             </Button>
           </View>
-        ) : phase === "provisioning" ? (
-          <View style={styles.provisioning}>
-            <Spinner size="large" />
-            <NText
-              variant="body"
-              color={colors.textSecondary}
-              style={{ marginTop: 14, textAlign: "center" }}
-            >
-              Provisioning your workspace — books, taxes, and the chart are
-              being prepared.
-            </NText>
-          </View>
         ) : (
           <View style={{ flex: 1 }}>
+            <FormField label="Business or workspace name">
+              <TextField
+                value={name}
+                onChangeText={setName}
+                placeholder="Aster Studio"
+                accessibilityLabel="Business or workspace name"
+                autoFocus
+              />
+            </FormField>
+            <CountryPicker value={country} onChange={setCountry} />
+            <CurrencyPicker value={currency} onChange={setPickedCurrency} />
+            <YearStartPicker value={fiscalMonth} onChange={setPickedMonth} />
             <NText
-              variant="small"
-              color={colors.textTertiary}
-              style={{ marginBottom: 6 }}
-            >
-              Business or workspace name
-            </NText>
-            <TextField
-              value={name}
-              onChangeText={setName}
-              placeholder="Aster Studio"
-              accessibilityLabel="Business or workspace name"
-              autoFocus
-              style={{ marginBottom: 16 }}
-            />
-            <NText
-              variant="small"
-              color={colors.textTertiary}
-              style={{ marginBottom: 6 }}
-            >
-              Country
-            </NText>
-            <View style={{ gap: 6, marginBottom: 16 }}>
-              {COUNTRIES.map(([code, label]) => (
-                <Choice
-                  key={code}
-                  title={label}
-                  selected={country === code}
-                  onPress={() => setCountry(code)}
-                />
-              ))}
-            </View>
-            <NText
-              variant="small"
-              color={colors.textTertiary}
-              style={{ marginBottom: 6 }}
-            >
-              Base currency
-            </NText>
-            <View style={{ gap: 6, marginBottom: 16 }}>
-              {CURRENCIES.map((c) => (
-                <Choice
-                  key={c}
-                  title={c}
-                  selected={currency === c}
-                  onPress={() => setCurrency(c)}
-                />
-              ))}
-            </View>
-            <NText
-              variant="small"
-              color={colors.textTertiary}
-              style={{ marginBottom: 6 }}
-            >
-              Financial year starts
-            </NText>
-            <View style={{ gap: 6, marginBottom: 16 }}>
-              {MONTHS.map((label, index) => (
-                <Choice
-                  key={label}
-                  title={label}
-                  selected={fiscalMonth === index + 1}
-                  onPress={() => setFiscalMonth(index + 1)}
-                />
-              ))}
-            </View>
-            <NText
-              variant="small"
-              color={colors.textTertiary}
+              variant="label"
+              color={colors.textSecondary}
               style={{ marginBottom: 6 }}
             >
               What does the business sell?
@@ -341,19 +266,11 @@ export default function OnboardingScreen(): React.JSX.Element {
               size="lg"
               block
               style={{ marginTop: 18 }}
-              loading={submitting}
               disabled={name.trim().length === 0}
               onPress={() => void submit()}
             >
               Create workspace
             </Button>
-            <NText
-              variant="caption"
-              color={colors.textTertiary}
-              style={{ marginTop: 10, textAlign: "center" }}
-            >
-              You can invite your team after setup.
-            </NText>
           </View>
         )}
       </ScrollView>
@@ -363,6 +280,6 @@ export default function OnboardingScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   shell: { flex: 1, paddingHorizontal: 24 },
-  header: { marginBottom: 20 },
-  provisioning: { flex: 1, alignItems: "center", justifyContent: "center" },
+  header: { gap: 10, marginBottom: 22 },
+  back: { alignSelf: "flex-start", marginLeft: -10 },
 });

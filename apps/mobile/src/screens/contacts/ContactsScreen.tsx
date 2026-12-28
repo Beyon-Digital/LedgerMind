@@ -1,5 +1,9 @@
+//! Customers or vendors: the list, and the sheet that adds one. A contact with
+//! a record of its own opens it; tax numbers, addresses and bank details are
+//! kept there.
+
 import React, { useEffect, useState } from "react";
-import { Alert } from "react-native";
+import { Alert, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
@@ -23,8 +27,9 @@ import {
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { CommandSheet } from "../../components/command-sheet";
+import { Disclosure } from "../../components/disclosure";
 import { ScreenShell } from "../../components/shell";
-import { Sheet } from "../../components/sheet";
 import { decide, useEntryKey } from "../../lib/attempt-key";
 import { recorded } from "../../lib/finance";
 
@@ -34,18 +39,18 @@ interface EditorState {
 }
 
 function ContactEditor({
-  state,
+  contact: editing,
+  open,
   kind,
   singular,
   onClose,
 }: {
-  state: EditorState;
+  contact: Contact | null;
+  open: boolean;
   kind: "CUSTOMER" | "VENDOR";
   singular: string;
   onClose: () => void;
 }): React.JSX.Element {
-  const { colors } = useTheme();
-  const editing = state.contact;
   const [name, setName] = useState(editing?.name ?? "");
   const [email, setEmail] = useState(editing?.email ?? "");
   const [phone, setPhone] = useState(editing?.phone ?? "");
@@ -72,6 +77,7 @@ function ContactEditor({
   });
   const entry = useEntryKey("contact");
   const save = useMutation({
+    meta: { success: `${singular} saved` },
     onError: (reason) => entry.settle(reason),
     mutationFn: (): Promise<unknown> =>
       editing
@@ -91,6 +97,12 @@ function ContactEditor({
     try {
       await save.mutateAsync();
       onClose();
+      if (editing) return;
+      // The next one is another contact.
+      setName("");
+      setEmail("");
+      setPhone("");
+      setNotes("");
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -101,89 +113,87 @@ function ContactEditor({
   };
 
   return (
-    <Sheet
-      open={state.open}
+    <CommandSheet
+      open={open}
       title={
         editing
           ? `Edit ${singular.toLowerCase()}`
           : `New ${singular.toLowerCase()}`
       }
-      subtitle={
-        editing
-          ? `Updates ${editing.name}'s ${singular.toLowerCase()} record.`
-          : `Adds a ${singular.toLowerCase()} record to this workspace.`
-      }
+      confirm={editing ? "Save changes" : `Create ${singular.toLowerCase()}`}
+      command={{
+        start: () => void submit(),
+        pending: save.isPending,
+        error: error || null,
+        unknown: false,
+        clear: () => setError(""),
+      }}
       onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onPress={onClose}>
-            Cancel
-          </Button>
-          <Button onPress={() => void submit()} loading={save.isPending}>
-            {editing ? "Save changes" : `Create ${singular.toLowerCase()}`}
-          </Button>
-        </>
-      }
     >
-      <FormField label="Name">
-        <TextField
-          value={name}
-          onChangeText={setName}
-          placeholder={kind === "CUSTOMER" ? "Ada Supplies" : "Bob Foundry"}
-          autoFocus
-        />
-      </FormField>
-      <FormField label="Email">
-        <TextField
-          value={email ?? ""}
-          onChangeText={setEmail}
-          placeholder="billing@example.com"
-          keyboardType="email-address"
-          autoCapitalize="none"
-        />
-      </FormField>
-      <FormField label="Phone">
-        <TextField
-          value={phone ?? ""}
-          onChangeText={setPhone}
-          placeholder="+1 555 0100"
-          keyboardType="phone-pad"
-        />
-      </FormField>
-      <FormField label="Notes">
-        <TextField
-          value={notes}
-          onChangeText={setNotes}
-          placeholder="Payment terms, context…"
-        />
-      </FormField>
-      {similar.data?.length ? (
-        <>
-          <Notice tone="warning">Similar records already exist.</Notice>
-          {similar.data.map((match) => (
-            <ListRow
-              key={match.party_id}
-              title={match.display_name}
-              subtitle={[
-                duplicateReasons(match.reasons),
-                match.status === "INACTIVE" ? "Inactive" : null,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              onPress={() => {
-                onClose();
-                router.push(`/contacts/${match.party_id}` as never);
-              }}
+      {(locked) => (
+        <View>
+          <FormField label="Name">
+            <TextField
+              value={name}
+              onChangeText={setName}
+              placeholder={kind === "CUSTOMER" ? "Ada Supplies" : "Bob Foundry"}
+              editable={!locked}
+              autoFocus
             />
-          ))}
-        </>
-      ) : null}
-      {error ? (
-        <NText variant="small" color={colors.dangerDefault}>
-          {error}
-        </NText>
-      ) : null}
-    </Sheet>
+          </FormField>
+          <FormField label="Email">
+            <TextField
+              value={email ?? ""}
+              onChangeText={setEmail}
+              placeholder="Optional"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!locked}
+            />
+          </FormField>
+          <FormField label="Phone">
+            <TextField
+              value={phone ?? ""}
+              onChangeText={setPhone}
+              placeholder="Optional"
+              keyboardType="phone-pad"
+              editable={!locked}
+            />
+          </FormField>
+          <Disclosure label="Notes" defaultOpen={Boolean(editing?.notes)}>
+            <TextField
+              accessibilityLabel="Notes"
+              value={notes}
+              onChangeText={setNotes}
+              multiline
+              editable={!locked}
+            />
+          </Disclosure>
+          {similar.data?.length ? (
+            <View style={{ marginTop: 8 }}>
+              <Notice tone="warning">Similar records already exist.</Notice>
+              {similar.data.map((match) => (
+                <ListRow
+                  key={match.party_id}
+                  title={match.display_name}
+                  subtitle={[
+                    duplicateReasons(match.reasons),
+                    match.status === "INACTIVE" ? "Inactive" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  onPress={() => {
+                    onClose();
+                    router.push(`/contacts/${match.party_id}` as never);
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+        </View>
+      )}
+    </CommandSheet>
   );
 }
 
@@ -205,6 +215,7 @@ export function ContactsScreen({
     contact: null,
     open: params?.new === "1",
   });
+  const close = () => setEditor((s) => ({ ...s, open: false }));
   const [search, setSearch] = useState("");
   const contacts = useQuery({
     queryKey: [...workspaceKeys.contacts(tenant), kind],
@@ -311,12 +322,24 @@ export function ContactsScreen({
           />
         ))}
       </DataCard>
+      {/* The new one keeps what was typed, and its key, when it is put away. */}
       <ContactEditor
-        state={editor}
+        contact={null}
+        open={editor.open && editor.contact === null}
         kind={kind}
         singular={plural.slice(0, -1)}
-        onClose={() => setEditor((s) => ({ ...s, open: false }))}
+        onClose={close}
       />
+      {editor.contact ? (
+        <ContactEditor
+          key={`${editor.contact.id}-${editor.contact.row_version}`}
+          contact={editor.contact}
+          open={editor.open}
+          kind={kind}
+          singular={plural.slice(0, -1)}
+          onClose={close}
+        />
+      ) : null}
     </ScreenShell>
   );
 }

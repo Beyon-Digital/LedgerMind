@@ -1,23 +1,21 @@
+//! The chart of accounts, and what is made from it: an account in a sheet, a
+//! journal entry in its wizard.
+
 import React, { useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Button,
   DataCard,
   FormField,
   ListRow,
-  NText,
-  Segmented,
   TextField,
-  useTheme,
   NavTile,
   TileGrid,
 } from "@finops/ui-native";
 
 import {
   listBookAccounts,
-  postJournalEntry,
   upsertAccount,
   usePrimaryBook,
 } from "../../lib/finance";
@@ -25,11 +23,13 @@ import { activeTenantId } from "../../lib/workspace";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
-import { Sheet } from "../../components/sheet";
+import { CommandSheet } from "../../components/command-sheet";
+import { SearchPicker } from "../../components/search-picker";
 import { accountTypeIcon } from "../../lib/row-icons";
 import { useBaseCurrency } from "../../lib/base-currency";
-import { formatMoney, businessToday } from "@finops/api-client";
+import { formatMoney } from "@finops/api-client";
 import { useEntryKey } from "../../lib/attempt-key";
+import { JournalEntryWizard, useJournalEntry } from "./JournalEntryWizard";
 
 const ACCOUNT_TYPES = [
   { value: "ASSET", label: "Asset" },
@@ -41,6 +41,9 @@ const ACCOUNT_TYPES = [
 
 type AccountType = (typeof ACCOUNT_TYPES)[number]["value"];
 
+const typeLabel = (type: string): string =>
+  ACCOUNT_TYPES.find((t) => t.value === type.toUpperCase())?.label ?? type;
+
 function NewAccountSheet({
   open,
   onClose,
@@ -50,7 +53,6 @@ function NewAccountSheet({
   onClose: () => void;
   onSaved: () => void;
 }): React.JSX.Element {
-  const { colors } = useTheme();
   const [number, setNumber] = useState("");
   const [name, setName] = useState("");
   const [type, setType] = useState<AccountType>("ASSET");
@@ -58,6 +60,7 @@ function NewAccountSheet({
   const queryClient = useQueryClient();
   const entry = useEntryKey("account");
   const save = useMutation({
+    meta: { success: "Account created" },
     mutationFn: (spec: {
       account_number: string;
       account_name: string;
@@ -90,212 +93,52 @@ function NewAccountSheet({
     }
   };
   return (
-    <Sheet
+    <CommandSheet
       open={open}
       title="New account"
+      confirm="Create account"
+      command={{
+        start: () => void submit(),
+        pending: save.isPending,
+        error: error || null,
+        unknown: false,
+        clear: () => setError(""),
+      }}
       onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onPress={onClose}>
-            Cancel
-          </Button>
-          <Button onPress={() => void submit()} loading={save.isPending}>
-            Create account
-          </Button>
-        </>
-      }
     >
-      <FormField label="Account number">
-        <TextField
-          value={number}
-          onChangeText={setNumber}
-          placeholder="1000"
-          autoFocus
-          keyboardType="number-pad"
-        />
-      </FormField>
-      <FormField label="Type">
-        <Segmented<AccountType>
-          value={type}
-          onChange={setType}
-          options={ACCOUNT_TYPES.map((t) => ({
-            value: t.value,
-            label: t.label,
-            icon: accountTypeIcon(t.value),
-          }))}
-        />
-      </FormField>
-      <FormField label="Account name">
-        <TextField
-          value={name}
-          onChangeText={setName}
-          placeholder="Operating cash"
-        />
-      </FormField>
-      {error ? (
-        <NText variant="small" color={colors.dangerDefault}>
-          {error}
-        </NText>
-      ) : null}
-    </Sheet>
-  );
-}
-
-interface EntryLine {
-  account: string;
-  debit: string;
-  credit: string;
-}
-
-function JournalEntrySheet({
-  open,
-  bookId,
-  onClose,
-  onSaved,
-}: {
-  open: boolean;
-  bookId: string;
-  onClose: () => void;
-  onSaved: () => void;
-}): React.JSX.Element {
-  const { colors } = useTheme();
-  const [description, setDescription] = useState("");
-  const [valueDate, setValueDate] = useState(() => businessToday());
-  const [lines, setLines] = useState<EntryLine[]>([
-    { account: "", debit: "", credit: "" },
-    { account: "", debit: "", credit: "" },
-  ]);
-  const [error, setError] = useState("");
-  const queryClient = useQueryClient();
-  const entry = useEntryKey("journal.post");
-  const post = useMutation({
-    mutationFn: (spec: {
-      description: string;
-      accounting_date: string;
-      lines: { account_number: string; debit: string; credit: string }[];
-    }) => postJournalEntry(bookId, spec, entry.key()),
-    onSuccess: () => {
-      entry.settle();
-      return invalidateLedgerWrites(queryClient, activeTenantId() ?? "default");
-    },
-    onError: (reason) => entry.settle(reason),
-  });
-  const updateLine = (index: number, patch: Partial<EntryLine>) =>
-    setLines((current) =>
-      current.map((line, i) => (i === index ? { ...line, ...patch } : line)),
-    );
-  const submit = async () => {
-    setError("");
-    try {
-      await post.mutateAsync({
-        description: description.trim(),
-        accounting_date: valueDate,
-        lines: lines
-          .filter((line) => line.account.trim())
-          .map((line) => ({
-            account_number: line.account.trim(),
-            debit: line.debit.trim() || "0.0000",
-            credit: line.credit.trim() || "0.0000",
-          })),
-      });
-      onSaved();
-      onClose();
-      setDescription("");
-      setLines([
-        { account: "", debit: "", credit: "" },
-        { account: "", debit: "", credit: "" },
-      ]);
-    } catch (reason) {
-      setError(
-        reason instanceof Error ? reason.message : "Entry could not be posted.",
-      );
-    }
-  };
-  return (
-    <Sheet
-      open={open}
-      title="Journal entry"
-      subtitle="Posts to the ledger immediately once debits equal credits."
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onPress={onClose}>
-            Cancel
-          </Button>
-          <Button onPress={() => void submit()} loading={post.isPending}>
-            Post entry
-          </Button>
-        </>
-      }
-    >
-      <FormField label="Description">
-        <TextField
-          value={description}
-          onChangeText={setDescription}
-          placeholder="Client deposit"
-          autoFocus
-        />
-      </FormField>
-      <FormField label="Value date">
-        <TextField
-          value={valueDate}
-          onChangeText={setValueDate}
-          placeholder="2026-09-30"
-        />
-      </FormField>
-      {lines.map((line, index) => (
-        <View key={index} style={styles.entryRow}>
-          <View style={{ flex: 2 }}>
-            <FormField label={`Account #${index + 1}`}>
-              <TextField
-                value={line.account}
-                onChangeText={(v) => updateLine(index, { account: v })}
-                placeholder="1000"
-                keyboardType="number-pad"
-              />
-            </FormField>
-          </View>
-          <View style={{ flex: 1 }}>
-            <FormField label="Debit">
-              <TextField
-                value={line.debit}
-                onChangeText={(v) => updateLine(index, { debit: v })}
-                placeholder="0.0000"
-                keyboardType="decimal-pad"
-              />
-            </FormField>
-          </View>
-          <View style={{ flex: 1 }}>
-            <FormField label="Credit">
-              <TextField
-                value={line.credit}
-                onChangeText={(v) => updateLine(index, { credit: v })}
-                placeholder="0.0000"
-                keyboardType="decimal-pad"
-              />
-            </FormField>
-          </View>
+      {(locked) => (
+        <View>
+          <FormField label="Name">
+            <TextField
+              value={name}
+              onChangeText={setName}
+              placeholder="Operating cash"
+              editable={!locked}
+              autoFocus
+            />
+          </FormField>
+          <FormField label="Type">
+            <SearchPicker
+              label="Type"
+              value={type}
+              placeholder="Choose a type"
+              options={[...ACCOUNT_TYPES]}
+              onChange={(next) => setType(next as AccountType)}
+              disabled={locked}
+            />
+          </FormField>
+          <FormField label="Account number">
+            <TextField
+              value={number}
+              onChangeText={setNumber}
+              placeholder="1000"
+              keyboardType="number-pad"
+              editable={!locked}
+            />
+          </FormField>
         </View>
-      ))}
-      <Button
-        variant="secondary"
-        size="sm"
-        onPress={() =>
-          setLines((ls) => [...ls, { account: "", debit: "", credit: "" }])
-        }
-      >
-        Add line
-      </Button>
-      {error ? (
-        <NText
-          variant="small"
-          color={colors.dangerDefault}
-          style={{ marginTop: 8 }}
-        >
-          {error}
-        </NText>
-      ) : null}
-    </Sheet>
+      )}
+    </CommandSheet>
   );
 }
 
@@ -317,12 +160,27 @@ export function AccountsScreen(): React.JSX.Element {
     enabled: bookId != null,
     queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
+  const entry = useJournalEntry(bookId, () => {
+    setEntryOpen(false);
+    void accounts.refetch();
+  });
   const rows = (accounts.data ?? []).filter(
     (a) =>
       !search ||
       a.account_name.toLowerCase().includes(search.toLowerCase()) ||
       a.account_number.includes(search),
   );
+
+  if (entryOpen && bookId != null) {
+    return (
+      <JournalEntryWizard
+        entry={entry}
+        accounts={accounts.data}
+        accountsFailed={accounts.isError}
+        onExit={() => setEntryOpen(false)}
+      />
+    );
+  }
 
   return (
     <ScreenShell route="/accounting/accounts" title="Chart of accounts">
@@ -370,7 +228,7 @@ export function AccountsScreen(): React.JSX.Element {
             key={account.id}
             icon={accountTypeIcon(account.account_type)}
             title={account.account_name}
-            subtitle={`${account.account_number} · ${account.account_type}`}
+            subtitle={`${account.account_number} · ${typeLabel(account.account_type)}`}
             status={{
               label: account.is_active ? "Active" : "Inactive",
               tone: account.is_active ? "success" : "neutral",
@@ -389,16 +247,6 @@ export function AccountsScreen(): React.JSX.Element {
         onClose={() => setAccountOpen(false)}
         onSaved={() => void accounts.refetch()}
       />
-      <JournalEntrySheet
-        open={entryOpen && bookId != null}
-        bookId={bookId ?? ""}
-        onClose={() => setEntryOpen(false)}
-        onSaved={() => void accounts.refetch()}
-      />
     </ScreenShell>
   );
 }
-
-const styles = StyleSheet.create({
-  entryRow: { flexDirection: "row", gap: 8 },
-});

@@ -138,6 +138,10 @@ EXPO_PUBLIC_API_BASE_URL=http://localhost:18441 EXPO_PUBLIC_AUTH_ISSUER_URL=http
 The stack's own ports stay on this Mac. A relay lets a phone on the same Wi-Fi in,
 and answers only to a long random key that the build puts in the app. Install that
 build on your own phone only: whoever has it can sign in as anybody in the stack.
+The relay prints one line for each request (never the key). When the app says
+"Couldn’t open your workspace" and no line appears, the phone cannot reach this Mac:
+check it is on the same Wi-Fi, and that Settings, Apps, LedgerMind has Local Network
+on.
 
 ```bash
 node scripts/live-stack/live.mjs phone
@@ -166,7 +170,7 @@ Do these in order. "Phone" says what to try there. A row marked **API** has no s
 | Feature | Do | You should see |
 |---|---|---|
 | Sign-in and first run | Sign in as Someone new, create a workspace | Currency and year start follow the country; you land on Home |
-| Clients | Asha: Clients | Three clients with overdue totals in their own currencies, never added together. Phone: Menu, Clients |
+| Clients | Asha: Clients | Three clients with overdue totals in their own currencies, never added together. Phone: More, Clients |
 | Staff see less | Meera: Clients | Two clients, no Harbour and Finch |
 | Firm inbox | Rohan: Clients, inbox icon | Items named by client; opening one switches workspace. Phone: same icon |
 | Team links | Asha: Clients, team icon, new link; open it as Someone new | They join in the chosen role; the link does not work twice |

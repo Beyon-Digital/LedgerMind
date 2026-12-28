@@ -99,6 +99,8 @@ export function ScreenShell({
   headerAction,
   headerActions,
   measure = "page",
+  onBack,
+  bottomInset = 0,
 }: {
   title: string;
   /** The screen's own route, which says whether it is a tab root. */
@@ -114,6 +116,12 @@ export function ScreenShell({
   /** How wide the page gets on a tablet: a form or a record stays at a reading
    * width, a list of records has room for its columns. */
   measure?: "page" | "list";
+  /** What Back does here, instead of leaving the page (a step back in a
+   * wizard). The swipe that would leave it is off meanwhile. */
+  onBack?: () => void;
+  /** Safe-area padding a `bleed` page's own footer has: the keyboard covers
+   * it, so the footer sits right on the keyboard. */
+  bottomInset?: number;
 }): React.JSX.Element {
   const { colors } = useTheme();
   const wide = useWideLayout();
@@ -145,13 +153,15 @@ export function ScreenShell({
           : { backgroundColor: colors.bgBase },
         headerTitleStyle: { color: colors.textPrimary },
         headerLargeTitleStyle: { color: colors.textPrimary },
-        ...(stranded && {
+        // Left out otherwise: a page over a sheet has a Back from its layout.
+        ...(onBack && { gestureEnabled: false }),
+        ...((onBack || stranded) && {
           headerLeft: () => (
             <HeaderButton
               icon="back"
               label="Back"
               color={colors.textPrimary}
-              onPress={() => router.replace("/home" as never)}
+              onPress={onBack ?? (() => router.replace("/home" as never))}
             />
           ),
         }),
@@ -204,7 +214,7 @@ export function ScreenShell({
   return (
     <View style={[styles.shell, { backgroundColor: colors.bgBase }]}>
       {header}
-      <KeyboardLift inset={bleed ? 0 : insets.bottom}>
+      <KeyboardLift inset={bleed ? bottomInset : insets.bottom}>
         <View
           style={[
             bleed

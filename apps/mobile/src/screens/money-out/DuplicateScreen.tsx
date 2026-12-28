@@ -22,6 +22,7 @@ import {
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { RecordSkeleton, RowsSkeleton } from "../../components/skeletons";
 import { BillFacts } from "./BillFacts";
 
 /** screen.duplicate — "Possible duplicate". Candidates come only from
@@ -106,9 +107,13 @@ export function DuplicateScreen(): React.JSX.Element {
   if (!bill) {
     return (
       <ScreenShell route="/money/bills" title="Possible duplicate">
-        <NText variant="body" color={colors.textSecondary}>
-          {detail.isLoading ? "Loading…" : "Bill not found."}
-        </NText>
+        {detail.isLoading ? (
+          <RecordSkeleton label="Loading the bill" />
+        ) : (
+          <NText variant="body" color={colors.textSecondary}>
+            Bill not found.
+          </NText>
+        )}
       </ScreenShell>
     );
   }
@@ -147,9 +152,7 @@ export function DuplicateScreen(): React.JSX.Element {
         subtitle="Same vendor, same amount, nearby invoice date"
       >
         {candidates.isLoading ? (
-          <NText variant="small" color={colors.textTertiary}>
-            Checking registered bills…
-          </NText>
+          <RowsSkeleton label="Checking registered bills" rows={2} />
         ) : candidates.error ? (
           <ErrorState
             title="Couldn't load candidates"

@@ -27,6 +27,8 @@ export const openBankAccount = (
     institution: string;
     currency: string;
     last_digits: string;
+    /** Where its payments post: `placeFor`. */
+    ledger_account_id: string;
   },
   key: string,
 ) =>
@@ -39,6 +41,7 @@ export const openBankAccount = (
       external_ref_masked: `****${input.last_digits}`,
       connector: "CSV",
       posting_role: "LEDGER",
+      ledger_account_id: input.ledger_account_id,
       ...(input.institution.trim()
         ? { institution: input.institution.trim() }
         : {}),

@@ -8,7 +8,6 @@ import { Alert, Share, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
-  Choice,
   EmptyState,
   ErrorState,
   FormField,
@@ -24,8 +23,11 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
+import { Disclosure } from "../../components/disclosure";
+import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
+import { Choices } from "../../components/wizard";
 import {
   changeMemberRole,
   createInviteLink,
@@ -124,57 +126,66 @@ function InviteSheet({
   };
 
   return (
-    <Sheet open title="Invite someone" onClose={onClose}>
+    <Sheet
+      open
+      title={link ? "Invite link" : "Invite someone"}
+      onClose={() => {
+        // The link is shown once: it must have somewhere to appear.
+        if (!creating) onClose();
+      }}
+    >
       {link ? (
         <View style={{ gap: 12 }}>
-          <FormField label="Invite link">
-            <NText variant="body" color={colors.textPrimary} selectable>
-              {link}
-            </NText>
-          </FormField>
+          <NText variant="body" color={colors.textPrimary} selectable>
+            {link}
+          </NText>
           <NText variant="small" color={colors.textSecondary}>
             Shown once. Single use.
           </NText>
           <Button
+            block
             icon="share"
             onPress={() => void Share.share({ message: link })}
           >
             Share link
           </Button>
-          <Button variant="secondary" onPress={onClose}>
+          <Button block variant="ghost" onPress={onClose}>
             Done
           </Button>
         </View>
       ) : (
-        <View style={{ gap: 8 }}>
+        <View>
           <FormField label="Role">
-            <View style={{ gap: 6 }}>
-              {choices.map((choice) => (
-                <Choice
-                  key={choice.value}
-                  title={choice.label}
-                  selected={role === choice.value}
-                  onPress={() => setRole(choice.value)}
-                />
-              ))}
-            </View>
+            <SearchPicker
+              label="Role"
+              value={role}
+              placeholder="Choose a role"
+              options={choices}
+              onChange={setRole}
+              disabled={creating}
+            />
           </FormField>
-          <FormField label="Who is this for?" hint="Optional">
+          <FormField label="Who is this for?">
             <TextField
               accessibilityLabel="Who is this for?"
+              placeholder="Optional"
               value={note}
               maxLength={120}
               editable={!creating}
               onChangeText={setNote}
             />
           </FormField>
-          <FormField label="Link expires">
+          <Disclosure
+            label={`Link expires in ${EXPIRY.find((e) => e.value === ttl)?.label}`}
+          >
             <Segmented value={ttl} onChange={setTtl} options={EXPIRY} />
-          </FormField>
-          {error ? <Notice tone="danger">{error}</Notice> : null}
-          <Button loading={creating} onPress={() => void create()}>
-            Create link
-          </Button>
+          </Disclosure>
+          <View style={{ gap: 12, marginTop: 12 }}>
+            {error ? <Notice tone="danger">{error}</Notice> : null}
+            <Button block loading={creating} onPress={() => void create()}>
+              Create link
+            </Button>
+          </View>
         </View>
       )}
     </Sheet>
@@ -375,22 +386,18 @@ export function TeamScreen(): React.JSX.Element {
         <Sheet open title={nameOf(open)} onClose={() => setOpenId(null)}>
           <View style={{ gap: 8 }}>
             <FormField label="Role">
-              <View style={{ gap: 6 }}>
-                {roleChoices(invitable, open.role).map((choice) => (
-                  <Choice
-                    key={choice.value}
-                    title={choice.label}
-                    selected={open.role === choice.value}
-                    onPress={() => {
-                      if (!busy && choice.value !== open.role)
-                        changeRole.mutate({ member: open, role: choice.value });
-                    }}
-                  />
-                ))}
-              </View>
+              <Choices
+                options={roleChoices(invitable, open.role)}
+                value={open.role}
+                onChange={(role) => {
+                  if (!busy && role !== open.role)
+                    changeRole.mutate({ member: open, role });
+                }}
+              />
             </FormField>
             {problem ? <Notice tone="danger">{problem}</Notice> : null}
             <Button
+              block
               variant="danger"
               disabled={busy}
               onPress={() => confirmRemove(open)}

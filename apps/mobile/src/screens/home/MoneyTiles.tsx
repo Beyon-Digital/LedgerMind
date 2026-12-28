@@ -20,6 +20,7 @@ import {
   LedgerIcon,
   NText,
   PressableScale,
+  Skeleton,
   haptic,
 } from "@finops/ui-native";
 import { radius } from "@finops/design-tokens";
@@ -76,7 +77,7 @@ function Tile({
   children?: React.ReactNode;
 }): React.JSX.Element {
   const router = useRouter();
-  const shown = failed ? "—" : loading ? "…" : figure;
+  const shown = failed ? "—" : loading ? "Loading" : figure;
   const line = failed ? "Couldn’t load · tap to retry" : loading ? "" : note;
   return (
     <View style={styles.cell}>
@@ -99,15 +100,24 @@ function Tile({
             {name}
           </NText>
         </View>
-        <NText
-          variant="title"
-          color={WHITE}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.45}
-        >
-          {shown}
-        </NText>
+        {loading && !failed ? (
+          <Skeleton
+            height={26}
+            width="70%"
+            radius="sm"
+            style={styles.waiting}
+          />
+        ) : (
+          <NText
+            variant="title"
+            color={WHITE}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.45}
+          >
+            {shown}
+          </NText>
+        )}
         <View style={styles.picture}>
           {failed || loading ? null : children}
         </View>
@@ -210,7 +220,7 @@ function BankTile(): React.JSX.Element {
       note={
         !currency
           ? "Add your bank"
-          : `${review > 0 ? `${review} to review` : "All reviewed"}${also(others)}`
+          : `${review > 0 ? `${review} to sort` : "All sorted"}${also(others)}`
       }
       loading={query.isLoading}
       failed={query.isError}
@@ -298,6 +308,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.2)",
   },
   name: { flex: 1 },
+  waiting: { backgroundColor: FAINT },
   // Grows from its own height: from nothing, a second line of the note is cut.
   picture: { flexGrow: 1, justifyContent: "flex-end", minHeight: 24 },
   spark: { flexDirection: "row", alignItems: "flex-end", gap: 4, height: 32 },

@@ -129,11 +129,17 @@ export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
   );
 }
 
-export function ComingUp(): React.JSX.Element {
+export function ComingUp({
+  hideEmpty = false,
+}: {
+  /** Shown only once it has something to show: a new business. */
+  hideEmpty?: boolean;
+}): React.JSX.Element | null {
   const { colors } = useTheme();
   const router = useRouter();
   const query = useComingUp();
   const items = query.data?.items ?? [];
+  if (hideEmpty && !query.isError && items.length === 0) return null;
   return (
     <View style={{ gap: 10 }}>
       <SectionTitle icon="calendar" title="Coming up" />

@@ -1,3 +1,3 @@
-import { ImportStatementScreen } from "../../../screens/banking/ImportStatementScreen";
+import { AddStatementScreen } from "../../../screens/banking/AddStatementScreen";
 
-export default ImportStatementScreen;
+export default AddStatementScreen;

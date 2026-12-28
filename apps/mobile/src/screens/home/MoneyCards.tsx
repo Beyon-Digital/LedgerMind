@@ -34,7 +34,12 @@ function Quiet({ children }: { children: string }): React.JSX.Element {
   );
 }
 
-export function CashFlow(): React.JSX.Element {
+export function CashFlow({
+  hideEmpty = false,
+}: {
+  /** Shown only once it has something to show: a new business. */
+  hideEmpty?: boolean;
+}): React.JSX.Element | null {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
@@ -53,6 +58,7 @@ export function CashFlow(): React.JSX.Element {
   );
   const currencies = moved ? [...new Set(rows.map((row) => row.currency))] : [];
 
+  if (hideEmpty && !flow.isError && currencies.length === 0) return null;
   if (flow.isLoading || flow.isError || currencies.length === 0) {
     return (
       <DashboardCard

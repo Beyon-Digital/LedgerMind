@@ -10,16 +10,23 @@ describe("countryDefaults", () => {
     ["AU", "AUD", 7],
     ["AE", "AED", 1],
     ["SG", "SGD", 1],
-  ])("starts %s in %s with the year from month %i", (code, currency, yearStartMonth) => {
-    expect(countryDefaults(code)).toMatchObject({ currency, yearStartMonth });
-  });
+  ])(
+    "starts %s in %s with the year from month %i",
+    (code, currency, yearStartMonth) => {
+      expect(countryDefaults(code)).toMatchObject({ currency, yearStartMonth });
+    },
+  );
 
   it("falls back to US dollars and January for a country it does not list", () => {
-    expect(countryDefaults("ZZ")).toEqual({ currency: "USD", yearStartMonth: 1 });
+    expect(countryDefaults("ZZ")).toEqual({
+      currency: "USD",
+      yearStartMonth: 1,
+    });
   });
 
   it("only defaults to a currency the form can show", () => {
     const offered = CURRENCIES.map((currency) => currency.code);
-    for (const country of COUNTRIES) expect(offered).toContain(country.currency);
+    for (const country of COUNTRIES)
+      expect(offered).toContain(country.currency);
   });
 });

@@ -19,7 +19,17 @@ New routes: `/app/sales/quotes`, `/app/sales/payments`, `/app/sales/credit-notes
 
 "+ New": Customer (Invoice, Quote, Sales order, Receive payment, Credit note, Customer) · Vendor (Bill, Expense, Purchase order, Pay bills, Vendor) · Other (Journal entry, Item, Upload document).
 
-Phone bottom bar (web and mobile): Home · Inbox · + · Copilot · Menu, as large icons with no visible label (owner direction, 8 December 2026; each keeps its accessible name). The open tab is shown by a filled, accented icon with nothing behind it. On a phone, "+ New" opens a sheet from the bottom.
+Phone bottom bar (web): Home · Inbox · + · Copilot · Menu, as large icons with no visible label (owner direction, 8 December 2026; each keeps its accessible name). The open tab is shown by a filled, accented icon with nothing behind it. On a phone, "+ New" opens a sheet from the bottom.
+
+### The app's main pages (28 December 2026, by owner direction)
+
+These replace the lines above for the iOS and Android app; the web is unchanged.
+
+- **Bottom bar:** Home · Inbox · Add · Copilot · More, every tab with its name shown.
+- **More** (route `/menu`): one row for each section, in the order Sales, Purchases, Banking, Tax or GST, Contacts, Items, Reports, Accounting, Settings, with a line naming what is inside. A row opens `/menu/<section>`, which lists the pages in the table above, each with one plain line. Banking and Tax open their own start pages. "Find a page" searches every page.
+- **Add** (route `/create`): "Scan or upload" first, then five rows (Invoice, Bill, Expense, Payment received, Customer; what the person uses most takes their places), then "Everything else", which opens the remaining rows in the "+ New" groups.
+- **Home:** one "next step" card under the title, the first that is true: payments to sort, things that need you, no bank statement yet, no invoice or bill yet. Books with nothing in them leave out "Cash in and out" and "Coming up".
+- **Inbox:** each group is named ("Waiting for your OK", "Payments to record", "Finish setting up") and an empty one is not shown.
 
 ## Vocabulary
 

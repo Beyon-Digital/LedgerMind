@@ -285,6 +285,8 @@ describe("Ask Copilot on the record screens (requirement 9.4)", () => {
     );
     fireEvent.press(await screen.findByText("Old Co"));
     await screen.findByText("Edit vendor");
+    // It opens with what is recorded, not empty.
+    expect(screen.getByDisplayValue("Old Co")).toBeTruthy();
     expect(screen.queryByText("Ask Copilot")).toBeNull();
   });
 });

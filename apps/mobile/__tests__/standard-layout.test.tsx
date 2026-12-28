@@ -236,7 +236,14 @@ const line = (over: Partial<ReviewLine> = {}): ReviewLine => ({
 const queue = (items: ReviewLine[]) =>
   jest.mocked(reviewQueue).mockResolvedValue({ items, next_cursor: null });
 
-describe("Banking: To review", () => {
+/** One payment on its own, with everything there is to say about it. */
+const openAlone = async (payee: string) => {
+  fireEvent.press(await screen.findByText(payee));
+  fireEvent.press(await screen.findByText("More about this payment"));
+  fireEvent.press(await screen.findByText("₹450.00"));
+};
+
+describe("Banking: sorting payments", () => {
   it("confirms a suggested match with the confirm and commit commands", async () => {
     queue([
       line({
@@ -253,7 +260,7 @@ describe("Banking: To review", () => {
       .mockResolvedValueOnce(answer({ row_version: 4 }))
       .mockResolvedValueOnce(answer());
     mountScreen(<ReviewScreen />);
-    await screen.findByText("Suggested match: Bill VB-9");
+    await screen.findByText("Looks like Bill VB-9");
     fireEvent.press(
       screen.getByLabelText("Confirm match: Stationers, ₹450.00"),
     );
@@ -279,9 +286,7 @@ describe("Banking: To review", () => {
       )
       .mockResolvedValueOnce(answer({ journal_id: "j1" }));
     mountScreen(<ReviewScreen />);
-    fireEvent.press(
-      await screen.findByLabelText("Categorize: Stationers, ₹450.00"),
-    );
+    await openAlone("Stationers");
     fireEvent.press(await screen.findByLabelText("Account: Choose an account"));
     await screen.findByText("Office supplies");
     // The money's own account is not a category.
@@ -326,7 +331,7 @@ describe("Banking: To review", () => {
       .mockResolvedValue(answer({ journal_id: "j7" }));
     mountScreen(<ReviewScreen />);
     await screen.findByText(
-      "Already in the books: Payment to Stationers · 2026-11-17",
+      "Already in your books: Payment to Stationers · 2026-11-17",
     );
     expect(screen.queryByLabelText(/^Categorize:/)).toBeNull();
     fireEvent.press(screen.getByLabelText("Match: Stationers, ₹450.00"));
@@ -383,9 +388,7 @@ describe("Banking: To review", () => {
       queue([line()]);
       jest.spyOn(financeV2Api, "commandWithRecovery").mockRejectedValue(error);
       mountScreen(<ReviewScreen />);
-      fireEvent.press(
-        await screen.findByLabelText("Categorize: Stationers, ₹450.00"),
-      );
+      await openAlone("Stationers");
       fireEvent.press(
         await screen.findByLabelText("Account: Choose an account"),
       );
@@ -402,7 +405,7 @@ describe("Banking: To review", () => {
   it("says nothing waits when the queue is empty", async () => {
     queue([]);
     mountScreen(<ReviewScreen />);
-    await screen.findByText("Nothing to review");
+    await screen.findByText("Nothing to sort");
   });
 });
 
@@ -416,6 +419,7 @@ describe("a paid expense", () => {
     mountScreen(<QuickExpenseScreen />);
     await screen.findByLabelText("Paid from: HDFC Current");
     fireEvent.changeText(screen.getByLabelText("Amount"), "10.0000");
+    fireEvent.press(screen.getByRole("button", { name: "Continue" }));
     fireEvent.press(screen.getByLabelText("Category: Choose an account"));
     fireEvent.press(await screen.findByText("Office supplies"));
     fireEvent.press(screen.getByRole("button", { name: "Save expense" }));
@@ -434,12 +438,18 @@ describe("a paid expense", () => {
     // With one account there is nothing to choose.
     await screen.findByLabelText("Paid from: HDFC Current");
     const save = () => screen.getByRole("button", { name: "Save expense" });
+    const next = () => screen.getByRole("button", { name: "Continue" });
     fireEvent.changeText(screen.getByLabelText("Amount"), "0.0000");
-    expect(save().props.accessibilityState?.disabled).toBe(true);
+    // Nothing was paid: there is no way on to Save.
+    expect(next().props.accessibilityState?.disabled).toBe(true);
+    fireEvent.press(next());
+    expect(screen.queryByText("Save expense")).toBeNull();
     fireEvent.changeText(
       screen.getByLabelText("Amount"),
       "12345678901234567890.1234",
     );
+    fireEvent.press(next());
+    expect(save().props.accessibilityState?.disabled).toBe(true);
     fireEvent.press(screen.getByLabelText("Category: Choose an account"));
     fireEvent.press(await screen.findByText("Office supplies"));
     fireEvent.press(save());

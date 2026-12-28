@@ -112,6 +112,10 @@ describe("Inbox: what a new workspace still needs", () => {
     mount();
     fireEvent.press(await screen.findByLabelText("Start: Add a bank account"));
     expect(mockPush).toHaveBeenCalledWith("/banking");
+    expect(screen.getByText("Finish setting up")).toBeTruthy();
+    // A group with nothing in it is not there.
+    expect(screen.queryByText("Waiting for your OK") === null).toBe(true);
+    expect(screen.queryByText("Payments to record") === null).toBe(true);
     expect(screen.getByText("On the web")).toBeTruthy();
     expect(screen.queryByLabelText("Start: Opening balances") === null).toBe(
       true,
@@ -153,6 +157,8 @@ describe("Inbox: the full Needs you list", () => {
       screen.getByText("₹1,23,45,67,89,01,23,45,67,890.1234"),
     ).toBeTruthy();
     expect(screen.getAllByText("Waiting for your decision").length).toBe(2);
+    expect(screen.getByText("Waiting for your OK")).toBeTruthy();
+    expect(screen.queryByText("Finish setting up") === null).toBe(true);
     expect(screen.getByText("2 waiting")).toBeTruthy();
     expect(screen.getAllByText(/^Asha · Asked 3 hours ago/).length).toBe(2);
   });

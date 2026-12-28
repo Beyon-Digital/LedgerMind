@@ -3,14 +3,21 @@ import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { financeV2 } from "@finops/api-client";
 
 import { useFirms } from "../src/lib/firm";
-import { MENU_SECTIONS } from "../src/lib/nav";
+import { INNER_PAGES, MENU_SECTIONS, MORE_ROWS } from "../src/lib/nav";
 import { getPreferences } from "../src/lib/preferences";
 import { MenuScreen } from "../src/screens/more/MenuScreen";
+import { SectionScreen } from "../src/screens/more/SectionScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
 
 const mockPush = jest.fn();
+let mockSection = "sales";
 jest.mock("expo-router", () => ({
   useRouter: () => ({ push: mockPush, canGoBack: () => false }),
+  useLocalSearchParams: () => ({ section: mockSection }),
+  Redirect: ({ href }: { href: string }) => {
+    const { Text } = jest.requireActual("react-native");
+    return <Text>{`to ${href}`}</Text>;
+  },
   usePathname: () => "/menu",
   Stack: { Screen: () => null },
 }));
@@ -43,35 +50,92 @@ const workspaceIn = (country: string) =>
   jest.mocked(getPreferences).mockResolvedValue({ country } as never);
 
 describe("MenuScreen", () => {
-  it("offers every page as a tile with its own icon and opens it", () => {
+  it("shows one row for each part of the business, in order, and no page yet", () => {
     workspaceIn("US");
     mountScreen(<MenuScreen />);
-    const pages = MENU_SECTIONS.flatMap((s) => s.items);
-    for (const page of pages) {
-      expect(screen.getByRole("button", { name: page.label })).toBeTruthy();
-    }
-    expect(new Set(pages.map((p) => p.icon)).size).toBe(pages.length);
-    fireEvent.press(screen.getByRole("button", { name: "Reports" }));
-    expect(mockPush).toHaveBeenCalledWith("/reports");
-  });
-
-  it("lists the sections in the standard order, with Tax outside India", () => {
-    workspaceIn("US");
-    mountScreen(<MenuScreen />);
-    const headings = screen
-      .getAllByRole("header")
-      .map((node) => node.props.children);
-    expect(headings).toEqual([
+    const rows = screen
+      .getAllByRole("button")
+      .map((node) => node.props.accessibilityLabel);
+    expect(rows.filter((name) => name && name !== "Switch workspace")).toEqual([
       "Sales",
       "Purchases",
       "Banking",
+      "Tax",
+      "Contacts",
       "Items",
       "Reports",
       "Accounting",
-      "Tax",
-      "Contacts",
       "Settings",
     ]);
+    expect(
+      screen.getByText("Invoices, quotes, payments received"),
+    ).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Sales" }));
+    expect(mockPush).toHaveBeenLastCalledWith("/menu/sales");
+    // These two have a start page of their own.
+    fireEvent.press(screen.getByRole("button", { name: "Banking" }));
+    expect(mockPush).toHaveBeenLastCalledWith("/banking");
+    fireEvent.press(screen.getByRole("button", { name: "Tax" }));
+    expect(mockPush).toHaveBeenLastCalledWith("/tax");
+  });
+
+  it("reaches every page: from its section, and by its name", () => {
+    workspaceIn("US");
+    for (const section of MENU_SECTIONS) {
+      mockSection = section.id;
+      const view = mountScreen(<SectionScreen />);
+      for (const page of section.items) {
+        expect(screen.getByText(page.about)).toBeTruthy();
+        fireEvent.press(
+          screen.getByRole("button", {
+            // The tax page goes by what the country calls it.
+            name: page.id === "tax" ? "Tax" : (page.name ?? page.label),
+          }),
+        );
+        expect(mockPush).toHaveBeenLastCalledWith(page.route);
+      }
+      view.unmount();
+    }
+    mountScreen(<MenuScreen />);
+    const find = screen.getByLabelText("Find a page");
+    for (const section of MENU_SECTIONS)
+      for (const page of section.items) {
+        fireEvent.changeText(find, page.label);
+        // Two pages may share a word, so it is told by its line.
+        fireEvent.press(screen.getByText(page.about));
+        expect(mockPush).toHaveBeenLastCalledWith(page.route);
+      }
+  });
+
+  it("finds what Banking and Tax hold on their own pages by the section's name", async () => {
+    workspaceIn("IN");
+    mountScreen(<MenuScreen />);
+    await screen.findByText("GST");
+    const find = screen.getByLabelText("Find a page");
+    for (const id of ["banking", "tax"] as const) {
+      fireEvent.changeText(find, id === "tax" ? "gst" : "banking");
+      const pages = [
+        ...MENU_SECTIONS.find((section) => section.id === id)!.items,
+        ...INNER_PAGES[id]!,
+      ];
+      for (const page of pages) {
+        fireEvent.press(screen.getByText(page.about));
+        expect(mockPush).toHaveBeenLastCalledWith(page.route);
+      }
+    }
+  });
+
+  it("leaves India's returns out elsewhere, and an unknown section goes back to More", () => {
+    workspaceIn("US");
+    const first = mountScreen(<MenuScreen />);
+    fireEvent.changeText(screen.getByLabelText("Find a page"), "tax");
+    expect(screen.getByRole("button", { name: "Tax rules" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "GST returns" })).toBeNull();
+    first.unmount();
+    mockSection = "nope";
+    mountScreen(<SectionScreen />);
+    expect(screen.getByText("to /menu")).toBeTruthy();
+    expect(MORE_ROWS).toHaveLength(9);
   });
 
   it("finds a page by name, and switches workspace from the card", () => {
@@ -90,7 +154,8 @@ describe("MenuScreen", () => {
   it("leaves Email-in out where the mailbox is not set up", async () => {
     workspaceIn("US");
     emailIn(false);
-    mountScreen(<MenuScreen />);
+    mockSection = "settings";
+    mountScreen(<SectionScreen />);
     await waitFor(() =>
       // A boolean: printing the element on each failed poll outlasts the wait.
       expect(screen.queryByRole("button", { name: "Email-in" }) === null).toBe(

@@ -1,119 +1,123 @@
-//! Banking, Accounts (requirement 4.1): each bank account's book balance and how
-//! many lines await review. To review, Reconcile and importing a statement are
-//! the page's actions.
+//! Banking (requirement 4.1): what is waiting to be sorted, the way to add a
+//! statement, and each account's balance. Every action says what it does.
 
 import React, { useState } from "react";
+import { View } from "react-native";
 import { useRouter } from "expo-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { formatAmount } from "@finops/api-client";
-import { DataCard, ListRow, Notice } from "@finops/ui-native";
+import {
+  Button,
+  Card,
+  DataCard,
+  ListRow,
+  NText,
+  useTheme,
+} from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
-import { useDocumentSource } from "../../components/document-source";
-import { uploadDocument } from "../../lib/documents";
 import { useCan } from "../../lib/items";
-import { invalidateMediaWrites } from "../../lib/query";
 import { useBankSummaries } from "../../lib/standard-hooks";
-import { formatFromName, handStatement } from "../../lib/statement-file";
 import { queryError } from "../../lib/ui-hooks";
-import { activeTenantId } from "../../lib/workspace";
 import { OpenAccountSheet } from "./OpenAccountSheet";
 
 export function BankingScreen(): React.JSX.Element {
+  const { colors } = useTheme();
   const router = useRouter();
-  const queryClient = useQueryClient();
   const accounts = useBankSummaries();
   const can = useCan();
   const [opening, setOpening] = useState(false);
-  const source = useDocumentSource("Import statement");
-  const statement = useMutation({
-    mutationFn: async () => {
-      const picked = await source.choose();
-      if (!picked) return null;
-      // A bank's own file is read here; a photo or a PDF goes to Documents.
-      if (formatFromName(picked.name) !== null) {
-        handStatement(picked);
-        router.push("/banking/import" as never);
-        return null;
-      }
-      return uploadDocument(picked);
-    },
-    onSuccess: () =>
-      invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
-  });
+  const waiting = (accounts.data ?? []).reduce(
+    (sum, account) => sum + account.to_review_count,
+    0,
+  );
+  const add = (
+    <Button
+      block
+      size="lg"
+      icon="upload"
+      variant={waiting > 0 ? "secondary" : "primary"}
+      onPress={() => router.push("/banking/import" as never)}
+    >
+      Add a bank statement
+    </Button>
+  );
 
   return (
-    <ScreenShell
-      route="/banking"
-      title="Banking"
-      headerActions={[
-        ...(can("banking.account.open")
-          ? [
-              {
-                icon: "plus" as const,
-                label: "Open a bank account",
-                onPress: () => setOpening(true),
-              },
-            ]
-          : []),
-        {
-          icon: "upload",
-          label: "Import statement",
-          onPress: () => statement.mutate(),
-        },
-        {
-          icon: "link",
-          label: "Reconcile",
-          onPress: () => router.push("/banking/session" as never),
-        },
-        {
-          icon: "filter",
-          label: "To review",
-          onPress: () => router.push("/banking/review" as never),
-        },
-      ]}
-    >
-      {statement.error ? (
-        <Notice tone="danger">{queryError(statement.error)}</Notice>
-      ) : statement.data ? (
-        <Notice tone="positive">
-          {`${statement.data.original_filename ?? "File"} is in Documents.`}
-        </Notice>
+    <ScreenShell route="/banking" title="Banking">
+      {waiting > 0 ? (
+        <Card>
+          <View style={{ gap: 14 }}>
+            <NText
+              variant="title"
+              accessibilityRole="header"
+              color={colors.textPrimary}
+            >
+              {waiting === 1
+                ? "1 payment to sort"
+                : `${waiting} payments to sort`}
+            </NText>
+            <Button
+              block
+              size="lg"
+              onPress={() => router.push("/banking/review" as never)}
+            >
+              Sort payments
+            </Button>
+          </View>
+        </Card>
       ) : null}
-      <DataCard
-        icon="bank"
-        title="Accounts"
-        loading={accounts.isLoading}
-        error={accounts.error ? { message: queryError(accounts.error) } : null}
-        onRetry={() => void accounts.refetch()}
-        empty={{ title: "No bank accounts yet" }}
-      >
-        {(accounts.data ?? []).map((account) => (
+      {add}
+      {accounts.data?.length === 0 ? null : (
+        <DataCard
+          icon="bank"
+          title="Accounts"
+          loading={accounts.isLoading}
+          error={
+            accounts.error ? { message: queryError(accounts.error) } : null
+          }
+          onRetry={() => void accounts.refetch()}
+        >
+          {(accounts.data ?? []).map((account) => (
+            <ListRow
+              key={account.bank_account_id}
+              icon="bank"
+              title={account.display_name}
+              subtitle={
+                account.to_review_count > 0
+                  ? `${account.to_review_count} to sort`
+                  : "All sorted"
+              }
+              status={
+                account.status === "ACTIVE"
+                  ? undefined
+                  : { label: account.status.toLowerCase(), tone: "neutral" }
+              }
+              amount={formatAmount(account.book_balance, account.currency)}
+              onPress={() =>
+                router.push(
+                  `/banking/review?bank_account_id=${account.bank_account_id}` as never,
+                )
+              }
+            />
+          ))}
+        </DataCard>
+      )}
+      <Card style={{ paddingVertical: 4 }}>
+        <ListRow
+          icon="link"
+          title="Check a statement’s balance"
+          subtitle="Reconcile"
+          onPress={() => router.push("/banking/session" as never)}
+        />
+        {can("banking.account.open") ? (
           <ListRow
-            key={account.bank_account_id}
-            icon="bank"
-            title={account.display_name}
-            subtitle={
-              account.to_review_count > 0
-                ? `${account.to_review_count} to review`
-                : "Nothing to review"
-            }
-            status={
-              account.status === "ACTIVE"
-                ? undefined
-                : { label: account.status.toLowerCase(), tone: "neutral" }
-            }
-            amount={formatAmount(account.book_balance, account.currency)}
-            onPress={() =>
-              router.push(
-                `/banking/review?bank_account_id=${account.bank_account_id}` as never,
-              )
-            }
+            icon="plus"
+            title="Add a bank account"
+            onPress={() => setOpening(true)}
           />
-        ))}
-      </DataCard>
+        ) : null}
+      </Card>
       <OpenAccountSheet open={opening} onClose={() => setOpening(false)} />
-      {source.sheet}
     </ScreenShell>
   );
 }

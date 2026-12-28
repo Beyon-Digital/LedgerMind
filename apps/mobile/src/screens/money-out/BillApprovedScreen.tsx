@@ -19,6 +19,7 @@ import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { RecordSkeleton, RowsSkeleton } from "../../components/skeletons";
 import { PayBillButton } from "../paying/PayBillButton";
 import { BillFacts, LIFECYCLE_WORDS } from "./BillFacts";
 
@@ -61,9 +62,13 @@ export function BillApprovedScreen(): React.JSX.Element {
   if (!bill) {
     return (
       <ScreenShell route="/money/bills" title="Bill approved">
-        <NText variant="body" color={colors.textSecondary}>
-          {detail.isLoading ? "Loading…" : "Bill not found."}
-        </NText>
+        {detail.isLoading ? (
+          <RecordSkeleton label="Loading the bill" />
+        ) : (
+          <NText variant="body" color={colors.textSecondary}>
+            Bill not found.
+          </NText>
+        )}
       </ScreenShell>
     );
   }
@@ -103,9 +108,7 @@ export function BillApprovedScreen(): React.JSX.Element {
       </CardShell>
       <CardShell icon="calendar" title="Payment schedule">
         {schedule.isLoading ? (
-          <NText variant="small" color={colors.textTertiary}>
-            Loading schedule…
-          </NText>
+          <RowsSkeleton label="Loading the schedule" rows={1} />
         ) : schedule.error &&
           !(
             schedule.error instanceof ApiError &&

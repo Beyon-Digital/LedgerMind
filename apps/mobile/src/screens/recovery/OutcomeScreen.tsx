@@ -10,7 +10,7 @@ import {
   Button,
   EmptyState,
   NText,
-  Spinner,
+  IconChip,
   useTheme,
 } from "@finops/ui-native";
 
@@ -87,7 +87,7 @@ export function OutcomeScreen(): React.JSX.Element {
         />
       ) : (
         <View style={{ gap: 12, alignItems: "center", paddingVertical: 32 }}>
-          <Spinner />
+          <IconChip icon="clock" size="xl" tone="muted" />
           <NText variant="heading" color={colors.textPrimary}>
             Still checking
           </NText>

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { View } from "react-native";
-import { Badge, Button, Segmented } from "@finops/ui-native";
+import { Badge, Button, SectionTitle, Segmented } from "@finops/ui-native";
 
 import { useInboxState, useMarkSeen } from "../../lib/inbox-hooks";
 import { useNeedsYouPages } from "../../lib/needs-you-hooks";
@@ -11,9 +10,12 @@ import { NeedsYouList } from "./NeedsYouList";
 import { SetupNeeds, useSetupNeeds } from "./SetupNeeds";
 import { WaitingPayments, useWaitingPayments } from "./WaitingToRecord";
 
-/** Inbox (requirement 2.3) — two tabs. "Needs you" is the full list from the
- * one server read: approvals the person may decide, work they can act on, their
- * own chat and automatic-run proposals and pending AI suggestions, newest first.
+/** Inbox (requirement 2.3) — two tabs. "Needs you" holds up to three groups, each
+ * saying what it is: what waits for the person's OK, payments to record, and
+ * setup still to finish. An empty group is not there. The first is the full list
+ * from the one server read: approvals the person may decide, work they can act
+ * on, their own chat and automatic-run proposals and pending AI suggestions,
+ * newest first.
  * Each row decides inline by the path the server names; a held AI approval can
  * only be rejected, and "Ask Copilot to do it" is the way to have it done.
  * "Done for you" is what the policy let Copilot do, with Undo, Correct and
@@ -28,6 +30,10 @@ export function TasksScreen(): React.JSX.Element {
   const needs = useNeedsYouPages();
   const setup = useSetupNeeds();
   const waiting = useWaitingPayments();
+  const empty = !needs.loading && !needs.failed && needs.items.length === 0;
+  const others = setup.items.length + waiting.items.length > 0;
+  // Nobody is all caught up until every group has answered.
+  const reading = empty && !others && (setup.loading || waiting.loading);
   const inbox = useInboxState();
   const markSeen = useMarkSeen();
   const { refetch: refetchInbox } = inbox;
@@ -69,18 +75,16 @@ export function TasksScreen(): React.JSX.Element {
         <DoneForYou />
       ) : (
         <>
-          {needs.count > 0 ? (
-            <View style={{ alignSelf: "flex-end" }}>
-              <Badge tone="neutral">{`${needs.count} waiting`}</Badge>
-            </View>
+          {needs.items.length > 0 ? (
+            <SectionTitle
+              icon="inbox"
+              title="Waiting for your OK"
+              aside={<Badge tone="neutral">{`${needs.count} waiting`}</Badge>}
+            />
           ) : null}
-          {/* With steps still to do, nobody is all caught up. */}
-          {setup.length + waiting.items.length > 0 &&
-          !needs.loading &&
-          !needs.failed &&
-          needs.items.length === 0 ? null : (
+          {empty && others ? null : (
             <NeedsYouList
-              state={needs}
+              state={reading ? { ...needs, loading: true } : needs}
               seenThrough={seenAtOpen}
               emptyTitle="You’re all caught up"
               emptyAction={
@@ -94,7 +98,7 @@ export function TasksScreen(): React.JSX.Element {
             />
           )}
           <WaitingPayments state={waiting} />
-          <SetupNeeds needs={setup} />
+          <SetupNeeds needs={setup.items} />
         </>
       )}
     </ScreenShell>

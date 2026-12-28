@@ -17,8 +17,8 @@ vm.runInNewContext(
   { exports: exportsObject },
 );
 
-/** Points a tab icon is drawn at; the bar shows no labels, so they are large. */
-const SIZE = 30;
+/** Points a tab icon is drawn at: room is left for the name under it. */
+const SIZE = 26;
 const scratch = mkdtempSync(join(tmpdir(), "tab-icons-"));
 const out = join(root, "apps/mobile/assets/tab-icons");
 

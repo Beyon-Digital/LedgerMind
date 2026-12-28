@@ -10,7 +10,6 @@ import {
   Badge,
   Button,
   CardShell,
-  Choice,
   Kv,
   Notice,
   NText,
@@ -31,33 +30,15 @@ import {
 import { roleLabel } from "../../lib/settings";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
+import {
+  CountryPicker,
+  CurrencyPicker,
+  YearStartPicker,
+  countryName,
+  monthName,
+} from "../../components/business-pickers";
 import { ScreenShell } from "../../components/shell";
 import { AppLockCard } from "./AppLockCard";
-
-const MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-] as const;
-
-const CURRENCIES = ["INR", "USD", "EUR", "GBP", "AED", "SGD"] as const;
-const COUNTRIES: ReadonlyArray<[string, string]> = [
-  ["IN", "India"],
-  ["US", "United States"],
-  ["GB", "United Kingdom"],
-  ["AU", "Australia"],
-  ["AE", "United Arab Emirates"],
-  ["SG", "Singapore"],
-];
 
 function CompanyProfileCard(): React.JSX.Element {
   const { colors } = useTheme();
@@ -128,8 +109,6 @@ function PreferencesCard(): React.JSX.Element {
     if (!prefs.data) return;
     setDraft({ ...(draft ?? prefs.data), ...patch });
   };
-  const countryName = (code: string) =>
-    COUNTRIES.find(([c]) => c === code)?.[1] ?? code;
 
   return (
     <CardShell
@@ -157,63 +136,20 @@ function PreferencesCard(): React.JSX.Element {
         draft ? (
           <View style={{ gap: 14 }}>
             <View>
-              <NText
-                variant="small"
-                color={colors.textTertiary}
-                style={{ marginBottom: 6 }}
-              >
-                Base currency
-              </NText>
-              <View style={{ gap: 6 }}>
-                {CURRENCIES.map((c) => (
-                  <Choice
-                    key={c}
-                    title={c}
-                    selected={draft.base_currency === c}
-                    onPress={() => field({ base_currency: c })}
-                  />
-                ))}
-              </View>
-            </View>
-            <View>
-              <NText
-                variant="small"
-                color={colors.textTertiary}
-                style={{ marginBottom: 6 }}
-              >
-                Country
-              </NText>
-              <View style={{ gap: 6 }}>
-                {COUNTRIES.map(([code, name]) => (
-                  <Choice
-                    key={code}
-                    title={name}
-                    selected={draft.country === code}
-                    onPress={() => field({ country: code })}
-                  />
-                ))}
-              </View>
-            </View>
-            <View>
-              <NText
-                variant="small"
-                color={colors.textTertiary}
-                style={{ marginBottom: 6 }}
-              >
-                Financial year starts
-              </NText>
-              <View style={{ gap: 6 }}>
-                {MONTHS.map((label, index) => (
-                  <Choice
-                    key={label}
-                    title={label}
-                    selected={draft.fiscal_year_start_month === index + 1}
-                    onPress={() =>
-                      field({ fiscal_year_start_month: index + 1 })
-                    }
-                  />
-                ))}
-              </View>
+              <CountryPicker
+                value={draft.country}
+                onChange={(country) => field({ country })}
+              />
+              <CurrencyPicker
+                value={draft.base_currency}
+                onChange={(base_currency) => field({ base_currency })}
+              />
+              <YearStartPicker
+                value={draft.fiscal_year_start_month}
+                onChange={(fiscal_year_start_month) =>
+                  field({ fiscal_year_start_month })
+                }
+              />
             </View>
             <View>
               <NText
@@ -276,10 +212,7 @@ function PreferencesCard(): React.JSX.Element {
             <Kv label="Country" value={countryName(current.country)} />
             <Kv
               label="Financial year starts"
-              value={
-                MONTHS[current.fiscal_year_start_month - 1] ??
-                String(current.fiscal_year_start_month)
-              }
+              value={monthName(current.fiscal_year_start_month)}
             />
             <Kv
               label="Business type"

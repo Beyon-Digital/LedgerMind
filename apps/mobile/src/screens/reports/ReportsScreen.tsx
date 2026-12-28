@@ -17,6 +17,7 @@ import { accountingApi } from "../../lib/api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { RowsSkeleton } from "../../components/skeletons";
 import { formatMoney } from "@finops/api-client";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { AgingReport } from "./AgingReport";
@@ -283,9 +284,13 @@ export function ReportsScreen(): React.JSX.Element {
                     : "Trial balance"
               }
             >
-              <NText variant="small" color={colors.textTertiary}>
-                {loading ? "Loading…" : "No data for this statement yet."}
-              </NText>
+              {loading ? (
+                <RowsSkeleton label="Loading the report" rows={6} />
+              ) : (
+                <NText variant="small" color={colors.textTertiary}>
+                  No data for this statement yet.
+                </NText>
+              )}
             </CardShell>
           )}
         </>

@@ -15,12 +15,12 @@ import {
   FormField,
   NText,
   Notice,
-  Spinner,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
+import { ResultSkeleton } from "../../components/skeletons";
 import { workspaceKeys } from "../../lib/query";
 import { acceptInvitation, inviteToken } from "../../lib/settings";
 import { selectWorkspace } from "../../lib/workspace";
@@ -151,12 +151,7 @@ export function JoinScreen(): React.JSX.Element {
           </Button>
         </View>
       ) : state.kind === "loading" ? (
-        <View style={{ gap: 12, alignItems: "center", paddingVertical: 32 }}>
-          <Spinner />
-          <NText variant="body" color={colors.textSecondary}>
-            Checking your invitation…
-          </NText>
-        </View>
+        <ResultSkeleton label="Checking your invitation" />
       ) : state.kind === "joined" ? (
         <CompletionHero
           title={`You’ve joined ${state.workspace.name}`}

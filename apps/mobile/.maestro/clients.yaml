@@ -4,7 +4,7 @@ tags:
   - firm
 ---
 - runFlow: common/sign-in.yaml
-- tapOn: "Menu"
+- tapOn: "More"
 - tapOn: "Clients"
 - assertVisible: "Search clients"
 - tapOn: "Search clients"

@@ -26,6 +26,7 @@ import {
   MoneyText,
   NText,
   PaginationLoadMore,
+  SectionTitle,
   useTheme,
 } from "@finops/ui-native";
 
@@ -40,6 +41,7 @@ const PAGE_SIZE = 20;
 
 export interface WaitingState {
   items: WaitingPayment[];
+  loading: boolean;
   more: boolean;
   loadingMore: boolean;
   loadMore: () => void;
@@ -69,6 +71,7 @@ export function useWaitingPayments(): WaitingState {
   });
   return {
     items: waiting.data?.pages.flatMap((page) => page.items) ?? [],
+    loading: waiting.isLoading,
     more: waiting.hasNextPage,
     loadingMore: waiting.isFetchingNextPage,
     loadMore: () => void waiting.fetchNextPage(),
@@ -167,6 +170,7 @@ export function WaitingPayments({
   if (state.items.length === 0) return null;
   return (
     <View style={{ gap: 10 }}>
+      <SectionTitle icon="payments" title="Payments to record" />
       {state.items.map((payment) => {
         const lines = payment.bank_lines;
         const found = (lines?.length ?? 0) > 0;

@@ -8,6 +8,7 @@ import {
   isUnseen,
   inboxTabName,
 } from "../src/screens/tasks/unseen";
+import { selectWorkspace } from "../src/lib/workspace";
 import { mountScreen, stopQueries } from "../test-support/mount";
 import { hoursFromNow, needItem } from "../test-support/surface-fixtures";
 
@@ -46,9 +47,13 @@ jest.mock("expo-router/unstable-native-tabs", () => {
     </View>
   );
   Trigger.Icon = () => null;
-  Trigger.Label = ({ children }: { children: string }) => (
-    <Text>{children}</Text>
-  );
+  Trigger.Label = ({
+    hidden,
+    children,
+  }: {
+    hidden?: boolean;
+    children: string;
+  }) => (hidden ? null : <Text testID="tab-label">{children}</Text>);
   Trigger.Badge = ({
     hidden,
     children,
@@ -63,6 +68,8 @@ jest.mock("expo-router/unstable-native-tabs", () => {
   return { NativeTabs };
 });
 
+// Without a workspace there are no tabs (no-workspace.test.tsx).
+beforeEach(() => selectWorkspace("fixture-tenant"));
 afterEach(() => {
   stopQueries();
   jest.restoreAllMocks();
@@ -86,7 +93,6 @@ describe("the Inbox tab badge (requirement 9.3)", () => {
     expect(screen.getByTestId("tab-tasks").props.accessibilityLabel).toBe(
       "Inbox, 3 new",
     );
-    // The tabs show no text, so every one is named for screen readers.
     expect(screen.getByTestId("tab-home").props.accessibilityLabel).toBe(
       "Home",
     );
@@ -120,8 +126,19 @@ describe("the Inbox tab badge (requirement 9.3)", () => {
   });
 });
 
-describe('the "+" tab', () => {
-  it("is held by the native bar and opens the + New sheet", async () => {
+describe("the names on the bar", () => {
+  it("are shown under every icon", async () => {
+    jest.spyOn(financeV2Api.reads, "inboxState").mockResolvedValue(inbox({}));
+    const view = mountScreen(<TabsLayout />);
+    expect(
+      screen.getAllByTestId("tab-label").map((node) => node.props.children),
+    ).toEqual(["Home", "Inbox", "Add", "Copilot", "More"]);
+    await waitFor(() => expect(view.client.isFetching()).toBe(0));
+  });
+});
+
+describe("the Add tab", () => {
+  it("is held by the native bar and opens the Add sheet", async () => {
     jest.spyOn(financeV2Api.reads, "inboxState").mockResolvedValue(inbox({}));
     const view = mountScreen(<TabsLayout />);
     fireEvent.press(screen.getByText("press new (held)"));

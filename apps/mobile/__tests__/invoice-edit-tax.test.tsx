@@ -175,6 +175,16 @@ afterEach(() => {
   jest.resetAllMocks();
 });
 
+/** From the first step to the lines, or on to the end of the form. */
+async function walk(...questions: string[]) {
+  for (const question of questions) {
+    fireEvent.press(await screen.findByText("Continue"));
+    await screen.findByText(question);
+  }
+}
+const TO_LINES = ["What are the terms?", "What are you charging for?"];
+const TO_END = ["Anything to add?", "All correct?"];
+
 it("keeps a line's item, discount, account, source and its reasoned tax override when a draft is edited on the phone", async () => {
   api.getDraftTaxPreview.mockResolvedValue(PREVIEW);
   api.updateInvoiceDraft.mockResolvedValue({
@@ -183,10 +193,14 @@ it("keeps a line's item, discount, account, source and its reasoned tax override
   } as never);
   mount();
 
+  await walk(...TO_LINES);
+  fireEvent.press(screen.getByText("Consulting services"));
   const description = await screen.findByDisplayValue("Consulting services");
   fireEvent.changeText(description, "Consulting services, March");
+  fireEvent.press(screen.getByText("Done"));
+  await walk(...TO_END);
   await waitFor(() => expect(api.getDraftTaxPreview).toHaveBeenCalled());
-  fireEvent.press(screen.getByText("Save & review"));
+  fireEvent.press(screen.getByText("Save draft"));
 
   await waitFor(() => expect(api.updateInvoiceDraft).toHaveBeenCalledTimes(1));
   const input = api.updateInvoiceDraft.mock.calls[0]?.[1];
@@ -219,12 +233,13 @@ it("saves nothing and says why when the tax of the saved lines cannot be read", 
   );
   mount();
 
-  await screen.findByDisplayValue("Consulting services");
+  await walk(...TO_LINES, ...TO_END);
+  expect(screen.getByText("Consulting services")).toBeTruthy();
   await waitFor(() => expect(api.getDraftTaxPreview).toHaveBeenCalled());
   // pressing again until the failed read has settled, so the order of the
   // two does not matter
   await waitFor(() => {
-    fireEvent.press(screen.getByText("Save & review"));
+    fireEvent.press(screen.getByText("Save draft"));
     expect(
       screen.getByText(/could not be read, so nothing was saved/),
     ).toBeTruthy();

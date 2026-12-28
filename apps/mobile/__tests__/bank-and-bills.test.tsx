@@ -34,9 +34,25 @@ jest.mock("expo-router", () => ({
   }),
   useLocalSearchParams: () => ({ id: "bill-1" }),
 }));
-jest.mock("../src/components/shell", () => ({
-  ScreenShell: ({ children }: { children: React.ReactNode }) => children,
-}));
+jest.mock("../src/components/shell", () => {
+  const { Pressable } = jest.requireActual("react-native");
+  return {
+    ScreenShell: ({
+      onBack,
+      children,
+    }: {
+      onBack?: () => void;
+      children: React.ReactNode;
+    }) => (
+      <>
+        {onBack ? (
+          <Pressable accessibilityLabel="Back" onPress={onBack} />
+        ) : null}
+        {children}
+      </>
+    ),
+  };
+});
 jest.mock("../src/components/ask-copilot-button", () => ({
   AskCopilotButton: () => null,
 }));
@@ -119,7 +135,7 @@ describe("a line a bank rule covers", () => {
       receipt("SUCCEEDED", { result: { lines: [{ outcome: "CATEGORISED" }] } });
     show();
     expect(
-      await screen.findByText("Rule: Bank charges · Bank fees"),
+      await screen.findByText("You usually file this as Bank fees"),
     ).toBeTruthy();
     fireEvent.press(await accept());
     await waitFor(() => expect(server.sent).toHaveLength(1));
@@ -469,7 +485,10 @@ describe("a statement file", () => {
       });
     mountScreen(<ImportStatementScreen />);
     expect(await screen.findByText("december.csv")).toBeTruthy();
-    // The 20th can only be a day, so the file has said how its dates look.
+    // Nothing is left to ask. The 20th can only be a day, so the file has said
+    // how its dates look.
+    expect(screen.getByText("Check file")).toBeTruthy();
+    fireEvent.press(screen.getByText("Change how it is read"));
     expect(
       await screen.findByLabelText(
         "Dates look like: 31/03/2026 (day/month/year)",
@@ -507,9 +526,76 @@ describe("a statement file", () => {
   it("asks for a column it cannot tell", async () => {
     give("When,What,How much\n");
     mountScreen(<ImportStatementScreen />);
+    await screen.findByText("december.csv");
+    fireEvent.press(screen.getByText("Continue"));
     expect(await screen.findByText("Choose the date column.")).toBeTruthy();
     await act(async () => fireEvent.press(screen.getByText("Check file")));
     expect(server.sent).toHaveLength(0);
+  });
+
+  it("asks which account and what the file leaves open, and keeps it on the way back", async () => {
+    const [first] = (
+      server.reads["banking/account_summaries"] as {
+        items: Record<string, unknown>[];
+      }
+    ).items;
+    server.reads["banking/account_summaries"] = page([
+      first,
+      { ...first, bank_account_id: "bank-2", display_name: "Savings" },
+    ]);
+    server.reads["banking/list_staged_rows"] = page([]);
+    server.answer = () =>
+      receipt("SUCCEEDED", { result: { import_id: "imp-1" } });
+    // The 1st of February or the 2nd of January.
+    give("Date,Narration,Amount\n01/02/2026,Fees,-45.00\n");
+    mountScreen(<ImportStatementScreen />);
+    fireEvent.press(await screen.findByText("Savings"));
+    fireEvent.press(screen.getByText("Continue"));
+    await screen.findByText("Is this the statement?");
+    fireEvent.press(screen.getByText("Continue"));
+    await screen.findByText("How is it written?");
+    // Only the dates are in doubt; the rest is a press away.
+    expect(screen.getByText("The first one is 01/02/2026")).toBeTruthy();
+    expect(screen.queryByLabelText(/^Amount column/)).toBeNull();
+    fireEvent.press(screen.getByLabelText("Everything else"));
+    for (const label of [
+      "Date column",
+      "Amounts are in",
+      "Amount column",
+      "Description column",
+      "Reference column",
+      "Payee column",
+      "Currency column",
+      "Separator",
+      "File type",
+    ])
+      expect(screen.getByLabelText(new RegExp(`^${label}`))).toBeTruthy();
+    fireEvent.press(screen.getByText("31/03/2026 (day/month/year)"));
+    fireEvent.press(screen.getByLabelText("Back"));
+    fireEvent.press(screen.getByLabelText("Back"));
+    await screen.findByText("Which account is it for?");
+    fireEvent.press(screen.getByText("Continue"));
+    fireEvent.press(await screen.findByText("Continue"));
+    await screen.findByText("How is it written?");
+    fireEvent.press(await screen.findByText("Check file"));
+    await screen.findByText("Is this what it says?");
+    expect(server.sent[0]!.payload).toMatchObject({
+      bank_account_id: "bank-2",
+      mapping: { date_format: "%d/%m/%Y", amount_mode: "SIGNED" },
+    });
+    // Looked at again and left as it was, it is not sent again.
+    fireEvent.press(screen.getByLabelText("Back"));
+    fireEvent.press(await screen.findByText("Check file"));
+    await screen.findByText("Is this what it says?");
+    expect(server.sent).toHaveLength(2);
+    // Read another way, it is, with one more blank line at its end.
+    fireEvent.press(screen.getByLabelText("Back"));
+    fireEvent.press(await screen.findByText("03/31/2026 (month/day/year)"));
+    fireEvent.press(screen.getByText("Check file"));
+    await waitFor(() => expect(server.sent).toHaveLength(4));
+    expect((server.sent[2]!.payload.content as number[]).length).toBe(
+      (server.sent[0]!.payload.content as number[]).length + 1,
+    );
   });
 
   it("says why the server refused it", async () => {
@@ -519,6 +605,9 @@ describe("a statement file", () => {
     mountScreen(<ImportStatementScreen />);
     fireEvent.press(await screen.findByText("Check file"));
     expect(await screen.findByText(/not an MT940 file/)).toBeTruthy();
+    // It goes to the file's type, which is what to change.
+    expect(screen.getByText("How is it written?")).toBeTruthy();
+    expect(screen.getByText("CAMT.053 file")).toBeTruthy();
     expect(server.sent[0]!.payload).toMatchObject({ source_kind: "MT940" });
   });
 });
