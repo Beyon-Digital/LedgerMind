@@ -90,10 +90,7 @@ export function GstTotals({ draft }: { draft: GstDraft }): React.JSX.Element {
       )}
       <View>
         {summary.issues.length > 0 ? (
-          <Disclosure
-            label={`Open questions (${summary.issues.length})`}
-            defaultOpen
-          >
+          <Disclosure label={`Open questions (${summary.issues.length})`}>
             <Lines items={summary.issues} />
           </Disclosure>
         ) : null}

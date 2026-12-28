@@ -66,6 +66,7 @@ import {
   type StatementFile,
 } from "../../lib/statement-file";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { OpenAccountSheet } from "./OpenAccountSheet";
 
 const SHOWN_ROWS = 25;
 
@@ -182,6 +183,7 @@ export function ImportStatementScreen(): React.JSX.Element {
 
   const [file, setFile] = useState<StatementFile | null>(null);
   const [bankId, setBankId] = useState("");
+  const [opening, setOpening] = useState(false);
   const [format, setFormat] = useState<ImportFormat>("CSV");
   const [ofxVersion, setOfxVersion] = useState<1 | 2>(1);
   const [csv, setCsv] = useState<CsvSetup>(defaultCsvSetup);
@@ -517,7 +519,11 @@ export function ImportStatementScreen(): React.JSX.Element {
       {queryError(banks.error)}
     </Notice>
   ) : open.length === 0 ? (
-    <EmptyState icon="bank" title="No bank account yet" />
+    <EmptyState
+      icon="bank"
+      title="No bank account yet"
+      action={<Button onPress={() => setOpening(true)}>Add your bank</Button>}
+    />
   ) : open.length <= A_FEW ? (
     <Choices
       options={open.map((entry) => ({
@@ -720,56 +726,59 @@ export function ImportStatementScreen(): React.JSX.Element {
   const error = commit.error ?? check.error ?? load.error;
 
   return (
-    <Wizard
-      title="Import statement"
-      steps={steps}
-      step={step}
-      onStep={(next) => {
-        load.reset();
-        check.reset();
-        commit.reset();
-        setStep(next as StepKey);
-      }}
-      onNext={async (from) => {
-        if (from === "file" && !file) {
-          await load.mutateAsync(null);
-          // It is shown before anything is made of it.
-          return false;
-        }
-        // Read the same way as before, it needs no second check.
-        if (staged) return true;
-        // Another file chosen from the last step still has its questions.
-        if (from === "file" && asksHow) {
-          haptic.selection();
+    <>
+      <Wizard
+        title="Import statement"
+        steps={steps}
+        step={step}
+        onStep={(next) => {
+          load.reset();
           check.reset();
-          setStep("read");
-          return false;
+          commit.reset();
+          setStep(next as StepKey);
+        }}
+        onNext={async (from) => {
+          if (from === "file" && !file) {
+            await load.mutateAsync(null);
+            // It is shown before anything is made of it.
+            return false;
+          }
+          // Read the same way as before, it needs no second check.
+          if (staged) return true;
+          // Another file chosen from the last step still has its questions.
+          if (from === "file" && asksHow) {
+            haptic.selection();
+            check.reset();
+            setStep("read");
+            return false;
+          }
+          if (from !== "account") await check.mutateAsync();
+          return true;
+        }}
+        finish={{
+          label: counts ? `Import ${lines(counts.parsed)}` : "Import",
+          onPress: () => commit.mutate(),
+        }}
+        pending={load.isPending || commit.isPending}
+        error={error ? queryError(error) : null}
+        errorTone={
+          error && error === commit.error && !answered(error)
+            ? "warning"
+            : "danger"
         }
-        if (from !== "account") await check.mutateAsync();
-        return true;
-      }}
-      finish={{
-        label: counts ? `Import ${lines(counts.parsed)}` : "Import",
-        onPress: () => commit.mutate(),
-      }}
-      pending={load.isPending || commit.isPending}
-      error={error ? queryError(error) : null}
-      errorTone={
-        error && error === commit.error && !answered(error)
-          ? "warning"
-          : "danger"
-      }
-      headerActions={
-        file
-          ? [
-              {
-                icon: "file",
-                label: "Choose another file",
-                onPress: () => load.mutate(null),
-              },
-            ]
-          : []
-      }
-    />
+        headerActions={
+          file
+            ? [
+                {
+                  icon: "file",
+                  label: "Choose another file",
+                  onPress: () => load.mutate(null),
+                },
+              ]
+            : []
+        }
+      />
+      <OpenAccountSheet open={opening} onClose={() => setOpening(false)} />
+    </>
   );
 }

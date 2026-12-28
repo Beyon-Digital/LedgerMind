@@ -138,6 +138,9 @@ it("saves the papers to work out the totals, and shares only what was saved", as
       "Nothing checked yet. That does not make this a nil return.",
     ),
   ).toBeTruthy();
+  // Counted at once, read when wanted.
+  expect(screen.queryByText("The GSTIN is not confirmed.")).toBeNull();
+  fireEvent.press(screen.getByText("Open questions (1)"));
   expect(screen.getByText("The GSTIN is not confirmed.")).toBeTruthy();
   next();
   expect(await screen.findByText("Share with your accountant")).toBeTruthy();
